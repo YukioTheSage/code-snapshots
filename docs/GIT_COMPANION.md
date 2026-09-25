@@ -54,7 +54,7 @@ CodeLapse and Git serve different but complementary purposes in your development
 2. **Snapshot before changes** - Take an initial snapshot (`Ctrl+Alt+S`) of the clean state. Add a description like "Clean state from git pull".
 3. **Work and snapshot frequently** - Take snapshots as you make progress (every 15-30 minutes, or before/after significant changes, or before trying something risky). Use quick descriptions.
 4. **Commit to Git when ready** - Once you have a complete, working change that passes tests, stage the relevant files and commit them to Git with a clear message.
-5. **Snapshot before Git Network Ops** - **Crucially**, take a snapshot _before_ running `git pull`, `git fetch` followed by `merge`/`rebase`. Consider enabling the auto-snapshot setting for this (see below).
+5. **Snapshot before Git operations** - Take a snapshot yourself before `git pull`, `merge`, or `rebase`. CodeLapse does not intercept these Git operations automatically.
 6. **Sync with Git** - Pull changes from teammates, resolve any conflicts.
 7. **Repeat** - Continue this cycle throughout development.
 
@@ -92,7 +92,7 @@ CodeLapse and Git serve different but complementary purposes in your development
 2. Take a Code Snapshot: `Ctrl+Alt+S`, Description: "Before addressing PR #45 feedback".
 3. Implement the first requested change. Take snapshot: `Ctrl+Alt+S` "Applied feedback item 1 (rename variable)".
 4. Implement the second requested change. Take snapshot: `Ctrl+Alt+S` "Applied feedback item 2 (add validation)".
-5. If you make a mistake, restore to the previous snapshot (`Ctrl+Alt+B`) and redo the change.
+5. If you make a mistake, save any unsaved editor text and use the explicit **Restore** command to review the preview first. `Ctrl+Alt+B` restores directly without that preview or a protective snapshot.
 6. Once all changes are complete, stage them: `git add .`
 7. Commit the changes to Git: `git commit --amend` (if amending the original PR commit) or `git commit -m "chore: address code review feedback for PR #45"`.
 8. Push the review changes: `git push --force-with-lease` (if amended).
@@ -107,23 +107,18 @@ Sometimes, a snapshot represents a stable state you want to formally add to your
 4. **Restore Process**: The extension will now trigger the restore process for the selected snapshot:
 
 - You'll see the **Snapshot Preview** quick pick listing changes. Select **Restore Snapshot**.
-- If there are unsaved changes, you'll see the **Conflict Resolution** dialog. Choose how to proceed (e.g., "Restore (Overwrite Unsaved)" or "Take Snapshot & Restore").
+- If there are unsaved changes, save them before continuing. The **Take Snapshot & Restore** option captures files on disk, not unsaved editor text.
 - The extension restores your workspace files to match the snapshot.
 
-5. **Staging & Committing**: If the restore was successful (not cancelled), the extension will automatically:
-
-- Stage all changes in your workspace (`git add .`).
-- Create a Git commit using the message you provided earlier (`git commit -m "..."`).
-
-6. **Result**: You now have a Git commit representing the exact state of that snapshot. You can proceed to push it.
-7. This allows you to easily transition a good working state captured in a snapshot into a formal Git commit without manual checkout, staging, and committing.
+5. **Committing**: After a successful restore, the extension calls Git commit with its `all` option. This includes tracked changes, but not untracked files. Review `git status` and any staged changes before using the command.
+6. **Result**: Inspect the resulting commit before pushing. Its contents depend on the tracked and staged state of the repository, so it is not guaranteed to contain exactly the snapshot's files.
 
 ## Tips for Integration
 
 1. **Use meaningful descriptions** for snapshots that reference Git context (e.g., "Before merging PR #42", "Clean state after pull").
 2. **Take snapshots _before_ Git operations** that modify your working directory (pull, merge, rebase, stash apply, checkout with changes).
 
-- **There is no automatic "before Git operation" snapshot.** An earlier version of this guide described the setting `git.autoSnapshotBeforeOperation` as a safety net. It was not one: the extension registered interception handlers under private command ids that nothing ever invoked, and re-registering a command id in another extension does not take over the built-in Git extension's execution path. Both the setting and the dead registration have been removed. Take the snapshot explicitly instead — `Ctrl+Alt+S` before the operation, or `codelapse git auto-commit pull`, which works in either mode, with or without the extension running. See the [open issues](https://github.com/YukioTheSage/code-snapshots/issues).
+- **There is no automatic "before Git operation" snapshot.** Take one explicitly with `Ctrl+Alt+S`, or run `codelapse git auto-commit pull` to create a checkpoint. The CLI command creates a snapshot; it does not run `git pull` or create a Git commit.
 
 3. **Use Rule-Based Auto-Snapshots**: Configure rules (via `vscode-snapshots.autoSnapshot.rules` setting or the "Manage Auto-Snapshot Rules" command) to automatically snapshot important files (e.g., configuration files, core modules) at specific intervals when they change.
 4. **Clean up old snapshots** periodically after related changes are safely committed to Git to save space (Right-click -> Delete in Tree View).

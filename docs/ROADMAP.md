@@ -112,7 +112,7 @@ We're planning improvements across four phases:
 - [ ] Fix BUGFIX items in snapshot deletion detection logic
 - [ ] Increase test coverage (storage, manager logic)
 - [ ] Thoroughly test with large workspaces and diverse file types
-- [ ] Add comprehensive CLI testing suite
+- [x] Add a CLI test suite (continue expanding coverage)
 
 #### Performance Tuning:
 
@@ -171,11 +171,11 @@ We're planning improvements across four phases:
 
 #### CLI Enhancements:
 
-- [ ] Add comprehensive test suite for CLI
+- [x] Add a CLI test suite (continue expanding coverage)
 - [ ] Improve error handling and recovery mechanisms
 - [ ] Add more batch operation templates
 - [ ] Enhance real-time monitoring capabilities
-- [ ] Add CLI configuration management
+- [x] Add CLI configuration commands (`config get`, `set`, `reset`, `list`, `validate`, `export`, `import`)
 - [ ] Improve performance for large workspaces
 
 #### Integration Improvements:

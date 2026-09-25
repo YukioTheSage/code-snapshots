@@ -4,97 +4,14 @@ This guide is for project maintainers and covers release processes, community ma
 
 ## 🚀 Release Process
 
-### Version Planning
+The canonical process is [Releasing CodeLapse](../docs/RELEASING.md). It covers
+the separate `codelapse-core`, `codelapse-cli`, and extension versions, their
+publish order, validation gates, packaging checks, tags, and verification.
 
-**Release Types:**
-- **Patch (0.0.X)**: Bug fixes, security updates, minor improvements
-- **Minor (0.X.0)**: New features, significant improvements, experimental features
-- **Major (X.0.0)**: Breaking changes, major architectural changes
-
-**Release Schedule:**
-- Patch releases: As needed for critical bugs
-- Minor releases: Monthly or when significant features are ready
-- Major releases: Quarterly or when breaking changes are necessary
-
-### Pre-Release Checklist
-
-**Code Quality:**
-- [ ] All tests pass
-- [ ] No critical linting errors
-- [ ] Performance benchmarks are acceptable
-- [ ] Security scan completed
-- [ ] Dependencies are up to date
-
-**Documentation:**
-- [ ] CHANGELOG.md updated
-- [ ] README.md reflects new features
-- [ ] API documentation updated
-- [ ] Migration guide created (for breaking changes)
-
-**Testing:**
-- [ ] Manual testing completed
-- [ ] Extension tested in multiple VS Code versions
-- [ ] CLI tested on multiple platforms
-- [ ] Backward compatibility verified
-- [ ] Performance regression testing
-
-### Release Steps
-
-1. **Prepare Release Branch**
-   ```bash
-   git checkout -b release/v0.X.Y
-   ```
-
-2. **Update Version Numbers**
-   ```bash
-   # Update package.json
-   npm version patch|minor|major --no-git-tag-version
-   
-   # Update CLI package.json
-   cd cli
-   npm version patch|minor|major --no-git-tag-version
-   cd ..
-   ```
-
-3. **Update Documentation**
-   - Update CHANGELOG.md with release notes
-   - Update version references in documentation
-   - Update screenshots if UI changed
-
-4. **Build and Test**
-   ```bash
-   npm run esbuild-prod
-   npm run package
-   
-   # Test the packaged extension
-   code --install-extension vscode-snapshots-*.vsix
-   ```
-
-5. **Create Release PR**
-   - Create PR from release branch to main
-   - Get approval from at least one other maintainer
-   - Merge after approval
-
-6. **Tag and Release**
-   ```bash
-   git tag v0.X.Y
-   git push origin v0.X.Y
-   ```
-
-7. **Publish to Marketplace**
-   ```bash
-   vsce publish
-   ```
-
-8. **Create GitHub Release**
-   - Create release on GitHub with tag
-   - Include changelog in release notes
-   - Attach .vsix file to release
-
-9. **Post-Release**
-   - Announce on relevant channels
-   - Monitor for issues
-   - Update project boards
+Before starting a release, update the changelog and relevant user docs, run
+the guide's gates, and review the package contents. Use the repository's normal
+review process for the release commit. Record the final registry and Marketplace
+versions in the release notes.
 
 ### Hotfix Process
 
@@ -103,8 +20,8 @@ For critical bugs that need immediate release:
 1. Create hotfix branch from main: `git checkout -b hotfix/v0.X.Y`
 2. Fix the issue with minimal changes
 3. Test thoroughly
-4. Follow abbreviated release process
-5. Merge hotfix back to main and develop branches
+4. Follow the validation, package, and publication steps in the release guide
+5. Merge the hotfix through the repository's normal review process
 
 ## 👥 Community Management
 

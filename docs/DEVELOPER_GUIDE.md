@@ -17,19 +17,17 @@ Welcome to the CodeLapse developer documentation! This comprehensive guide will 
    ```bash
    git clone https://github.com/YukioTheSage/code-snapshots.git
    cd code-snapshots
-   npm install
+   npm ci
 
-   # Build the linked core first: shared/ is a file: dependency, so npm
-   # install links it but does not compile it, and npm run compile fails
-   # with "Cannot find module 'codelapse-core'" until this has run.
+   # Build and test shared/ separately; root and CLI install published core
    cd shared
-   npm install
+   npm ci
    npm run build
    cd ..
 
    # Install the CLI dependencies
    cd cli
-   npm install
+   npm ci
    cd ..
    ```
 
@@ -59,10 +57,10 @@ npm run esbuild-prod
 # Watch mode (recommended for development)
 npm run watch
 
-# Extension unit tests (97 suites)
+# Extension unit tests
 npx jest --runInBand --forceExit
 
-# CLI tests (40 suites)
+# CLI tests
 cd cli && npm run test:ci && cd ..
 
 # Linting
@@ -340,7 +338,7 @@ The extension uses several techniques to manage storage and performance:
 - **Differential Storage**: Only changes (diffs) are stored after the first version of a file, reducing disk usage.
 - **Base Snapshot Reference**: Each file change points to the previous snapshot (`baseSnapshotId`) containing the file, allowing reconstruction.
 - **Binary File Exclusion**: Files identified as binary (by extension or content analysis) are tracked for existence but their content isn't stored.
-- **Ignore File Handling**: `.gitignore` and `.snapshotignore` prevent unnecessary files from being included.
+- **Ignore File Handling**: `.snapshotignore` replaces `.gitignore` as the user-rule source when present; built-in exclusions still apply.
 - **Asynchronous I/O**: All file system operations use `fs.promises` to avoid blocking the extension host.
 - **Content Caching**: `SnapshotStorage` maintains an in-memory cache (`contentCache`) for resolved file content (`getSnapshotFileContent`). This avoids repeatedly applying diffs for the same file version, significantly speeding up operations like diff views and restores. The cache has a maximum size and uses a simple eviction strategy.
 
@@ -519,16 +517,15 @@ Thank you for your interest in contributing!
 2.  **Clone and Install**:
 
     ```bash
-    git clone https://github.com/yourusername/vscode-snapshots.git # Replace with actual repo URL
-    cd vscode-snapshots
-    npm install # or yarn install
+    git clone https://github.com/YukioTheSage/code-snapshots.git
+    cd code-snapshots
+    npm ci
     code .
     ```
 
-    `npm install` links but does not compile the local `shared/` package, so the
-    build and watch commands below fail with `Cannot find module 'codelapse-core'`
-    until the linked core is built. Run the complete sequence in
-    [Development Setup](#development-setup) first.
+    The root and CLI manifests use the published `codelapse-core` package.
+    Build and test changes to `shared/` in that directory. See
+    [Development Setup](#development-setup) for the full setup.
 
 3.  **Development Workflow**:
     - Open the project in VS Code.
@@ -1167,14 +1164,13 @@ async function getSnapshot(id: string): Promise<Snapshot | null> {
 
 2. **Set Up Development Environment**
    ```bash
-   npm install
+   npm ci
    npm run watch  # Start development build
    ```
 
-   `npm install` links but does not compile the local `shared/` package, so
-   `npm run watch` fails with `Cannot find module 'codelapse-core'` until the
-   linked core is built. Run the complete sequence in
-   [Development Setup](#development-setup) first.
+   The extension uses the published core dependency by default. For changes to
+   `shared/`, run its own build and tests as described in
+   [Development Setup](#development-setup).
 
 3. **Create Feature Branch**
    ```bash
@@ -1246,83 +1242,36 @@ async function getSnapshot(id: string): Promise<Snapshot | null> {
 
 ### Release Process
 
-#### Version Management
-- Follow [Semantic Versioning](https://semver.org/)
-- `MAJOR.MINOR.PATCH` format
-- Breaking changes increment MAJOR
-- New features increment MINOR
-- Bug fixes increment PATCH
-
-#### Release Checklist
-1. **Update version** in `package.json`
-2. **Update CHANGELOG.md** with release notes
-3. **Create release tag** with version number
-4. **Publish to VS Code Marketplace**
-5. **Create GitHub release** with release notes
+Follow [Releasing CodeLapse](RELEASING.md) for version alignment, validation,
+package checks, publishing the core and CLI, extension publishing, and tagging.
 
 ## Extension Points and API
 
 ### Public Extension API
 
-CodeLapse exposes a public API for other extensions to integrate with:
+The extension activation result exposes `snapshotManager`, `terminalApi`, and
+legacy convenience methods. The same object is available through the
+`vscode-snapshots.getApi` command. The `testHooks` member is for the integration
+test suite and should not be treated as a stable API.
 
 ```typescript
-// Get the CodeLapse API
-const codeLapseExtension = vscode.extensions.getExtension('YukioTheSage.vscode-snapshots');
-const codeLapseApi = await codeLapseExtension?.activate();
+const extension = vscode.extensions.getExtension('YukioTheSage.vscode-snapshots');
+if (!extension) throw new Error('CodeLapse is not installed');
 
-// Available API methods
-interface CodeLapseAPI {
-    // Snapshot operations
-    takeSnapshot(options?: SnapshotOptions): Promise<Snapshot>;
-    getSnapshots(): Promise<Snapshot[]>;
-    getSnapshot(id: string): Promise<Snapshot | null>;
-    deleteSnapshot(id: string): Promise<boolean>;
-    
-    // Navigation
-    navigateToSnapshot(id: string): Promise<boolean>;
-    navigateToPrevious(): Promise<boolean>;
-    navigateToNext(): Promise<boolean>;
-    
-    // Events
-    onDidChangeSnapshots: vscode.Event<void>;
-    onDidNavigateSnapshot: vscode.Event<string>;
-}
+const api = await extension.activate();
+const snapshots = await api.getSnapshots();
+const result = await api.takeSnapshot({ description: 'Before refactor' });
+
+// Also available after activation:
+// vscode.commands.executeCommand('vscode-snapshots.getApi')
 ```
 
-### Extension Integration Examples
-
-#### Task Management Integration
-```typescript
-// Example: Automatically take snapshots when tasks are completed
-const taskExtension = vscode.extensions.getExtension('task-manager');
-const codeLapseApi = await getCodeLapseApi();
-
-taskExtension?.onTaskCompleted(async (task) => {
-    await codeLapseApi.takeSnapshot({
-        description: `Completed task: ${task.title}`,
-        tags: ['task-completion'],
-        taskReference: task.id
-    });
-});
-```
-
-#### Git Integration Enhancement
-```typescript
-// Example: Enhanced Git workflow with snapshots
-const gitExtension = vscode.extensions.getExtension('vscode.git');
-const codeLapseApi = await getCodeLapseApi();
-
-// Take snapshot before risky Git operations
-gitExtension?.onWillExecuteGitCommand(async (command) => {
-    if (['rebase', 'merge', 'reset'].includes(command.command)) {
-        await codeLapseApi.takeSnapshot({
-            description: `Before ${command.command}`,
-            tags: ['git-safety']
-        });
-    }
-});
-```
+The convenience methods currently exposed are `getSnapshots`, `takeSnapshot`,
+`restoreSnapshot`, `deleteSnapshot`, and `searchSnapshots`. Their arguments and
+return values come from `TerminalApiService`; consult
+`src/services/terminalApiTypes.ts` before building an integration. For methods
+such as `getSnapshot`, `navigateSnapshot`, and event subscriptions, use the
+`terminalApi` member. CodeLapse does not expose a Git pre-operation hook.
 
 ### Custom Storage Backends
 
@@ -1490,11 +1439,10 @@ class LocalizedMessages {
 # Common issues:
 # 1. TypeScript compilation errors
 npm run check-types
-# "Cannot find module 'codelapse-core'" means the linked shared/ package is not
-# built yet: cd shared && npm install && npm run build (see "Development Setup")
+# If codelapse-core cannot be resolved, check npm ci and the declared registry version
 
 # 2. Missing dependencies
-npm install
+npm ci
 
 # 3. Activation event not triggered
 # Check package.json activationEvents

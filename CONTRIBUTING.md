@@ -6,18 +6,16 @@ Thank you for your interest in contributing to CodeLapse! We welcome contributio
 
 1. **Fork the repository** on GitHub
 2. **Clone your fork** locally: `git clone https://github.com/YOUR_USERNAME/code-snapshots.git`
-3. **Install dependencies and build the linked core**:
+3. **Install dependencies**:
 
    ```bash
-   npm install
-   cd shared && npm install && npm run build && cd ..
-   cd cli && npm install && cd ..
+   npm ci
+   cd shared && npm ci && cd ..
+   cd cli && npm ci && cd ..
    ```
 
-   The extension and the CLI both depend on `codelapse-core`, a `file:` dependency
-   on the linked `shared/` directory. `npm install` links it but does not compile
-   it, so `npm run compile` fails with `Cannot find module 'codelapse-core'` until
-   `npm run build` has been run in `shared/`.
+   The extension and CLI install the published `codelapse-core` version declared
+   in their manifests. The `shared/` source tree is built and tested separately.
 4. **Open in VS Code** and press `F5` to launch the Extension Development Host
 5. **Make your changes** and test them - see [Testing your changes](#testing-your-changes)
 6. **Submit a pull request** with a clear description
@@ -39,19 +37,17 @@ git clone https://github.com/YukioTheSage/code-snapshots.git
 cd code-snapshots
 
 # Install the extension dependencies
-npm install
+npm ci
 
-# Build the linked core first: shared/ is a file: dependency, so npm install
-# links it but does not compile it, and npm run compile fails with
-# "Cannot find module 'codelapse-core'" until this has run.
+# Install the shared package dependencies for its own build and tests
 cd shared
-npm install
+npm ci
 npm run build
 cd ..
 
 # Install the CLI dependencies
 cd cli
-npm install
+npm ci
 cd ..
 ```
 
@@ -79,13 +75,13 @@ npm run format
 
 ### Testing your changes
 
-Extension unit tests (97 suites):
+Extension unit tests:
 
 ```bash
 npx jest --runInBand --forceExit
 ```
 
-CLI tests (40 suites):
+CLI tests:
 
 ```bash
 cd cli && npm run test:ci && cd ..
@@ -266,12 +262,7 @@ We follow [Semantic Versioning](https://semver.org/):
 
 ### Release checklist (maintainers)
 
-1. Update version in `package.json`
-2. Update `CHANGELOG.md`
-3. Run full test suite
-4. Build and test extension package
-5. Create GitHub release with release notes
-6. Publish to VS Code Marketplace
+Follow the [release guide](docs/RELEASING.md) for version alignment, package checks, publish order, tags, and post-publish verification across the core, CLI, and extension.
 
 ## 🙏 Recognition
 

@@ -1,92 +1,92 @@
 # Documentation validation checklist
 
-This checklist ensures all CodeLapse documentation follows the established style guide and maintains consistency.
+Use this checklist for each documentation change. Check an item only after verifying it for the files in that change. Empty boxes are not a project-wide failure or a claim about older documents.
 
 ## Style guide compliance
 
-### ✅ Heading hierarchy
-- [x] All documents use only one H1 heading
-- [x] Headings follow proper hierarchy (H1 → H2 → H3 → H4)
-- [x] Headings use sentence case (not title case)
-- [x] Headings are descriptive and specific
+### Heading hierarchy
+- [ ] All documents use only one H1 heading
+- [ ] Headings follow proper hierarchy (H1 → H2 → H3 → H4)
+- [ ] Headings use sentence case (not title case)
+- [ ] Headings are descriptive and specific
 
-### ✅ Code examples
-- [x] All code blocks specify language for syntax highlighting
-- [x] Commands use consistent formatting
-- [x] JSON examples are complete and realistic
-- [x] Inline code uses backticks for commands, file names, and code elements
+### Code examples
+- [ ] All code blocks specify language for syntax highlighting
+- [ ] Commands use consistent formatting
+- [ ] JSON examples are complete and realistic
+- [ ] Inline code uses backticks for commands, file names, and code elements
 
-### ✅ Cross-references
-- [x] Internal links use relative paths
-- [x] External links use descriptive text
-- [x] Navigation aids are provided for long documents
+### Cross-references
+- [ ] Internal links use relative paths
+- [ ] External links use descriptive text
+- [ ] Navigation aids are provided for long documents
 
-### ✅ Callouts and warnings
-- [x] Warnings use consistent icons and formatting
-- [x] Experimental feature warnings are properly formatted
-- [x] Security warnings are prominently displayed
+### Callouts and warnings
+- [ ] Warnings use consistent icons and formatting
+- [ ] Experimental feature warnings are properly formatted
+- [ ] Security warnings are prominently displayed
 
-### ✅ Lists and tables
-- [x] Unordered lists use consistent bullet formatting
-- [x] Ordered lists use numbers for sequential steps
-- [x] Tables are properly formatted with headers
+### Lists and tables
+- [ ] Unordered lists use consistent bullet formatting
+- [ ] Ordered lists use numbers for sequential steps
+- [ ] Tables are properly formatted with headers
 
-### ✅ File paths and commands
-- [x] File paths use consistent formatting
-- [x] Commands are formatted with proper syntax highlighting
-- [x] Keyboard shortcuts are formatted consistently
+### File paths and commands
+- [ ] File paths use consistent formatting
+- [ ] Commands are formatted with proper syntax highlighting
+- [ ] Keyboard shortcuts are formatted consistently
 
 ## Content validation
 
-### ✅ Technical accuracy
-- [x] All command examples are tested and working
-- [x] Configuration settings are current and accurate
-- [x] API references match actual implementation
-- [x] Version numbers are up to date
+### Technical accuracy
+- [ ] All command examples are tested and working
+- [ ] Configuration settings are current and accurate
+- [ ] API references match actual implementation
+- [ ] Version numbers are up to date
 
-### ✅ Consistency
-- [x] Terminology is used consistently across documents
-- [x] Feature names are standardized
-- [x] Cross-references are accurate and working
+### Consistency
+- [ ] Terminology is used consistently across documents
+- [ ] Feature names are standardized
+- [ ] Cross-references are accurate and working
 
-### ✅ Completeness
-- [x] All features are documented
-- [x] Common use cases are covered
-- [x] Troubleshooting guides are comprehensive
-- [x] Examples cover basic and advanced usage
+### Completeness
+- [ ] All features are documented
+- [ ] Common use cases are covered
+- [ ] Troubleshooting guides are comprehensive
+- [ ] Examples cover basic and advanced usage
 
 ## Template validation
 
-### ✅ Documentation templates
-- [x] API documentation template follows style guide
-- [x] Feature documentation template is consistent
-- [x] Troubleshooting entry template is standardized
-- [x] Templates include all required sections
+### Documentation templates
+- [ ] API documentation template follows style guide
+- [ ] Feature documentation template is consistent
+- [ ] Troubleshooting entry template is standardized
+- [ ] Templates include all required sections
 
-### ✅ Template usage
-- [x] New documentation uses approved templates
-- [x] Existing documentation follows template structure
-- [x] Templates are updated when style guide changes
+### Template usage
+- [ ] New documentation uses approved templates
+- [ ] Existing documentation follows template structure
+- [ ] Templates are updated when style guide changes
 
 ## Quality assurance
 
-### ✅ Readability
-- [x] Language is clear and concise
-- [x] Technical terms are defined on first use
-- [x] Content is organized logically
-- [x] Examples are practical and relevant
+### Readability
+- [ ] Language is clear and concise
+- [ ] Technical terms are defined on first use
+- [ ] Content is organized logically
+- [ ] Examples are practical and relevant
 
-### ✅ Accessibility
-- [x] Headings provide proper document structure
-- [x] Links have descriptive text
-- [x] Code examples are properly formatted
-- [x] Content is scannable with clear sections
+### Accessibility
+- [ ] Headings provide proper document structure
+- [ ] Links have descriptive text
+- [ ] Code examples are properly formatted
+- [ ] Content is scannable with clear sections
 
-### ✅ Maintenance
-- [x] Documentation is up to date with latest features
-- [x] Deprecated features are removed or marked
-- [x] Links are tested and working
-- [x] Examples are verified to work
+### Maintenance
+- [ ] Documentation is up to date with latest features
+- [ ] Deprecated features are removed or marked
+- [ ] Links are tested and working
+- [ ] Examples are verified to work
 
 ## Final review checklist
 
@@ -105,4 +105,4 @@ Before publishing or updating documentation:
 
 ---
 
-*Last updated: January 17, 2025*
+Record the commands or manual checks used to validate examples and links in the pull request. Run `git diff --check` before submitting.

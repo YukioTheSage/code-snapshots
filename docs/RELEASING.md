@@ -26,10 +26,10 @@ repository.
 the tarball on the registry keeps that specifier and every consumer install
 fails with a missing-module error.
 
-The repository uses `file:` links during development so that `shared/src` is
-the code under test. Flipping to a range is an explicit release step, not a
-permanent state, and it must be done **after** the matching core version is
-published.
+The root and CLI manifests currently declare registry semver ranges for
+`codelapse-core`. Build and test `shared/` separately. If you temporarily link
+an unreleased local core while developing, restore the registry range and
+verify the packed manifest before publishing.
 
 Confirm before publishing either package:
 
@@ -173,13 +173,17 @@ Publish from a clean tree: `git status --porcelain` must be empty first.
 
 ## Tag
 
-The repository has a `v0.9.4` tag and no tag for 0.9.5, 1.0.0 or 1.0.1.
+The `v0.9.6` tag already exists. For the next release, choose a new version
+after aligning the three package versions and verify the tag is unused:
 
 ```bash
-git tag -a v0.9.6 -m "codelapse-core 0.9.6, codelapse-cli 2.0.0, extension 0.9.6"
-git push origin main
-git push origin v0.9.6
+git tag --list
+git tag -a vNEXT -m "CodeLapse release vNEXT"
+git push origin vNEXT
 ```
+
+Replace `vNEXT` with the actual release tag. Push the release commit through
+the repository's normal review process before tagging it.
 
 ## Post-publish verification
 
@@ -199,9 +203,12 @@ looks right:
 ```bash
 mkdir -p /tmp/codelapse-consumer && cd /tmp/codelapse-consumer
 npm init -y
-npm install codelapse-cli@2.0.0
+CLI_VERSION=your-published-version
+npm install "codelapse-cli@${CLI_VERSION}"
 npx codelapse --help
 ```
+
+Replace `your-published-version` with the CLI version just published.
 
 ## Keeping the VSIX clean
 

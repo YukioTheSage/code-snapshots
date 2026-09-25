@@ -102,7 +102,7 @@ codelapse --version
    - Check if `.snapshots` directory is writable
 
 4. **File Exclusions**:
-   - Review `.gitignore` and `.snapshotignore` files
+   - Review `.snapshotignore` if present, otherwise `.gitignore`; their user rules are not combined
    - Ensure not all files are being excluded
    - Temporarily rename ignore files to test
 
@@ -295,18 +295,19 @@ codelapse --version
    ```
 
 3. **Node.js Version**:
-   - Ensure Node.js version ≥ 14.0.0
+   - Ensure Node.js version ≥ 18.15.0
    - Update Node.js if needed
    - Verify npm is working: `npm --version`
 
 #### Problem: "Failed to connect to CodeLapse extension"
-**Symptoms**: CLI commands fail with connection errors
+**Symptoms**: A command that needs the running extension fails with a connection error. Many snapshot commands also work in standalone mode.
 
 **Solutions**:
 1. **Extension Status**:
    - Ensure VS Code is running
    - Verify CodeLapse extension is installed and enabled
    - Open a workspace folder in VS Code
+   - If the command supports standalone mode, try `--mode standalone`. Semantic search and other extension-only features still require a connection.
 
 2. **Connection Diagnostics**:
    ```bash
@@ -353,7 +354,7 @@ codelapse --version
 3. **Large Workspace Handling**:
    ```bash
    # Use selective operations for large workspaces
-   codelapse snapshot create "Selective" --files "src/,tests/" --json
+   codelapse snapshot create "Selective" --selective --files "src/app.ts,tests/app.test.ts" --json
    
    # Limit result sets
    codelapse snapshot list --limit 10 --json
@@ -709,7 +710,8 @@ setting that makes it do so.
 2. **What to do instead**:
    - Press `Ctrl+Alt+S` before the Git operation.
    - Or run `codelapse git auto-commit pull` from a terminal: it works in
-     either mode, with or without the extension running.
+     either mode, with or without the extension running. It creates a snapshot
+     checkpoint; it does not run `git pull` or create a Git commit.
    - External `git` commands run from a terminal have never triggered CodeLapse;
      only the extension's own change detection does.
 
@@ -810,8 +812,9 @@ time codelapse snapshot list --json
 # Test with different timeouts
 codelapse snapshot create "Performance test" --timeout 10000 --json
 
-# Batch operation testing
-echo '[{"method": "getSnapshots", "data": {"limit": 5}}]' | codelapse batch --json
+# Batch operation testing (batch reads a JSON file)
+printf '%s\n' '[{"method": "getSnapshots", "data": {"limit": 5}}]' > commands.json
+codelapse batch commands.json --json
 ```
 
 ---

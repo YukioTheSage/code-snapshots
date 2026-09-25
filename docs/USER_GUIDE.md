@@ -16,15 +16,19 @@ CodeLapse is a lightweight companion to Git that focuses on your personal develo
   - [Finding and Restoring Code](#finding-and-restoring-code)
   - [Managing Snapshot History](#managing-snapshot-history)
   - [Setting Up Automation](#setting-up-automation)
-- [Advanced Features](#advanced-features)
-- [Configuration Reference](#configuration-reference)
+- [Automatic Snapshots](#automatic-snapshots)
+- [Understanding Snapshots](#understanding-snapshots)
+- [Additional Commands](#additional-commands)
+- [Settings Reference](#settings-reference)
+- [Configuration Examples](#configuration-examples)
 - [Troubleshooting Guide](#troubleshooting-guide)
   - [Common Issues](#common-issues)
   - [Performance Problems](#performance-problems)
   - [Configuration Issues](#configuration-issues)
   - [Getting Help](#getting-help)
 - [Integration with Git](#integration-with-git)
-- [Best Practices](#best-practices)
+- [Command Line Interface (CLI)](#command-line-interface-cli)
+- [Tips and Best Practices](#tips-and-best-practices)
 - [Quick Reference](#quick-reference)
 
 ## Quick Start Guide
@@ -51,7 +55,7 @@ CodeLapse provides three types of snapshots to match your workflow:
 
 **Key Benefits:**
 - Differential storage saves disk space by only storing changes
-- Respects `.gitignore` and `.snapshotignore` for clean snapshots
+- Uses `.gitignore` exclusions unless a `.snapshotignore` exists; see [File Exclusion](#file-exclusion)
 - Automatic exclusion of binary files and common build directories
 
 ### Navigation & Restoration
@@ -84,7 +88,7 @@ Set up automated safety nets for your development workflow:
 > [open issues](https://github.com/YukioTheSage/code-snapshots/issues).
 
 ### Semantic Search
-> ⚠️ **EXPERIMENTAL FEATURE** - See [security warnings](#semantic-search) below
+> **Experimental feature:** See [Using Semantic Search](#using-semantic-search) for setup, external services, and limitations.
 
 Find code across all snapshots using natural language queries:
 - Natural language search (e.g., "find login function with JWT")
@@ -145,7 +149,7 @@ Find code across all snapshots using natural language queries:
 
 **Bulk Operations**:
 - Filter by date range, then delete multiple old snapshots
-- Use favorites filter to protect important snapshots from cleanup
+- Favorites help you find snapshots, but do not exempt them from automatic retention. Export or otherwise preserve snapshots you must keep.
 
 ### Setting Up Automation
 
@@ -172,7 +176,8 @@ invoked, and it has been removed. Take a snapshot first:
 
 1. Press `Ctrl+Alt+S` (or `Cmd+Alt+S` on Mac) before the operation, or
 2. Run `codelapse git auto-commit pull` from a terminal — it works in either
-   mode, with or without the extension running.
+   mode, with or without the extension running. This creates a snapshot
+   checkpoint; it does not run `git pull` or create a Git commit.
 
 **Example Rules for Different Projects**:
 - **Web Development**: `src/**/*.{js,ts,jsx,tsx}` every 20 minutes
@@ -213,7 +218,7 @@ The main way to interact with your snapshots is through the **Snapshot Explorer*
 The Explorer has three main sections (tree views):
 
 1. **My Snapshots**: Shows snapshots you created manually (Quick, Detailed, Selective).
-2. **Auto Snapshots**: Shows snapshots created automatically (Time-based, Rule-based, Git pre-operation).
+2. **Auto Snapshots**: Shows snapshots created automatically (time-based and rule-based).
 3. **Settings**: Provides quick access to configuration options and extension settings.
 
 Within the snapshot views:
@@ -272,17 +277,9 @@ You can filter the snapshots shown in _each view independently_ using the icons 
 
 When filters are active, a **Filter Status Bar** item appears on the right side of the main status bar, indicating the number of active filters for that view (e.g., `$(filter) My Snapshots: 2 filters`). Clicking it runs the "Clear All Filters" command for that view.
 
-#### Semantic Search
+#### Using Semantic Search
 
-> ⚠️ **EXPERIMENTAL FEATURE - CRITICAL SECURITY WARNING**: 
-> - **Data Privacy Risk**: Your code content is transmitted to external AI services (Pinecone, Gemini)
-> - **API Key Security**: Third-party services require API keys with potential access implications
-> - **Network Exposure**: Code is processed by external providers over the internet
-> - **Compliance Issues**: May violate organizational security policies and data protection regulations
-> - **Cost Impact**: API usage may result in unexpected charges on your accounts
-> - **Functionality Changes**: Experimental features may change, break, or be removed without notice
-> - **NOT RECOMMENDED** for proprietary, sensitive, or confidential codebases
-> - **Use at your own risk** and ensure compliance with your organization's security policies
+> **Experimental:** Indexing sends code text to Gemini to create embeddings. Pinecone receives vectors and metadata such as file paths and snapshot IDs. Search queries also use these services. Results may be incomplete or inaccurate, and provider usage may incur charges. Review your providers' data handling and your organization's requirements before indexing sensitive code.
 
 CodeLapse offers experimental semantic search capabilities to find code across all your snapshots using natural language queries:
 
@@ -304,12 +301,7 @@ CodeLapse offers experimental semantic search capabilities to find code across a
 
 ##### API Key Management and Security for Semantic Search
 
-> ⚠️ **CRITICAL SECURITY WARNING**: API key management is part of the experimental semantic search feature with significant security implications:
-> - **Third-party Access**: API keys grant external services access to process your code
-> - **Data Transmission**: Your code content is sent to external AI providers
-> - **Cost Implications**: API usage may result in unexpected charges
-> - **Compliance Risks**: May violate organizational security policies
-> - **Use with extreme caution** and only with non-sensitive codebases
+The feature needs accounts with both providers. Keep the keys private and review usage and costs in each provider account.
 
 **Required API Keys:**
 Semantic search requires two API keys from external services:
@@ -317,7 +309,7 @@ Semantic search requires two API keys from external services:
 - **Pinecone API Key**: Used for vector database storage and retrieval
   - Service: Pinecone (vector database provider)
   - Purpose: Stores code embeddings for search functionality
-  - Data exposure: Code chunks are stored as vectors in Pinecone's cloud service
+  - Data exposure: Vectors and metadata, including file paths and snapshot IDs, are stored in Pinecone's cloud service
 
 - **Gemini API Key**: Used for semantic code analysis and embeddings
   - Service: Google Gemini AI
@@ -381,27 +373,16 @@ You can manage API keys directly from the Settings view in the Snapshot Explorer
    - Monitor initial API usage for unexpected behavior
 
 3. **Indexing Process:**
-   - Before using semantic search, index your snapshots using "Snapshots: Index All Snapshots for Search"
-   - This process analyzes your code and creates searchable embeddings
-   - Monitor the indexing process for any errors or unexpected API usage
-   - Verify that only intended snapshots are being indexed
+   - Before using semantic search, run "Snapshots: Index All Snapshots for Search". It attempts to index every snapshot in the workspace.
+   - Check the reported result and CodeLapse output for failures. Review the workspace before starting; the command does not provide a snapshot selection step.
 
 **🚫 How to Disable Semantic Search:**
 
 If you decide the security risks are too high, you can disable semantic search:
 
-1. **Via Settings View:**
-   - Navigate to Snapshot Explorer → Settings → Semantic Search
-   - Click "Enable Semantic Search" and select "No"
-
-2. **Via VS Code Settings:**
-   - Open Settings (`Ctrl+,`)
-   - Search for "semantic search"
-   - Set `vscode-snapshots.semanticSearch.enabled` to `false`
-
-3. **Remove API Keys:**
-   - Use the Settings view to clear stored API keys
-   - This prevents any accidental usage of the feature
+1. Open VS Code Settings (`Ctrl+,`) and search for "semantic search".
+2. Set both `vscode-snapshots.semanticSearch.enabled` and `vscode-snapshots.semanticSearch.autoIndex` to `false`. The latter stops automatic indexing after new snapshots.
+3. Remove API keys from Snapshot Explorer → Settings → API Keys if you no longer need them. Disabling the feature does not delete vectors already stored in Pinecone; manage those in your Pinecone account.
 
 **Emergency Procedures:**
 
@@ -424,7 +405,9 @@ You can restore your workspace to a previous state (snapshot):
 - Right-click a snapshot item -> **Restore**.
 - **Quick Pick**:
 - Run "Snapshots: View Snapshots" command (`Ctrl+Alt+V`).
-- Select a snapshot from the list. It will be restored.
+- Select a snapshot from the list to restore it.
+
+**Save unsaved editor changes before restoring.** Back/Next keyboard navigation restores directly, without the preview or protective snapshot used by the explicit Restore command.
 
 **Restore Process**:
 
@@ -436,7 +419,7 @@ You can restore your workspace to a previous state (snapshot):
 
 
 - "Restore (Overwrite Unsaved)": Discards unsaved changes in conflicting files.
-- "Take Snapshot & Restore": Saves current state (including unsaved changes) first, then restores.
+- "Take Snapshot & Restore": Takes a snapshot of files on disk first, then restores. Save unsaved editor changes before choosing it; snapshots do not capture unsaved buffers.
 - "Cancel": Aborts the restore.
 
 4. Your workspace files are updated to match the snapshot state.
@@ -551,12 +534,10 @@ Define rules to automatically snapshot specific files or patterns when they chan
 
 ### Auto-Snapshot Before Git Operations
 
-As a safety net, you can enable automatic snapshots before certain Git operations:
-
-1. Go to Settings (`Ctrl+,`) or use the Settings view in the Snapshot Explorer.
-2. Search for `snapshot git operation` or find "Auto Snapshot Before Git Operations" in the Settings view.
-3. Enable `CodeLapse › Git: Auto Snapshot Before Operation`.
-4. When enabled, a snapshot is automatically taken before `git pull`, `git merge`, or `git rebase` executed via VS Code. These appear in the "Auto Snapshots" view.
+CodeLapse does not intercept `git pull`, `merge`, or `rebase`. Save open files and
+take a manual snapshot before these operations. `codelapse git auto-commit pull`
+can create a snapshot checkpoint, but it does not run Git. See the
+[Git Companion Guide](GIT_COMPANION.md).
 
 ## Integration with Git
 
@@ -573,7 +554,7 @@ Promote a snapshot state to a formal Git commit:
 2. Right-click the desired snapshot in the Tree View -> "Create Git Commit from Snapshot".
 3. Edit the pre-filled commit message.
 4. Confirm the snapshot restore process (preview, conflict resolution).
-5. If restore succeeds, the extension automatically stages all changes and creates the Git commit.
+5. If restore succeeds, the extension commits tracked changes with Git's `all` option. Review staged changes first; untracked files are excluded.
 
 See the [Git Companion Guide](GIT_COMPANION.md) for detailed workflows.
 
@@ -584,7 +565,7 @@ See the [Git Companion Guide](GIT_COMPANION.md) for detailed workflows.
 - Captures workspace state (or selected files for selective snapshots).
 - Uses **differential storage**: only changes between snapshots are stored for text files, saving space.
 - Maintains a simple linear history for easy navigation.
-- Respects `.gitignore` and `.snapshotignore` files.
+- Uses `.snapshotignore` patterns when that file exists; otherwise uses `.gitignore` patterns. Built-in exclusions still apply.
 
 ### Snapshot Storage
 
@@ -598,8 +579,7 @@ CodeLapse automatically excludes:
 
 - The `.snapshots/` directory itself.
 - Binary files (images, executables, archives, etc., based on common extensions).
-- Files matched by `.gitignore` patterns.
-- Files matched by `.snapshotignore` patterns (takes precedence over `.gitignore`).
+- Files matched by `.snapshotignore` patterns if that file exists, or `.gitignore` patterns otherwise. The two sets are not combined.
 - Common directories like `node_modules/`, `.git/`, `venv/`, `.venv/`.
 
 Use `.snapshotignore` (same format as `.gitignore`) in your workspace root for snapshot-specific exclusions.
@@ -653,7 +633,7 @@ Configure via VS Code Settings (`Ctrl+,`) or through the Settings view in the Sn
 **Solutions**:
 1. **Check File Permissions**: Ensure VS Code has write access to your workspace directory
 2. **Verify Workspace**: CodeLapse requires an open workspace folder (not just individual files)
-3. **Check Ignore Files**: Review `.gitignore` and `.snapshotignore` - they might be excluding all your files
+3. **Check Ignore Files**: Review `.snapshotignore` if present, otherwise `.gitignore`; its patterns might exclude all your files
 4. **Run Diagnostics**: Use `Ctrl+Alt+D` to check extension status and view detailed logs
 5. **Check Output Panel**: Open Output panel and select "CodeLapse" to see error messages
 
@@ -669,7 +649,7 @@ Configure via VS Code Settings (`Ctrl+,`) or through the Settings view in the Sn
 4. **Review Restore Preview**: Pay attention to the preview dialog - it shows what will change
 5. **Try Single File Restore**: Test with individual files first to isolate the issue
 
-**Example**: If restoring fails, try "Take Snapshot & Restore" option to preserve current changes.
+**Example**: Save open editors first, take a manual snapshot, and retry the explicit Restore command. A snapshot captures files on disk, not unsaved editor text.
 
 #### Filtering and Search Issues
 **Symptoms**: Filters don't show expected results, or search returns no matches
@@ -817,33 +797,10 @@ For detailed installation and usage instructions, see the [CLI Guide](../cli/REA
 - Take advantage of the Settings view for quick configuration changes.
 - Use the Getting Started prompts to familiarize new team members with CodeLapse.
 
-## Getting Help
+## Configuration Examples
 
-1. Run "Snapshots: Run Diagnostics" (`Ctrl+Alt+D`).
-2. Check the Output panel ("CodeLapse" channel) or use "Snapshots: Show Extension Logs".
-3. Review this User Guide and the [Git Companion Guide](GIT_COMPANION.md).
-4. Use the "Snapshots: Getting Started" command for four short notification prompts.
-5. Check the extension's GitHub repository for known issues.
-6. Report bugs or request features via GitHub Issues.
-
-## Configuration Reference
-
-### Essential Settings
-
-**Storage and Performance**:
-- `vscode-snapshots.snapshotLocation`: Where snapshots are stored (default: `.snapshots`)
-- `vscode-snapshots.maxSnapshots`: Maximum snapshots to keep (default: 50)
-- `vscode-snapshots.maxSnapshotStoreBytes`: Maximum bytes the snapshot store may occupy (default: 0, no limit)
-- `vscode-snapshots.showOnlyChangedFiles`: Show only modified files in snapshot view (default: true)
-
-**Automation Settings**:
-- `vscode-snapshots.autoSnapshotInterval`: Minutes between auto-snapshots (0 = disabled)
-- `vscode-snapshots.autoSnapshot.rules`: Array of pattern-based rules for automatic snapshots
-
-**User Experience**:
-- `vscode-snapshots.ux.confirmRestoreOperations`: Require confirmation before restoring (the unsaved-changes warning is separate and always shown)
-- `vscode-snapshots.ux.useAnimations`: Show the gutter direction indicator while navigating snapshots
-- `vscode-snapshots.ux.showKeyboardShortcutHints`: Display helpful keyboard shortcuts
+See [Settings Reference](#settings-reference) for settings and defaults. These
+examples can be added to workspace or user `settings.json`.
 
 ### Example Configuration
 

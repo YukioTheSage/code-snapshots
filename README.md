@@ -1,532 +1,155 @@
-# CodeLapse - Your Development Time Machine ⏰
+# CodeLapse
 
-**Stop losing code. Start exploring fearlessly.**
+CodeLapse saves local snapshots of your project so you can compare work, recover a file, or return to an earlier state. It fits between ordinary saves and Git commits: use snapshots for personal checkpoints and Git for versioned, shareable history.
 
-CodeLapse is the missing link between your IDE's autosave and Git's formal commits. Create instant, zero-friction snapshots of your work and navigate through your development journey like never before.
-
-🚀 **One keystroke. Instant backup. Zero mental overhead.**
-
-## 🛠️ Two Powerful Tools, One Seamless Experience
-
-**🎯 VS Code Extension**: Visual, interactive snapshot management right in your editor
-**⚡ CLI Tool**: Automation-ready command-line interface that works **standalone** or connected to VS Code
+CodeLapse has a VS Code extension and a command-line tool. Basic snapshots work without an account or network connection. Semantic search is optional and uses external services.
 
 [![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/YukioTheSage.vscode-snapshots)](https://marketplace.visualstudio.com/items?itemName=YukioTheSage.vscode-snapshots)
 [![Downloads](https://img.shields.io/visual-studio-marketplace/d/YukioTheSage.vscode-snapshots)](https://marketplace.visualstudio.com/items?itemName=YukioTheSage.vscode-snapshots)
 [![Rating](https://img.shields.io/visual-studio-marketplace/r/YukioTheSage.vscode-snapshots)](https://marketplace.visualstudio.com/items?itemName=YukioTheSage.vscode-snapshots)
 
-<details>
-<summary><strong>📑 Table of Contents</strong></summary>
+## Choose how to use it
 
-- [🎯 Why CodeLapse?](#-why-codelapse)
-- [🚀 Quick Start](#-quick-start)
-- [✨ Features at a Glance](#-features-at-a-glance)
-- [🖥️ CLI Tool - Automation & Integration Ready](#️-cli-tool---automation--integration-ready)
-- [📚 Documentation & Support](#-documentation--support)
-- [⚙️ Configuration](#️-configuration)
-- [📋 System Requirements](#-system-requirements)
+| Interface             | Best for                                                                                      | What you need                                                                              |
+| --------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| **VS Code extension** | Creating and browsing snapshots in the editor, comparing files, and restoring through prompts | VS Code 1.85.0 or later and an open workspace folder                                       |
+| **CLI**               | Snapshots in a terminal, scripts, or CI                                                       | Node.js 18.15.0 or later and a project folder; VS Code is optional for standalone commands |
 
-</details>
+The extension and CLI can work with the same snapshot store. Some CLI features, including semantic search, analysis, chunking, and live events, need the running extension. See the [CLI mode table](cli/API.md#mode-availability) before using those commands in automation.
 
----
+## Requirements
 
-## 🎯 Why CodeLapse?
+- **VS Code**: version 1.85.0 or higher (declared as `engines.vscode: ^1.85.0`)
+- **CLI only**: Node.js 18.15.0 or higher
+- An open workspace folder. Snapshots, restores and the snapshot store are all
+  workspace-relative, so a window without a folder open has nowhere to put them.
+- Git is optional. CodeLapse keeps its own snapshot store; the Git features only
+  read commit metadata and write commits when you ask for one.
 
-**The Problem**: You're deep in a coding session. You want to try a risky refactor, but you're afraid of breaking what's working. Git feels too heavy for quick experiments, and you end up either:
+## Get started in VS Code
 
-- Not trying the idea (missed opportunity)
-- Trying it and losing your progress (frustration)
-- Creating messy WIP commits (polluted history)
+1. Install **CodeLapse** from the [VS Code Marketplace](https://marketplace.visualstudio.com/items?itemName=YukioTheSage.vscode-snapshots), or run:
 
-**The Solution**: CodeLapse gives you the confidence to explore. One keystroke creates a perfect snapshot. Try anything. Break everything. Restore instantly.
-
-### 🔥 Core Benefits
-
-- **🎯 Fearless Development**: Experiment without anxiety
-- **⚡ Zero Friction**: One key press, no forms, no decisions
-- **🧠 Mental Freedom**: No commit message fatigue
-- **🔄 Instant Recovery**: Jump between any point in time
-- **🤝 Git Harmony**: Works alongside, never conflicts with Git
-- **🔍 Smart Search**: Find any code across your entire history _(Experimental)_
-
-> ⚠️ **EXPERIMENTAL FEATURE WARNING**: Semantic search is currently experimental with potential risks:
->
-> - **API Key Security**: Requires third-party API keys that may expose code to external services
-> - **Data Privacy**: Code content is processed by external AI services (Pinecone, Gemini)
-> - **Functionality Changes**: Features may change or be removed without notice
-> - **Performance Impact**: May affect extension performance and consume API quotas
-> - **Use at your own risk** and avoid on sensitive/proprietary codebases
-
----
-
-## 📊 CodeLapse vs Git - Better Together
-
-| **Scenario**                 | **CodeLapse**                  | **Git**                          | **Best Choice** |
-| ---------------------------- | ------------------------------ | -------------------------------- | --------------- |
-| 🧪 **Quick Experiments**     | ✅ One keystroke, try anything | ❌ Too formal, requires planning | **CodeLapse**   |
-| 💾 **Save Work-in-Progress** | ✅ Instant, no commit message  | ❌ Messy WIP commits             | **CodeLapse**   |
-| 🔄 **Multiple Save Points**  | ✅ Perfect for rapid iteration | ❌ Clutters history              | **CodeLapse**   |
-| 👥 **Team Collaboration**    | ❌ Local only                  | ✅ Built for sharing             | **Git**         |
-| 📚 **Project History**       | ❌ Personal snapshots          | ✅ Formal version control        | **Git**         |
-| 🎯 **Feature Development**   | ❌ Not structured              | ✅ Logical commits               | **Git**         |
-| 🛡️ **Safety Net**            | ✅ Zero overhead protection    | ✅ Formal protection             | **Both!**       |
-
-**The Magic**: Use both tools together. Git for your formal commits, CodeLapse for your personal development flow.
-
----
-
-## 🚀 Quick Start
-
-### VS Code Extension Installation
-
-1. **From VS Code Marketplace**:
-
-   - Open VS Code
-   - Go to Extensions (`Ctrl+Shift+X`)
-   - Search for "CodeLapse"
-   - Click "Install"
-
-2. **From Command Line**:
-   ```bash
+   ```sh
    code --install-extension YukioTheSage.vscode-snapshots
    ```
 
-### CLI Tool Installation
+2. Open a project folder in VS Code and **save the files** you want to capture. Snapshots read files from disk, so unsaved editor text is not included.
+3. Press `Ctrl+Alt+S` (`Cmd+Alt+S` on macOS). Choose **Quick Snapshot**, enter a description such as `Before refactoring login`, and press Enter.
+4. Edit and save a file, then take a second snapshot with a new description. You now have two points to compare or navigate between.
+5. Open **Snapshots** in the Activity Bar. In **My Snapshots**, expand a snapshot to see its files. Right-click a snapshot to **Compare with Current** or **Restore**. Right-click a file to compare or restore that file alone.
 
-> 💡 **Note**: The CLI can now run independently in **Standalone Mode**! The VS Code extension is optional but recommended for AI features and visual management.
+For tags, notes, task references, and favorites, choose **Detailed Snapshot**. Choose **Selective Snapshot** when you want to capture specific files. The [User Guide](docs/USER_GUIDE.md) walks through these options.
 
-```bash
-# Install globally via npm
+### Restore safely
+
+Restoring or navigating to a snapshot changes files in your workspace. `Ctrl+Alt+B` / `Ctrl+Alt+N` (`Cmd+Alt+B` / `Cmd+Alt+N` on macOS) move to the previous or next snapshot **by applying it**. These shortcuts do not show the restore preview or create a protective snapshot. Save your work and take a checkpoint first. Use **Compare with Current** when you only want to inspect changes.
+
+Before using **Restore**, save any editor changes you want to keep. With default settings, that action previews affected files and asks for confirmation. It creates a protective snapshot when the saved workspace has changed; if capture fails, the restore stops. A prompt may also warn about unsaved editor changes. **“Take Snapshot & Restore” does not capture unsaved editor text**, because snapshots read files from disk.
+
+Restores do not integrate with VS Code's normal Undo history. To return to your saved pre-restore state, find the protective snapshot in CodeLapse. Snapshots live in the workspace and are not a substitute for an external backup.
+
+## Get started with the CLI
+
+Install the CLI and run it from a project folder, such as one containing `.git` or `package.json`:
+
+```sh
 npm install -g codelapse-cli
-
-# Or use npx for one-time usage
-npx codelapse-cli --help
-
-# Verify installation and connection
 codelapse status --json
+codelapse snapshot create "Before refactoring login" --json
+codelapse snapshot list --json
 ```
 
-### First steps
+The status result includes `mode`: `standalone` means the CLI is using the local snapshot store; `ipc` means it is connected to the VS Code extension. A successful standalone status does not prove that the extension is running.
 
-1. **📁 Open your project** in VS Code
-2. **⌨️ Take your first snapshot**: Press `Ctrl+Alt+S` (or `Cmd+Alt+S` on Mac)
-3. **🎯 Choose snapshot type**:
-   - **Quick Snapshot**: Instant, no questions asked
-   - **Detailed Snapshot**: Add tags, notes, and context
-4. **🧪 Make some changes** to your code
-5. **🔄 Navigate snapshots**: Use `Ctrl+Alt+B` (back) / `Ctrl+Alt+N` (next)
-6. **👀 Browse visually**: Check the **Snapshots** panel in the Activity Bar
+Use an actual ID from `snapshot list` for commands that take a snapshot ID:
 
-**🎉 That's it!** You're now protected by CodeLapse. Experiment fearlessly!
-
----
-
-## ✨ Features at a Glance
-
-<details>
-<summary><strong>🎯 Core Snapshot Features</strong></summary>
-
-- **⚡ One-Key Snapshots**: `Ctrl+Alt+S` - instant backup
-- **🔄 Time Navigation**: Jump between any point in your development
-- **📊 Visual Timeline**: See your progress in the Snapshots panel
-- **📈 Status Tracking**: Status bar shows time since last snapshot
-- **🔍 Smart Search**: Find code across all snapshots _(Experimental)_
-
-</details>
-
-<details>
-<summary><strong>🛠️ Advanced Snapshot Management</strong></summary>
-
-- **📝 Rich Context**: Add tags, notes, and task references
-- **⭐ Favorites**: Mark important snapshots
-- **🔍 Powerful Filtering**: By date, tags, files, or favorites
-- **📋 Selective Snapshots**: Choose specific files to include
-- **🔄 File Restoration**: Restore individual files or entire snapshots
-
-</details>
-
-<details>
-<summary><strong>🤖 Automation & Efficiency</strong></summary>
-
-- **⏰ Auto-Snapshots**: Time-based automatic backups
-- **📋 Smart Rules**: Auto-snapshot specific file patterns
-- **📊 Visual Indicators**: See changed lines in editor gutters
-- **⚡ Performance**: Efficient storage with differential compression
-- **🚫 Smart Exclusion**: Respects `.gitignore` and `.snapshotignore`
-
-</details>
-
-<details>
-<summary><strong>🤝 Git Integration</strong></summary>
-
-- **📝 Branch Context**: Store Git branch/commit info with snapshots
-- **🔄 Git Commands**: Create commits directly from snapshots
-- **🤝 Perfect Harmony**: Works alongside Git without conflicts
-
-> **Not implemented:** taking a snapshot *automatically* before `git pull`,
-> `git merge` or `git rebase` run from the VS Code Git UI. No such setting exists
-> (the previous `git.autoSnapshotBeforeOperation` did nothing and was removed),
-> and VS Code exposes no pre-operation hook. Take the snapshot explicitly with
-> Ctrl+Alt+S or `codelapse git auto-commit <operation>` before a destructive Git
-> operation. See the [open issues](https://github.com/YukioTheSage/code-snapshots/issues).
-
-</details>
-
----
-
-## 🖥️ CLI Tool - Automation & Integration Ready
-
-The **CodeLapse CLI** (`codelapse-cli`) brings the power of CodeLapse to your terminal, automation scripts, and CI/CD pipelines. Perfect for developers, AI agents, and DevOps workflows.
-
-### 🎯 Who Uses the CLI?
-
-<details>
-<summary><strong>👨‍💻 For Developers</strong></summary>
-
-**Interactive Development Workflow**
-```bash
-# Create checkpoint before risky changes
-codelapse snapshot create "Before refactoring auth system" --tags "checkpoint,auth"
-
-# Work on your code...
-
-# Create snapshot after major milestone
-codelapse snapshot create "Auth refactor complete" --tags "feature,auth" --favorite
-
-# Compare changes between snapshots
-codelapse snapshot compare snapshot-123 snapshot-124
-
-# Navigate through your development timeline
-codelapse snapshot navigate next
+```sh
+codelapse snapshot show YOUR_SNAPSHOT_ID --json
+codelapse snapshot create "Before restoring" --json
+codelapse snapshot restore YOUR_SNAPSHOT_ID --json
 ```
 
-**Code Review & Collaboration**
-```bash
-# Export snapshot for sharing with team
-codelapse utility export snapshot-123 --format zip --output ./auth-feature.zip
-
-# Validate snapshot integrity before sharing
-codelapse utility validate snapshot-123
-
-# Show detailed snapshot with specific file content
-codelapse snapshot show snapshot-123 --files --content src/auth.ts
-```
-
-</details>
-
-<details>
-<summary><strong>🤖 For AI Agents & Automation</strong></summary>
-
-**Safety-First AI Operations**
-```bash
-# 1. ALWAYS create backup before AI operations
-BACKUP_ID=$(codelapse snapshot create "AI: Pre-operation backup" --tags "backup,ai" --json | jq -r '.snapshot.id')
-
-# 2. Execute AI operations with error handling
-if codelapse snapshot restore snapshot-123 --backup --silent; then
-  echo "✅ Operation successful"
-else
-  echo "❌ Operation failed, restoring backup"
-  codelapse snapshot restore "$BACKUP_ID" --silent
-fi
-
-# 3. Document completed work
-codelapse snapshot create "AI: Completed refactoring task" --tags "complete,ai" --favorite --silent
-```
-
-**Batch Processing & Real-time Monitoring**
-```bash
-# Execute multiple operations from JSON file
-cat > ai-workflow.json << EOF
-[
-  { "method": "takeSnapshot", "data": { "description": "Pre-operation backup", "tags": ["backup"] } },
-  { "method": "getSnapshots", "data": { "tags": ["feature"], "limit": 5 } },
-  { "method": "takeSnapshot", "data": { "description": "Post-operation state", "tags": ["complete"] } }
-]
-EOF
-
-codelapse batch ai-workflow.json --json
-
-# Monitor workspace changes for reactive workflows
-codelapse watch --events snapshots,workspace --json | while read -r event; do
-  echo "Processing event: $event"
-  # Add your AI logic here
-done
-```
-
-</details>
-
-<details>
-<summary><strong>🔧 For DevOps & CI/CD</strong></summary>
-
-**CI/CD Pipeline Integration**
-```bash
-# Pre-deployment snapshot with Git context
-codelapse snapshot create "Pre-deployment: $(git rev-parse --short HEAD)" \
-  --tags "deployment,$(git branch --show-current)" --silent
-
-# Validate the workspace the CLI sees before deployment
-codelapse workspace info --json
-
-# Create release snapshot with version tagging
-codelapse snapshot create "Release v$(cat package.json | jq -r .version)" \
-  --tags "release,production" --favorite --silent
-```
-
-**Automated Testing Workflows**
-```bash
-# Create test checkpoint
-codelapse snapshot create "Before test run" --tags "test,checkpoint" --silent
-
-# Run tests and capture results
-if npm test; then
-  codelapse snapshot create "Tests passed: $(date)" --tags "test,success" --silent
-else
-  codelapse snapshot create "Tests failed: $(date)" --tags "test,failure" --silent
-  # Optionally restore to last known good state
-  codelapse snapshot restore last-good-snapshot --backup --silent
-fi
-```
-
-</details>
-
-### 🚀 Key CLI Features
-
-- **🎯 Standalone Mode**: Run independently without the VS Code extension
-- **🔄 Complete Snapshot Management**: Create, list, restore, delete, and compare snapshots
-- **🤝 Git Integration**: Native commands to manage commits, branches, and compare with Git history
-- **⚙️ Configuration Management**: Unified settings shared with the extension
-- **🔍 Semantic Search**: Natural language code search across all snapshots _(Experimental, Requires Extension)_
-- **📊 Code Analysis & Chunking**: Evaluate code quality and extract context for AI agents
-- **🤖 AI-Friendly**: JSON output, silent mode, structured error handling, and batch operations
-- **🛡️ Safety Features**: Automatic backups, validation, and rollback capabilities
-- **📈 Real-time Events**: Stream workspace and snapshot events for reactive workflows
-
-### 📖 CLI Quick Reference
-
-```bash
-# Connection & Status
-codelapse status --silent                           # Check extension connection
-
-# Snapshot Operations
-codelapse snapshot create "My changes" --tags "wip" # Create snapshot
-codelapse snapshot list --tags "feature" --limit 10 # List with filters
-codelapse snapshot restore snapshot-123 --backup    # Restore with backup
-codelapse snapshot compare snap-1 snap-2 --files    # Compare snapshots
-
-# Semantic Search (Experimental)
-codelapse search query "authentication code" --limit 5
-codelapse search index                              # Build search index
-
-# Git Integration & Workspace
-codelapse git commit snapshot-123 -m "My commit"    # Create Git commit
-codelapse git compare snapshot-123 <commit-hash>    # Compare snapshot vs Git commit
-codelapse workspace files --changed                 # Show changed files
-codelapse filter favorites                          # List favorite snapshots
-
-# Configuration & Utilities
-codelapse config set maxSnapshots 100               # Set configuration
-codelapse chunk file src/main.ts                    # Create code chunks
-codelapse utility export snap-123 --format zip      # Export snapshot
-codelapse batch commands.json --json                # Batch operations
-```
-
-### 🔗 Integration Examples
+Confirm the checkpoint command succeeded and record its returned ID so you can return to it if needed. Restore changes workspace files, so review the target snapshot first. For commands, output shapes, and mode requirements, see the [CLI Guide](cli/README.md), [CLI API Reference](cli/API.md), and [AI Agent Guide](cli/AI_GUIDE.md).
 
-<details>
-<summary><strong>GitHub Actions Integration</strong></summary>
-
-```yaml
-name: CodeLapse Integration
-on: [push, pull_request]
-
-jobs:
-  test-with-codelapse:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '20'
-      
-      - name: Install CodeLapse CLI
-        run: npm install -g codelapse-cli
-      
-      - name: Create pre-test snapshot
-        run: codelapse snapshot create "CI: Pre-test snapshot" --tags "ci,test" --silent
-      
-      - name: Run tests
-        run: npm test
-      
-      - name: Create post-test snapshot
-        run: codelapse snapshot create "CI: Post-test snapshot" --tags "ci,success" --silent
-```
-
-</details>
-
-<details>
-<summary><strong>Docker Integration</strong></summary>
-
-```dockerfile
-FROM node:20-alpine
-
-# Install CodeLapse CLI
-RUN npm install -g codelapse-cli
-
-# Copy application
-COPY . /app
-WORKDIR /app
-
-# Create deployment snapshot
-RUN codelapse snapshot create "Docker: Pre-build snapshot" --tags "docker,build" --silent || true
-
-# Build application
-RUN npm install && npm run build
-
-# Create post-build snapshot
-RUN codelapse snapshot create "Docker: Post-build snapshot" --tags "docker,complete" --silent || true
-```
-
-</details>
-
----
-
-## 📚 Documentation & Support
-
-| **Getting Started**                           | **Advanced Usage**                             | **Development**                                         |
-| --------------------------------------------- | ---------------------------------------------- | ------------------------------------------------------- |
-| 📖 [User Guide](docs/USER_GUIDE.md)           | 🤝 [Git Integration](docs/GIT_COMPANION.md)    | 🔧 [Developer Guide](docs/DEVELOPER_GUIDE.md)           |
-| 🚀 [Quick Start](#-quick-start)               | ⚙️ [Configuration](#️-configuration)           | 🗺️ [Roadmap](docs/ROADMAP.md)                           |
-| ⚡ [CLI Guide](cli/README.md)                  | 🔬 [Semantic Search](docs/SEMANTIC_ROADMAP.md) | 🤝 [Contributing](docs/DEVELOPER_GUIDE.md#contributing-to-codelapse) |
-| 🏗️ [Standalone Mode](STANDALONE_MODE.md)     | 🤖 [AI Guidelines](cli/AI_GUIDE.md)            | 📦 [NPM Package](https://www.npmjs.com/package/codelapse-cli) |
-| ❓ [Troubleshooting](docs/TROUBLESHOOTING.md) | 📦 [Core Package](shared/README.md)           | 💬 [Issues](https://github.com/YukioTheSage/code-snapshots/issues) |
-| 🛡️ [Security](SECURITY.md)       |                                                | 📄 [Changelog](CHANGELOG.md)                            |
-|                                               |                                                | 🚢 [Releasing](docs/RELEASING.md)                       |
-
----
-
-## ⚙️ Configuration
-
-<details>
-<summary><strong>📋 Core Settings</strong></summary>
-
-- `vscode-snapshots.snapshotLocation`: Where to store snapshot data (default: `.snapshots`)
-- `vscode-snapshots.maxSnapshots`: Maximum number of snapshots to keep (default: `50`)
-- `vscode-snapshots.autoSnapshotInterval`: Interval for automatic snapshots in minutes (default: `0` - disabled)
-- `vscode-snapshots.loggingEnabled`: Enable detailed logging (default: `true`)
-
-</details>
-
-<details>
-<summary><strong>🤝 Git Integration Settings</strong></summary>
-
-- `vscode-snapshots.git.addCommitInfo`: Store Git branch/commit with snapshots (default: `true`)
-- `vscode-snapshots.git.commitFromSnapshotEnabled`: Enable "Create Git Commit from Snapshot" command (default: `true`)
-
-> There is no setting for taking a snapshot *before* a Git operation. The previous
-> `git.autoSnapshotBeforeOperation` was removed because nothing ever invoked the
-> interception it configured. See the [open issues](https://github.com/YukioTheSage/code-snapshots/issues).
-
-</details>
-
-<details>
-<summary><strong>📚 All Settings Reference</strong></summary>
-
-| Setting | Type | Default | Purpose |
-| ------- | ---- | ------- | ------- |
-| `vscode-snapshots.snapshotLocation` | string | `.snapshots` | Where snapshots are stored, relative to the workspace root |
-| `vscode-snapshots.maxSnapshots` | number | `50` | Maximum number of snapshots to keep |
-| `vscode-snapshots.maxSnapshotStoreBytes` | number | `0` | Maximum bytes the snapshot store may occupy; `0` disables the limit and the oldest snapshots are pruned first |
-| `vscode-snapshots.autoSnapshotInterval` | number | `0` | Interval for automatic snapshots in minutes (`0` disables) |
-| `vscode-snapshots.loggingEnabled` | boolean | `true` | Enable detailed logging |
-| `vscode-snapshots.verboseLogging` | boolean | `false` | Enable more detailed verbose logging |
-| `vscode-snapshots.git.addCommitInfo` | boolean | `true` | Store Git branch and commit hash with each snapshot |
-| `vscode-snapshots.git.commitFromSnapshotEnabled` | boolean | `true` | Enable "Create Git Commit from Snapshot" |
-| `vscode-snapshots.autoSnapshot.rules` | array | `[]` | Rules for file-specific auto-snapshots |
-| `vscode-snapshots.showOnlyChangedFiles` | boolean | `true` | Show only changed files in the snapshot view |
-| `vscode-snapshots.ux.showWelcomeOnStartup` | boolean | `true` | Show the welcome message for first-time users |
-| `vscode-snapshots.ux.showKeyboardShortcutHints` | boolean | `true` | Show keyboard shortcut hints |
-| `vscode-snapshots.ux.useAnimations` | boolean | `true` | Show the gutter direction indicator while navigating snapshots |
-| `vscode-snapshots.ux.confirmRestoreOperations` | boolean | `true` | Ask before restoring a snapshot (does not control the unsaved-change prompt) |
-| `vscode-snapshots.semanticSearch.enabled` | boolean | `true` | Enable semantic search (requires Gemini and Pinecone keys) |
-| `vscode-snapshots.semanticSearch.chunkSize` | number | `200` | Maximum lines per code chunk |
-| `vscode-snapshots.semanticSearch.chunkOverlap` | number | `50` | Overlap between adjacent chunks, clamped to `chunkSize - 5` |
-| `vscode-snapshots.semanticSearch.autoIndex` | boolean | `false` | Index snapshots in the background automatically |
-| `vscode-snapshots.semanticSearch.embedding.model` | string | `gemini-embedding-2` | Embedding model id; Google retires model ids on a published schedule |
-| `vscode-snapshots.semanticSearch.embedding.dimension` | number | `3072` | Vector dimension; must match the dimension the index was created with |
-
-</details>
-
-<details>
-<summary><strong>🔬 Semantic Search Settings (Experimental)</strong></summary>
-
-> ⚠️ **EXPERIMENTAL FEATURE - SECURITY RISKS**: See the [experimental feature warning](#-why-codelapse) above.
-
-**Basic Settings:**
-
-- `vscode-snapshots.semanticSearch.enabled`: Enable semantic code search (default: `true`)
-- `vscode-snapshots.semanticSearch.chunkSize`: Maximum number of **lines** per code chunk (default: `200`)
-- `vscode-snapshots.semanticSearch.chunkOverlap`: Overlap between adjacent chunks, in **lines** (default: `50`, clamped to `chunkSize - 5`)
-- `vscode-snapshots.semanticSearch.autoIndex`: Auto-index snapshots in background (default: `false`)
-- `vscode-snapshots.semanticSearch.embedding.model` / `.dimension`: Embedding model id and vector dimension (defaults: `gemini-embedding-2`, `3072`)
-
-> **There is no offline mode.** Semantic search needs *both* a Gemini API key
-> (embeddings) and a Pinecone API key (vector store). Indexing prompts for a
-> missing key and fails if you decline the prompt; it never falls back to a
-> local index.
-
-**🔑 API Key Management & Security:**
-
-- **Secure Storage**: API keys are stored using VS Code's SecretStorage (encrypted)
-- **Access Control**: Keys are never logged or displayed in plain text
-- **Configuration**: Manage keys via Settings view in Snapshot Explorer
-- **Required Services**:
-  - **Pinecone API Key**: For vector database storage and retrieval
-  - **Gemini API Key**: For semantic code analysis and embeddings
-
-> ⚠️ **Not everything is in SecretStorage.** The API keys are. The CLI connection
-> file is not: on every activation the extension writes
-> `.vscode/codelapse-connection.json` inside your workspace, containing the IPC
-> auth token and socket path for the running session. It is listed in
-> `.gitignore`, so do not remove that entry, and treat any committed copy as a
-> leaked credential. The token is regenerated on every activation, so a stale
-> copy is inert.
-
-**🛡️ Security Best Practices:**
-
-- Use dedicated API keys with minimal permissions
-- Monitor API usage and costs regularly
-- Disable feature when working with sensitive code
-- Review API provider terms of service
-- Consider network security implications
-
-**🚫 How to Disable:**
-
-1. Set `vscode-snapshots.semanticSearch.enabled` to `false`, OR
-2. Use Settings view in Snapshot Explorer → Semantic Search → Disable
-
-</details>
-
----
-
-## 💡 Next Steps
-
-Ready to dive deeper? Here's where to go next:
-
-- **🎓 Learn More**: Check out the [User Guide](docs/USER_GUIDE.md) for detailed tutorials
-- **🤝 Git Workflow**: See how CodeLapse works with Git in the [Git Companion Guide](docs/GIT_COMPANION.md)
-- **🔧 Contribute**: Want to help improve CodeLapse? See the [Developer Guide](docs/DEVELOPER_GUIDE.md)
-- **🗺️ Future Plans**: Curious about what's coming? Check the [Roadmap](docs/ROADMAP.md)
-
----
-
-## 📋 System Requirements
-
-- **VS Code**: version 1.85.0 or higher (declared as `engines.vscode: ^1.85.0`)
-- **Platform**: Windows, macOS, or Linux
-- **CLI only**: Node.js 18.15.0 or higher
-- **Optional**: Gemini and Pinecone API keys for semantic search
-
----
-
-**🎉 Happy coding with CodeLapse! Remember: Code fearlessly, snapshot frequently.**
+## Everyday workflows
+
+### Automatic snapshots
+
+Time-based snapshots are **off by default**. Set `vscode-snapshots.autoSnapshotInterval` to a number of minutes greater than `0` to enable them. You can also run **Snapshots: Manage Auto-Snapshot Rules** to create rules for file patterns and intervals. Automatic snapshots appear in the **Auto Snapshots** view.
+
+CodeLapse keeps up to 50 snapshots by default. The `maxSnapshots` setting changes that limit; `maxSnapshotStoreBytes` can add a size limit. Older snapshots may be removed as limits are enforced. Marking a snapshot as a favorite helps you find it, but **does not exempt it from retention**.
+
+### Find and compare work
+
+The Snapshots views can filter by date, tag, favorite status, and file path. Use a snapshot's **Compare with Current** action to inspect changes without restoring. You can also expand a snapshot and compare an individual file with the workspace version.
+
+### Work alongside Git
+
+Take a snapshot before a risky refactor or Git operation, then make normal Git commits for history you want to share. CodeLapse does **not** automatically snapshot before pull, merge, or rebase actions started from the VS Code Git UI. Take the snapshot yourself first; the CLI also offers `codelapse git auto-commit <operation>` to create a checkpoint. That command does not run the Git operation.
+
+The extension's **Create Git Commit from Snapshot** command restores the chosen snapshot before committing changes to tracked files. It does not include files Git has never tracked. Review the result before pushing. See the [Git Companion Guide](docs/GIT_COMPANION.md) for the full workflow.
+
+## Experimental semantic search
+
+Semantic search lets you ask questions such as “Where did I implement token validation?” across indexed snapshots. **This feature is experimental:** results may be incomplete or inaccurate, indexing can fail, and its behavior may change. Use the normal snapshot views and file comparisons when you need to verify a result.
+
+**Before you use it:**
+
+- Semantic search runs through the VS Code extension. The standalone CLI cannot index or search on its own.
+- It requires **both** a Gemini API key for embeddings and a Pinecone API key for vector storage. There is no offline search mode.
+- Indexing sends code text to Gemini. Pinecone receives the resulting vectors plus metadata such as file paths and snapshot IDs. Search queries also use these external services. Provider usage may incur charges.
+- Avoid indexing sensitive or proprietary code unless you have reviewed the providers' data handling and your organization's requirements. API keys are stored in VS Code SecretStorage, not in the snapshot files.
+
+To try it in a workspace you are comfortable indexing:
+
+1. Open **Snapshots → Settings → API Keys** and enter your Gemini and Pinecone keys. CodeLapse can also prompt for missing keys when you start indexing.
+2. Run **Snapshots: Index All Snapshots for Search** from the Command Palette. This attempts to index every snapshot in the workspace. Check the reported outcome and the CodeLapse output channel for failures before relying on the index.
+3. Run **Snapshots: Semantic Search** or press `Ctrl+Alt+Shift+F` (`Cmd+Alt+Shift+F` on macOS), then enter a natural-language query.
+
+The `vscode-snapshots.semanticSearch.enabled` setting is `true` by default, while `vscode-snapshots.semanticSearch.autoIndex` is `false`; simply installing the extension does not start background indexing. To stop using semantic search, set **both** settings to `false` in VS Code Settings. **Disabling it does not delete vectors already stored in Pinecone.** See the [User Guide](docs/USER_GUIDE.md#using-semantic-search) and [Security Policy](SECURITY.md) for more detail.
+
+## Storage, exclusions, and privacy
+
+- Snapshots are stored in `.snapshots/` inside the workspace by default. You can change the location with `vscode-snapshots.snapshotLocation`.
+- Snapshot contents come from saved files. Binary and oversized files are not stored as restorable content.
+- Default exclusions include the snapshot store, `.git`, `node_modules`, and Python virtual environments. If a `.snapshotignore` file exists, its patterns take the place of `.gitignore` patterns for snapshots; otherwise CodeLapse reads `.gitignore`.
+- Basic snapshot operations are local. Semantic indexing and search use Gemini and Pinecone. API keys are held in VS Code SecretStorage.
+- When the extension starts, it writes `.vscode/codelapse-connection.json` for CLI communication. That file contains a session token. Keep it out of version control and treat a committed copy as a leaked credential.
+
+## Common settings
+
+Set these through VS Code Settings or the **Settings** view in the Snapshots sidebar:
+
+| Setting                                     | Default      | Purpose                                                    |
+| ------------------------------------------- | ------------ | ---------------------------------------------------------- |
+| `vscode-snapshots.snapshotLocation`         | `.snapshots` | Workspace snapshot directory                               |
+| `vscode-snapshots.maxSnapshots`             | `50`         | Maximum snapshot count                                     |
+| `vscode-snapshots.maxSnapshotStoreBytes`    | `0`          | Maximum store size in bytes; `0` disables the size limit   |
+| `vscode-snapshots.autoSnapshotInterval`     | `0`          | Minutes between automatic snapshots; `0` disables them     |
+| `vscode-snapshots.showOnlyChangedFiles`     | `true`       | Show changed files rather than all files in snapshot views |
+| `vscode-snapshots.semanticSearch.enabled`   | `true`       | Make experimental semantic search available                |
+| `vscode-snapshots.semanticSearch.autoIndex` | `false`      | Automatically index snapshots for semantic search          |
+
+The [User Guide](docs/USER_GUIDE.md#settings-reference) covers the remaining settings and the [Standalone Mode Guide](STANDALONE_MODE.md) explains CLI configuration.
+
+## Troubleshooting
+
+- **No snapshots appear:** Check that a workspace folder is open, clear active filters, and inspect your ignore patterns.
+- **A file is missing from a snapshot:** Save it, check `.snapshotignore` or `.gitignore`, and confirm that it is a supported text file.
+- **A restore did not produce the expected workspace:** Read any skipped-file or unsaved-editor warning. Compare the snapshot with the workspace and locate the protective snapshot if you need the prior saved state.
+- **A CLI command needs the extension:** Open the project in VS Code and check the [mode table](cli/API.md#mode-availability).
+
+Run **Snapshots: Run Diagnostics** (`Ctrl+Alt+D`, or `Cmd+Alt+D` on macOS) and **Snapshots: Show Extension Logs** for more detail. See the [Troubleshooting Guide](docs/TROUBLESHOOTING.md) or [report an issue](https://github.com/YukioTheSage/code-snapshots/issues).
+
+## More documentation
+
+| For users                                    | For contributors                           |
+| -------------------------------------------- | ------------------------------------------ |
+| [User Guide](docs/USER_GUIDE.md)             | [Contributing](CONTRIBUTING.md)            |
+| [CLI Guide](cli/README.md)                   | [Developer Guide](docs/DEVELOPER_GUIDE.md) |
+| [Git Companion Guide](docs/GIT_COMPANION.md) | [Releasing](docs/RELEASING.md)             |
+| [Troubleshooting](docs/TROUBLESHOOTING.md)   | [Changelog](CHANGELOG.md)                  |
+| [Security Policy](SECURITY.md)               | [Roadmap](docs/ROADMAP.md)                 |
+
+CodeLapse supports Windows, macOS, and Linux. The extension requires VS Code 1.85.0 or later. The CLI requires Node.js 18.15.0 or later.
