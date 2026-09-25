@@ -1,9 +1,9 @@
 import * as assert from "assert";
-import * as crypto from "crypto";
 import * as fs from "fs";
 import * as net from "net";
 import * as path from "path";
 import * as vscode from "vscode";
+import { getWorkspaceId } from "../../src/services/workspaceIdentity";
 
 /**
  * The CLI connector: the newline-delimited JSON (NDJSON) server the extension
@@ -364,11 +364,13 @@ suite("CLI connector", function () {
     );
 
     if (process.platform === "win32") {
-      const workspaceId = crypto
-        .createHash("md5")
-        .update(info.workspaceRoot)
-        .digest("hex")
-        .slice(0, 8);
+      // The pipe name is the connector's own workspace identity, not a name the
+      // test may restate: it is 128 bits so two workspaces' servers cannot
+      // collide. This assertion used to spell out an `md5(root).slice(0, 8)`
+      // derivation the connector had already replaced, so it pinned a name
+      // nothing produced and failed on every run. Reading the id from the module
+      // keeps the contract in one place.
+      const workspaceId = getWorkspaceId(info.workspaceRoot);
       assert.strictEqual(
         info.socketPath,
         `\\\\.\\pipe\\codelapse-${workspaceId}`,
