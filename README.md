@@ -47,7 +47,7 @@ Restoring or navigating to a snapshot changes files in your workspace. `Ctrl+Alt
 
 Before using **Restore**, save any editor changes you want to keep. With default settings, that action previews affected files and asks for confirmation. It creates a protective snapshot when the saved workspace has changed; if capture fails, the restore stops. A prompt may also warn about unsaved editor changes. **“Take Snapshot & Restore” does not capture unsaved editor text**, because snapshots read files from disk.
 
-Restores do not integrate with VS Code's normal Undo history. To return to your saved pre-restore state, find the protective snapshot in CodeLapse. Snapshots live in the workspace and are not a substitute for an external backup.
+Restores do not integrate with VS Code's normal Undo history: VS Code records the buffer reload a restore performs as an undoable change, so `Ctrl+Z` after a restore puts the pre-restore text back. CodeLapse takes a protective snapshot before every restore, the completion notification offers **Undo restore**, and **Snapshots: Undo Last Restore** runs the same undo later. Snapshots live in the workspace and are not a substitute for an external backup.
 
 ## Get started with the CLI
 
@@ -86,9 +86,9 @@ The Snapshots views can filter by date, tag, favorite status, and file path. Use
 
 ### Work alongside Git
 
-Take a snapshot before a risky refactor or Git operation, then make normal Git commits for history you want to share. CodeLapse does **not** automatically snapshot before pull, merge, or rebase actions started from the VS Code Git UI. Take the snapshot yourself first; the CLI also offers `codelapse git auto-commit <operation>` to create a checkpoint. That command does not run the Git operation.
+Take a snapshot before a risky refactor or Git operation, then make normal Git commits for history you want to share. Install the Git hooks (`codelapse git install-hooks`, or **Snapshots: Install Git Hooks**) and Git itself takes a snapshot before `rebase`, `merge` and `push`, whichever tool starts them. Two gaps remain: a fast-forward `pull` or `merge` creates no merge commit, so nothing fires for it, and `--no-verify` bypasses hooks. Without the hooks, take the snapshot yourself; `codelapse git auto-commit <operation>` records a checkpoint and does not run the Git operation.
 
-The extension's **Create Git Commit from Snapshot** command restores the chosen snapshot before committing changes to tracked files. It does not include files Git has never tracked. Review the result before pushing. See the [Git Companion Guide](docs/GIT_COMPANION.md) for the full workflow.
+The extension's **Create Git Commit from Snapshot** command restores the chosen snapshot before committing changes to tracked files. It does not include files Git has never tracked; the CLI refuses such a run instead of committing nothing, naming the files and the `-u, --include-untracked` remedy. Review the result before pushing. See the [Git Companion Guide](docs/GIT_COMPANION.md) for the full workflow.
 
 ## Experimental semantic search
 

@@ -37,6 +37,11 @@ docs/**
 AUDIT_REPORT.md
 PLAN_AUDIT.md
 FIX_PROGRESS.md
+# Local plan documents kept beside the tracker. `KNOWN_ISSUES_PLAN.md` reached a
+# packaged VSIX on 2026-09-26 and had to be excluded here, because being
+# untracked in git hides it from nobody but this machine.
+KNOWN_ISSUES_PLAN.md
+*_PLAN.md
 test/**
 test-out/**
 jest.config.js

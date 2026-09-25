@@ -5,6 +5,72 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.10.0] - 2026-09-26
+
+The VS Code extension at 0.10.0 and `codelapse-cli` at 2.1.0. `codelapse-core`
+is unchanged at 0.9.6, so it is not re-released and both manifests keep the
+`^0.9.6` range; the CLI is published before the extension, because the
+extension's hook commands drive the CLI's new hook commands.
+
+### VS Code extension (0.10.0)
+
+#### Added
+
+- **Snapshots: Undo Last Restore** — every restore takes a protective
+  `['backup', 'auto']` snapshot before it writes anything, and the restore
+  notification now offers **Undo restore**. The command re-applies that backup
+  through the normal guarded restore flow, so the confirmation prompt and a
+  fresh protective snapshot still apply and an undo can itself be undone. A
+  restore that created no backup reports `No restore to undo.` instead of
+  offering an older restore's backup.
+- **Snapshots: Install Git Hooks** and **Snapshots: Uninstall Git Hooks**, which
+  run the CLI's new hook commands against the open workspace folder. They report
+  the CLI's own output, and name the install command when no CLI is found.
+
+#### Fixed
+
+- A restore no longer leaves an unsaved edit in the buffer for content that
+  already matches disk. Open editors are reloaded from disk
+  (`workbench.action.files.revert`) instead of being rewritten with a
+  full-document `WorkspaceEdit`, which also means an editor no longer looks
+  dirty after a restore.
+- Note, measured in a real extension host rather than assumed: VS Code records
+  the reload itself as an undoable change, so one `Ctrl+Z` after a restore
+  restores the pre-restore text and dirties the buffer. That is equally true of
+  VS Code's own file-watcher reload and of `WorkspaceEdit`, and it survives
+  closing and reopening the editor, so the undo stack is not a route the
+  extension can use. The protective snapshot and **Undo Last Restore** are the
+  way back; the README and the User Guide say so.
+- The retry classifier fails closed. Only positively identified transient
+  failures are retried — HTTP 408, 429 or 5xx, the socket codes `ETIMEDOUT`,
+  `ECONNRESET`, `ECONNREFUSED`, `EPIPE` and `EAI_AGAIN`, or a message naming a
+  timeout, network, temporary, rate-limit or service-unavailable condition.
+  Anything else surfaces immediately instead of being retried the maximum number
+  of times and then reported as `(failed after N retries)`.
+
+### codelapse-cli (2.1.0)
+
+#### Added
+
+- `codelapse git install-hooks` and `codelapse git uninstall-hooks`: per-repository
+  `pre-rebase`, `pre-merge-commit` and `pre-push` hooks that take a snapshot
+  before the operation runs. A hook that already exists is preserved as
+  `<hook>.codelapse-original` and chained first, its exit status is honoured, and
+  a snapshot failure prints one line to stderr and never blocks the Git
+  operation. Install validates all three hooks before writing any of them.
+  Documented gaps: a fast-forward `pull`/`merge` creates no merge commit, so
+  `pre-merge-commit` does not fire for it, and `--no-verify` bypasses hooks.
+
+#### Fixed
+
+- `codelapse git commit <snapshot-id>` explains its failure instead of printing
+  Node's wrapper text. When every path the snapshot adds is untracked it names
+  them and points at `-u, --include-untracked`; when the snapshot matches the
+  working tree it says that. Nothing is written, staged or committed before that
+  decision: branch creation moved after it, identical content is not rewritten,
+  and the run's own excluded writes are removed again, so a refused run leaves
+  the repository as it found it and the documented `-u` retry succeeds.
+
 ## [0.9.6] - 2026-09-14
 
 The VS Code extension and `codelapse-core` 0.9.6, with `codelapse-cli` 2.0.0.

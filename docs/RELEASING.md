@@ -5,9 +5,9 @@ repository.
 
 | Artifact | Path | Registry | Current |
 | --- | --- | --- | --- |
-| `vscode-snapshots` (CodeLapse) | repository root | VS Code Marketplace | 0.9.6 |
+| `vscode-snapshots` (CodeLapse) | repository root | VS Code Marketplace | 0.10.0 |
 | `codelapse-core` | `shared/` | npm | 0.9.6 |
-| `codelapse-cli` | `cli/` | npm | 2.0.0 |
+| `codelapse-cli` | `cli/` | npm | 2.1.0 |
 
 ## Order matters
 
@@ -43,7 +43,7 @@ The reliable check is against the packed tarball, which is what the registry
 actually receives:
 
 ```bash
-npm pack --prefix cli --pack-destination /tmp/cli-probe
+(cd cli && npm pack --pack-destination /tmp/cli-probe)
 tar -xzf /tmp/cli-probe/codelapse-cli-*.tgz -C /tmp/cli-probe
 node -e "const p=require('/tmp/cli-probe/package/package.json'); \
   if (/file:/.test(JSON.stringify(p.dependencies))) throw new Error('BLOCKER: file: specifier'); \
@@ -151,10 +151,17 @@ arrival, because several of its files do not satisfy prettier.
 Then inspect what would actually ship:
 
 ```bash
-npm publish --dry-run --prefix shared
-npm publish --dry-run --prefix cli
+(cd shared && npm publish --dry-run)
+(cd cli && npm publish --dry-run)
 npm run package          # builds the VSIX locally
 ```
+
+`--prefix <dir>` does **not** select the package a publish or pack acts on: it
+packs and publishes the package in the working directory. Verified with npm
+11.17.0 — `npm pack --prefix cli` produced `vscode-snapshots-0.10.0.tgz`, and
+`npm publish --dry-run --prefix cli` tripped the root `prepublishOnly` guard
+above. `cd` into the package, or pass the folder: `npm publish ./cli`.
+`npm pkg get --prefix cli` is unaffected and still reads the CLI's manifest.
 
 For the VSIX, confirm the file list contains the extension and nothing
 internal. The 0.9.5 VSIX shipped `docs/superpowers/**`, `.superpowers/sdd/**`,
@@ -164,8 +171,8 @@ internal. The 0.9.5 VSIX shipped `docs/superpowers/**`, `.superpowers/sdd/**`,
 ## Publish
 
 ```bash
-npm publish --prefix shared
-npm publish --prefix cli
+(cd shared && npm publish)
+(cd cli && npm publish)
 npx vsce publish --no-dependencies -p "$VSCE_PAT"
 ```
 

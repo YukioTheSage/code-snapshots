@@ -696,18 +696,25 @@ If security concerns outweigh benefits, completely disable semantic search:
 #### Problem: No snapshot is taken before a Git pull/merge/rebase
 **Symptoms**: You ran `git pull`, `git merge` or `git rebase` and no snapshot appeared
 
-**Explanation**: this is expected. CodeLapse cannot take a snapshot before a Git
-operation performed from the VS Code Git UI or command palette, and there is no
-setting that makes it do so.
+**Explanation**: for `rebase`, `merge` and `push` this means the Git hooks are
+not installed in this repository; for a fast-forward `pull` or `merge` it is
+expected, because Git runs no hook for an operation that creates no commit.
 
 1. **Why**: VS Code exposes no pre-operation hook for the built-in Git extension,
    and re-registering a command id in another extension does not take over its
    execution path. The setting that claimed to do this
    (`vscode-snapshots.git.autoSnapshotBeforeOperation`) never fired, and both it
-   and its dead registration have been removed. See the
-   [open issues](https://github.com/YukioTheSage/code-snapshots/issues).
+   and its dead registration have been removed. Git's own hooks do work, and
+   CodeLapse writes them:
+   `codelapse git install-hooks`, or **Snapshots: Install Git Hooks**.
+   `pre-rebase`, `pre-merge-commit` and `pre-push` then snapshot by themselves,
+   including for operations started from the VS Code Git UI.
+   `git status`-visible results: run `codelapse snapshot list --json` and look
+   for the `['auto', 'git']` tags.
 
 2. **What to do instead**:
+   - Install the hooks once: `codelapse git install-hooks`. A fast-forward
+     `pull`/`merge` and `--no-verify` are the two cases nothing fires for.
    - Press `Ctrl+Alt+S` before the Git operation.
    - Or run `codelapse git auto-commit pull` from a terminal: it works in
      either mode, with or without the extension running. It creates a snapshot

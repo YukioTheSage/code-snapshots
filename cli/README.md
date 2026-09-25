@@ -828,6 +828,19 @@ Create a Git commit from a snapshot.
 - `-u, --include-untracked`: Include untracked files.
 - `-p, --push`: Push commit to remote.
 
+The run writes the snapshot's files and commits exactly what it stages. Files
+Git has never tracked are left out unless `-u` is given, and paths this run
+wrote but did not stage are removed again before it refuses, so a failed run
+leaves the repository as it found it. Two failures explain themselves:
+
+```
+✗ Failed to create Git commit: Snapshot <id> only adds files git has not tracked
+  (<paths>); nothing was staged or written. Re-run with -u, --include-untracked
+  to include them.
+✗ Failed to create Git commit: Snapshot <id> matches the working tree; there is
+  nothing to commit.
+```
+
 **Returns**
 ```json
 {
@@ -839,6 +852,41 @@ Create a Git commit from a snapshot.
   },
   "message": "Git commit created successfully"
 }
+```
+
+#### `install-hooks`
+Install `pre-rebase`, `pre-merge-commit` and `pre-push` hooks in the current
+repository, so Git takes a snapshot before those operations. A snapshot failure
+prints one line to stderr and never blocks the Git operation; a hook that
+already exists is kept as `<hook>.codelapse-original` and chained first, and its
+exit status is honoured.
+
+```
+$ codelapse git install-hooks
+✓ pre-rebase: installed
+✓ pre-merge-commit: installed
+✓ pre-push: installed
+```
+
+Each hook reports `installed`, `chained` (an existing hook was preserved),
+`upgraded` (a previous codelapse hook was rewritten), or `restored`. Install
+validates all three hooks before writing any of them and refuses when a hook and
+its `.codelapse-original` are both present without the codelapse marker. The
+hooks call the CLI by absolute path recorded at install time, falling back to
+`codelapse` on `PATH`.
+
+Two gaps are deliberate: a fast-forward `pull`/`merge` creates no merge commit,
+so `pre-merge-commit` does not fire for it, and `--no-verify` bypasses hooks.
+
+#### `uninstall-hooks`
+Remove the hooks this command installed and restore any hook they chained:
+`removed`, `restored`, or `unchanged` for hooks that are not ours.
+
+```
+$ codelapse git uninstall-hooks
+✓ pre-rebase: removed
+✓ pre-merge-commit: removed
+✓ pre-push: removed
 ```
 
 #### `auto-commit <operation>`

@@ -32,7 +32,7 @@ CodeLapse and Git serve different but complementary purposes in your development
 - **Experimenting with code** - Take quick snapshots as you try different approaches (`Ctrl+Alt+S`).
 - **Between Git commits** - Create frequent checkpoints as you work toward your next commit.
 - **Learning or exploring unfamiliar code** - Snapshot before making changes to understand behavior.
-- **Before risky operations** - **Strongly Recommended**: Snapshot _before_ Git operations like `merge`, `rebase`, or `pull`. Do it by hand with `Ctrl+Alt+S`; there is no automatic option (see the note under *Tips for Integration*).
+- **Before risky operations** - **Strongly Recommended**: Snapshot _before_ Git operations like `merge`, `rebase`, or `pull`. Install the Git hooks once (see [Snapshots before Git operations](#snapshots-before-git-operations)) and `rebase`, `merge` and `push` take the snapshot themselves; for `pull`, `stash apply` or a checkout that carries changes over, take one by hand with `Ctrl+Alt+S`.
 - **During debugging sessions** - Capture states as you track down bugs.
 - **When you need a quick safety net** - One keystroke for peace of mind.
 - **For personal "save points"** - Create personal checkpoints that don't belong in the formal Git history.
@@ -54,7 +54,7 @@ CodeLapse and Git serve different but complementary purposes in your development
 2. **Snapshot before changes** - Take an initial snapshot (`Ctrl+Alt+S`) of the clean state. Add a description like "Clean state from git pull".
 3. **Work and snapshot frequently** - Take snapshots as you make progress (every 15-30 minutes, or before/after significant changes, or before trying something risky). Use quick descriptions.
 4. **Commit to Git when ready** - Once you have a complete, working change that passes tests, stage the relevant files and commit them to Git with a clear message.
-5. **Snapshot before Git operations** - Take a snapshot yourself before `git pull`, `merge`, or `rebase`. CodeLapse does not intercept these Git operations automatically.
+5. **Snapshot before Git operations** - `codelapse git install-hooks` makes `rebase`, `merge` and `push` snapshot themselves. A fast-forward `pull` or `merge` creates no merge commit, so nothing fires for it: take that one yourself with `Ctrl+Alt+S`.
 6. **Sync with Git** - Pull changes from teammates, resolve any conflicts.
 7. **Repeat** - Continue this cycle throughout development.
 
@@ -113,12 +113,43 @@ Sometimes, a snapshot represents a stable state you want to formally add to your
 5. **Committing**: After a successful restore, the extension calls Git commit with its `all` option. This includes tracked changes, but not untracked files. Review `git status` and any staged changes before using the command.
 6. **Result**: Inspect the resulting commit before pushing. Its contents depend on the tracked and staged state of the repository, so it is not guaranteed to contain exactly the snapshot's files.
 
+## Snapshots before Git operations
+
+`codelapse git install-hooks` writes three hooks into the repository's hooks
+directory — `pre-rebase`, `pre-merge-commit` and `pre-push` — so Git takes a
+snapshot before the operation runs. The extension exposes the same commands as
+**Snapshots: Install Git Hooks** and **Snapshots: Uninstall Git Hooks**.
+
+```sh
+codelapse git install-hooks
+✓ pre-rebase: installed
+✓ pre-merge-commit: installed
+✓ pre-push: installed
+```
+
+- The snapshot is tagged `['auto', 'git']` and described as "Snapshot before git
+  rebase" (or merge, or push), so it sorts into the Auto Snapshots view.
+- **A pre-existing hook is never lost.** It is stored beside the wrapper as
+  `<hook>.codelapse-original`, chained first, and its exit status is honoured —
+  if your hook refuses the operation, the operation stops.
+- **A broken snapshot never blocks Git.** The wrapper prints one line to stderr
+  (`codelapse: pre-rebase snapshot failed (git continues)`) and exits 0.
+- That means `--no-verify` and a fast-forward `pull`/`merge` produce no
+  snapshot: the first bypasses hooks, the second creates no merge commit for
+  `pre-merge-commit` to fire on.
+
+`codelapse git uninstall-hooks` removes the wrappers and puts any chained hook
+back exactly as it was. Installing is safe to repeat: a hook already written by
+CodeLapse is reported as `upgraded`, and a repository whose hooks directory
+holds both a foreign hook and its `.codelapse-original` is refused before
+anything is written.
+
 ## Tips for Integration
 
 1. **Use meaningful descriptions** for snapshots that reference Git context (e.g., "Before merging PR #42", "Clean state after pull").
 2. **Take snapshots _before_ Git operations** that modify your working directory (pull, merge, rebase, stash apply, checkout with changes).
 
-- **There is no automatic "before Git operation" snapshot.** Take one explicitly with `Ctrl+Alt+S`, or run `codelapse git auto-commit pull` to create a checkpoint. The CLI command creates a snapshot; it does not run `git pull` or create a Git commit.
+- **Automatic snapshots before Git operations need the hooks.** `codelapse git install-hooks` (or **Snapshots: Install Git Hooks**) covers `rebase`, `merge` and `push`. Anything else — a fast-forward `pull`, `stash apply`, a checkout that carries changes over — needs one explicitly: `Ctrl+Alt+S`, or `codelapse git auto-commit pull` for a checkpoint. The `auto-commit` command creates a snapshot; it does not run the Git operation.
 
 3. **Use Rule-Based Auto-Snapshots**: Configure rules (via `vscode-snapshots.autoSnapshot.rules` setting or the "Manage Auto-Snapshot Rules" command) to automatically snapshot important files (e.g., configuration files, core modules) at specific intervals when they change.
 4. **Clean up old snapshots** periodically after related changes are safely committed to Git to save space (Right-click -> Delete in Tree View).

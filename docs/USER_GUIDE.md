@@ -64,7 +64,13 @@ Move through your development history with ease:
 - **Keyboard Navigation**: `Ctrl+Alt+B` (Back) and `Ctrl+Alt+N` (Next)
 - **Visual Timeline**: Browse snapshots in the Snapshot Explorer with time-based grouping
 - **Quick Restore**: Preview changes before restoring with conflict detection
-- **Safe Restoration**: Option to snapshot current state before restoring
+- **Safe Restoration**: Every restore takes a protective backup snapshot first
+- **Undo Restore**: The restore notification offers **Undo restore**, and **Snapshots: Undo Last Restore** runs it later. Both re-apply that backup through the normal restore flow, so the preview, the unsaved-changes prompt and a fresh protective snapshot still apply, and undoing an undo works too. After a restore that created no backup, the command answers **No restore to undo.**
+
+> **Ctrl+Z is not the undo for a restore.** Restoring reloads open editors from
+> disk, and VS Code records that reload as an undoable change, so `Ctrl+Z` puts
+> the pre-restore text back into the buffer and marks it dirty. Use **Undo Last
+> Restore** instead: it applies the protective snapshot the restore took.
 
 ### File Comparison & Recovery
 Compare and recover individual files or entire snapshots:
@@ -80,12 +86,16 @@ Set up automated safety nets for your development workflow:
 - **Time-Based**: Automatic snapshots at regular intervals
 - **Rule-Based**: Pattern-matching rules for specific file types or directories
 
-> **Git operations are _not_ automatic.** CodeLapse cannot take a snapshot before
-> `git pull` / `merge` / `rebase` runs from the VS Code Git UI — VS Code exposes
-> no pre-operation hook, and the setting that claimed to do this
-> (`git.autoSnapshotBeforeOperation`) never fired and has been removed. Take one
-> yourself before a destructive Git operation. See the
-> [open issues](https://github.com/YukioTheSage/code-snapshots/issues).
+> **Git operations are _not_ automatic by default.** VS Code exposes no
+> pre-operation hook, and the setting that claimed to snapshot before
+> `git.pull` / `merge` / `rebase` from the VS Code Git UI
+> (`git.autoSnapshotBeforeOperation`) never fired and has been removed. Install
+> the Git hooks instead — `codelapse git install-hooks`, or **Snapshots:
+> Install Git Hooks** — and Git takes the snapshot itself before `rebase`,
+> `merge` and `push`, whichever tool starts them. A fast-forward `pull`/`merge`
+> creates no merge commit and so fires nothing, and `--no-verify` bypasses
+> hooks; take a snapshot yourself in those two cases. See
+> [Git Companion Guide](GIT_COMPANION.md#snapshots-before-git-operations).
 
 ### Semantic Search
 > **Experimental feature:** See [Using Semantic Search](#using-semantic-search) for setup, external services, and limitations.
@@ -169,10 +179,12 @@ Find code across all snapshots using natural language queries:
 5. Save rule
 
 **Git Integration**:
-Git operations performed from the VS Code Git UI or the command palette are
-**not** snapshotted automatically, and there is no setting for it — the previous
-`git.autoSnapshotBeforeOperation` configured an interception that nothing ever
-invoked, and it has been removed. Take a snapshot first:
+`rebase`, `merge` and `push` snapshot themselves once the Git hooks are
+installed (`codelapse git install-hooks`, or **Snapshots: Install Git Hooks**).
+A fast-forward `pull` or `merge` creates no merge commit, `--no-verify` bypasses
+hooks, and the previous `git.autoSnapshotBeforeOperation` setting — an
+interception that nothing ever invoked — has been removed. For those cases take
+a snapshot first:
 
 1. Press `Ctrl+Alt+S` (or `Cmd+Alt+S` on Mac) before the operation, or
 2. Run `codelapse git auto-commit pull` from a terminal — it works in either
@@ -534,10 +546,13 @@ Define rules to automatically snapshot specific files or patterns when they chan
 
 ### Auto-Snapshot Before Git Operations
 
-CodeLapse does not intercept `git pull`, `merge`, or `rebase`. Save open files and
-take a manual snapshot before these operations. `codelapse git auto-commit pull`
-can create a snapshot checkpoint, but it does not run Git. See the
-[Git Companion Guide](GIT_COMPANION.md).
+Install the Git hooks once — `codelapse git install-hooks`, or **Snapshots:
+Install Git Hooks** — and Git takes a snapshot before `rebase`, `merge` and
+`push`, whichever tool starts them. A fast-forward `pull` or `merge` creates no
+merge commit, so nothing fires for it, and `--no-verify` bypasses hooks: save
+open files and take a manual snapshot in those cases. `codelapse git auto-commit
+pull` creates a snapshot checkpoint, but it does not run Git. See the
+[Git Companion Guide](GIT_COMPANION.md#snapshots-before-git-operations).
 
 ## Integration with Git
 
