@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
+import { spawnSync } from 'child_process';
 import { SnapshotManager, TakeSnapshotOutcome } from './snapshotManager';
 import { SnapshotQuickPick } from './ui/quickPick';
 import { SnapshotTreeDataProvider, SnapshotTreeItem } from './ui/treeView';
@@ -32,6 +33,14 @@ export interface CommandDependencies {
 }
 
 /**
+ * The backup snapshot the most recent restore left behind, so the notification
+ * it produced and the `undoRestore` command can both offer the way back.
+ * `restoredFrom` is the snapshot that restore applied, which is what the undo
+ * lands on; `undefined` means no restore has run in this session.
+ */
+let lastRestoreBackup: { snapshotId: string; restoredFrom: string } | undefined;
+
+/**
  * Registers all commands for the extension.
  * @param deps - Dependencies needed by the commands.
  */
@@ -41,11 +50,13 @@ export function registerCommands(deps: CommandDependencies): void {
   registerTakeSnapshotCommand(deps);
   registerViewSnapshotsCommand(deps);
   registerJumpToSnapshotCommand(deps);
+  registerUndoRestoreCommand(deps);
   registerPreviousSnapshotCommand(deps);
   registerNextSnapshotCommand(deps);
   registerTreeViewCommands(deps);
   registerFilterCommand(deps);
   registerCreateGitCommitCommand(deps);
+  registerGitHooksCommands(deps);
   registerDiagnosticCommand(deps);
   registerManageAutoSnapshotRulesCommand(deps);
   registerToggleChangedFilesCommand(deps);
@@ -551,6 +562,13 @@ function registerJumpToSnapshotCommand({
       const protectiveId = protectiveOutcome?.created
         ? protectiveOutcome.snapshot.id
         : undefined;
+      // Record the backup this restore leaves behind, or clear the previous
+      // one. A restore that created no backup has no undo of its own, and
+      // answering `undoRestore` with an earlier restore's backup would send the
+      // user to a snapshot unrelated to what they just did.
+      lastRestoreBackup = protectiveId
+        ? { snapshotId: protectiveId, restoredFrom: targetSnapshotId }
+        : undefined;
       log(
         protectiveOutcome?.created
           ? `Protective snapshot ${protectiveId} taken before restore.`
@@ -666,7 +684,7 @@ function registerJumpToSnapshotCommand({
               actions.push('Filter by Tags');
             }
             if (protectiveId) {
-              actions.push('Show backup');
+              actions.push('Undo restore');
             }
 
             // A selective restore writes only the files its snapshot captured, so
@@ -701,15 +719,12 @@ function registerJumpToSnapshotCommand({
                     'vscode-snapshots.filterByTags',
                     snapshot.tags,
                   );
-                } else if (selection === 'Show backup' && protectiveId) {
-                  // The backup is itself a snapshot; opening it is the undo
-                  // path. Guard against re-entering the restore that created it.
-                  if (protectiveId !== targetSnapshotId) {
-                    vscode.commands.executeCommand(
-                      'vscode-snapshots.jumpToSnapshot',
-                      protectiveId,
-                    );
-                  }
+                } else if (selection === 'Undo restore') {
+                  // Re-enters the guarded restore flow, so the undo gets its
+                  // own confirmation and protective snapshot.
+                  vscode.commands.executeCommand(
+                    'vscode-snapshots.undoRestore',
+                  );
                 }
               });
           } catch (error: unknown) {
@@ -737,6 +752,45 @@ function registerJumpToSnapshotCommand({
   );
   context.subscriptions.push(jumpToSnapshotCmd);
   log('jumpToSnapshot command registered successfully');
+}
+
+/**
+ * Registers the undo for the most recent restore: it re-enters the normal
+ * restore flow targeting the backup snapshot that restore took.
+ *
+ * The backup is taken before the restore, so it holds the pre-restore state
+ * including any file the restore deleted. Re-entering `jumpToSnapshot` rather
+ * than applying the backup directly means the undo is guarded like any other
+ * restore -- confirmation prompt, unsaved-change check and its own protective
+ * snapshot -- so undoing an undo is possible too.
+ */
+function registerUndoRestoreCommand({ context }: CommandDependencies): void {
+  log('Registering undoRestore command...');
+
+  const undoRestoreCmd = vscode.commands.registerCommand(
+    'vscode-snapshots.undoRestore',
+    async () => {
+      const backup = lastRestoreBackup;
+      // The second condition covers the degenerate case of a backup that is
+      // the restore target itself, which would be a no-op loop rather than an
+      // undo.
+      if (!backup || backup.snapshotId === backup.restoredFrom) {
+        log('undoRestore invoked with no restore to undo.');
+        vscode.window.showInformationMessage('No restore to undo.');
+        return;
+      }
+
+      log(
+        `Undoing restore of ${backup.restoredFrom} by restoring backup ${backup.snapshotId}.`,
+      );
+      await vscode.commands.executeCommand(
+        'vscode-snapshots.jumpToSnapshot',
+        backup.snapshotId,
+      );
+    },
+  );
+  context.subscriptions.push(undoRestoreCmd);
+  log('undoRestore command registered successfully');
 }
 
 // function registerPreviousSnapshotCommand({ context, snapshotManager }: CommandDependencies): void { ... }
@@ -2574,6 +2628,76 @@ function registerCreateGitCommitCommand({
 
   context.subscriptions.push(createCommitCmd);
   log('createGitCommitFromSnapshot command registered successfully');
+}
+
+/**
+ * Runs the CLI hook installer in the open workspace.
+ *
+ * The hook files themselves are written by the CLI: they have to invoke it at
+ * git-operation time anyway, so a second implementation here would only be a
+ * second thing to keep in step. `shell: true` is what makes `codelapse`
+ * resolvable through the PATH shim on Windows.
+ */
+function runCodelapseGitHooks(
+  subcommand: string,
+  successMessage: string,
+  failureMessage: string,
+): void {
+  const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+  if (!workspaceRoot) {
+    vscode.window.showErrorMessage(
+      'Open a folder before installing Git hooks.',
+    );
+    return;
+  }
+
+  const result = spawnSync('codelapse', ['git', subcommand], {
+    cwd: workspaceRoot,
+    shell: true,
+    encoding: 'utf8',
+  });
+
+  const stdout = result.stdout?.trim() ?? '';
+  const stderr = result.stderr?.trim() ?? '';
+  if (result.status === 0) {
+    vscode.window.showInformationMessage(stdout || successMessage);
+    return;
+  }
+
+  const detail = stderr || stdout || 'codelapse CLI not found';
+  const hint = /not recognized|not found/i.test(detail)
+    ? ' Install the CLI first: npm install -g codelapse-cli'
+    : '';
+  vscode.window.showErrorMessage(`${failureMessage}: ${detail}${hint}`);
+}
+
+function registerGitHooksCommands({ context }: CommandDependencies): void {
+  log('Registering Git hook commands...');
+
+  const installCmd = vscode.commands.registerCommand(
+    'vscode-snapshots.installGitHooks',
+    () => {
+      runCodelapseGitHooks(
+        'install-hooks',
+        'Git hooks installed.',
+        'Could not install Git hooks',
+      );
+    },
+  );
+
+  const uninstallCmd = vscode.commands.registerCommand(
+    'vscode-snapshots.uninstallGitHooks',
+    () => {
+      runCodelapseGitHooks(
+        'uninstall-hooks',
+        'Git hooks removed.',
+        'Could not remove Git hooks',
+      );
+    },
+  );
+
+  context.subscriptions.push(installCmd, uninstallCmd);
+  log('Git hook commands registered successfully');
 }
 
 // Helper functions for preserving editor state during transitions

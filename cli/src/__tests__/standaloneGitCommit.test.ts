@@ -115,6 +115,24 @@ describe('standalone git commit from a snapshot', () => {
     return handler;
   }
 
+  /**
+   * Run an operation and hand back the error it threw.
+   *
+   * A test that wants the failure message would otherwise have to run the
+   * operation twice (`rejects.toThrow` for each pattern), and the first run has
+   * already removed the files the second one would write. Failing loudly when
+   * the operation *resolves* is also what makes the untracked case below cover
+   * the defect: reverted code commits happily, and this throws instead.
+   */
+  async function failureOf(operation: () => Promise<unknown>): Promise<Error> {
+    try {
+      await operation();
+    } catch (error) {
+      return error as Error;
+    }
+    throw new Error('Expected the operation to fail, but it resolved.');
+  }
+
   it('refuses to write over a dirty working tree', async () => {
     const { root, gitIntegration } = fixture;
     const baseCommit = commitFiles({ 'kept.txt': 'committed' });
@@ -169,7 +187,10 @@ describe('standalone git commit from a snapshot', () => {
     // is a failed expectation, not a TypeError on `calls[0]`.
     expect(stageFiles).toHaveBeenCalledTimes(1);
     const staged = stageFiles.mock.calls[0][0];
-    expect(staged).toEqual(expect.arrayContaining(['kept.txt', 'gone.txt']));
+    // kept.txt already holds this content, so the handler does not rewrite it
+    // and there is nothing of it to stage; only the tombstone is a change.
+    expect(staged).toEqual(['gone.txt']);
+    expect(fs.readFileSync(path.join(root, 'kept.txt'), 'utf8')).toBe('one');
 
     // What the repository recorded, which the double could only pretend: the
     // tombstone is gone from the tree, the message is the handler's, and the
@@ -204,6 +225,9 @@ describe('standalone git commit from a snapshot', () => {
     expect(staged).toContain('kept.txt');
     expect(staged).not.toContain('new.txt');
     expect(treePaths('HEAD')).toEqual(['kept.txt']);
+    // Nor is there a trace of it on disk: a file the commit will not carry is
+    // not written into the working tree either.
+    expect(fs.existsSync(path.join(fixture.root, 'new.txt'))).toBe(false);
   });
 
   it('includes untracked files when asked', async () => {
@@ -273,5 +297,77 @@ describe('standalone git commit from a snapshot', () => {
     expect(
       gitLines('branch', '--list', '--format=%(refname:lstrip=2)').sort(),
     ).toEqual(['main', 'snapshot-branch']);
+  });
+
+  it('explains itself when every path the snapshot adds is untracked', async () => {
+    const { root, gitIntegration } = fixture;
+    const baseCommit = commitFiles({ 'kept.txt': 'committed' });
+    const stageFiles = jest.spyOn(gitIntegration, 'stageFiles');
+    const handler = handlerWithSnapshot({
+      'brand-new.txt': { content: 'fresh' },
+    });
+
+    const failure = await failureOf(() =>
+      handler.createGitCommitFromSnapshot({
+        snapshotId: SNAPSHOT_ID,
+        createBranch: 'topic',
+      }),
+    );
+
+    // Bare `git commit` would have answered "nothing added to commit", which
+    // names neither the file that was dropped nor the flag that includes it.
+    expect(failure.message).toMatch(/only adds files git has not tracked/);
+    expect(failure.message).toMatch(/-u, --include-untracked/);
+    expect(failure.message).toContain('brand-new.txt');
+
+    // The refusal touched nothing: no staged paths, no file left behind in the
+    // working tree, no commit and no branch.
+    expect(stageFiles).not.toHaveBeenCalled();
+    expect(fs.existsSync(path.join(root, 'brand-new.txt'))).toBe(false);
+    expect(git(root, 'rev-parse', 'HEAD')).toBe(baseCommit);
+    expect(git(root, 'rev-parse', '--abbrev-ref', 'HEAD')).toBe('main');
+    expect(
+      gitLines('branch', '--list', '--format=%(refname:lstrip=2)'),
+    ).toEqual(['main']);
+  });
+
+  it('the documented -u retry succeeds after the explained failure', async () => {
+    const { root } = fixture;
+    commitFiles({ 'kept.txt': 'committed' });
+    const handler = handlerWithSnapshot({
+      'brand-new.txt': { content: 'fresh' },
+    });
+
+    await failureOf(() =>
+      handler.createGitCommitFromSnapshot({ snapshotId: SNAPSHOT_ID }),
+    );
+
+    // The retry the error itself names: same snapshot, this time including the
+    // path git had not tracked.
+    await handler.createGitCommitFromSnapshot({
+      snapshotId: SNAPSHOT_ID,
+      includeUntracked: true,
+    });
+
+    expect(treePaths('HEAD')).toContain('brand-new.txt');
+    expect(git(root, 'show', 'HEAD:brand-new.txt')).toBe('fresh');
+  });
+
+  it('reports when the snapshot matches the working tree', async () => {
+    const { root } = fixture;
+    const baseCommit = commitFiles({ 'kept.txt': 'committed' });
+    const handler = handlerWithSnapshot({
+      'kept.txt': { content: 'committed' },
+    });
+
+    const failure = await failureOf(() =>
+      handler.createGitCommitFromSnapshot({ snapshotId: SNAPSHOT_ID }),
+    );
+
+    expect(failure.message).toMatch(/matches the working tree/);
+    expect(git(root, 'rev-parse', 'HEAD')).toBe(baseCommit);
+    expect(fs.readFileSync(path.join(root, 'kept.txt'), 'utf8')).toBe(
+      'committed',
+    );
   });
 });

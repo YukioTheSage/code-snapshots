@@ -102,11 +102,12 @@ describe('Take Snapshot & Restore', () => {
       return { dispose: jest.fn() };
     });
 
-    (
-      vscode.commands as unknown as { executeCommand: jest.Mock }
-    ).executeCommand = jest.fn(async (id: string) =>
+    const executeCommand = jest.fn(async (id: string) =>
       id === 'vscode-snapshots.takeSnapshot' ? takeOutcome : undefined,
     );
+    (
+      vscode.commands as unknown as { executeCommand: jest.Mock }
+    ).executeCommand = executeCommand;
 
     (vscode.window as unknown as { withProgress: jest.Mock }).withProgress =
       jest.fn(
@@ -211,6 +212,7 @@ describe('Take Snapshot & Restore', () => {
       handlers,
       applySnapshotRestore,
       takeSnapshot,
+      executeCommand,
       warning: vscode.window.showWarningMessage as jest.Mock,
     };
   }
@@ -343,5 +345,115 @@ describe('Take Snapshot & Restore', () => {
         String(message).includes('snapshot-backup'),
       ),
     ).toBe(true);
+  });
+
+  it('undo restore restores the backup snapshot', async () => {
+    const { handlers, takeSnapshot, executeCommand } = buildHarness(undefined, {
+      visibleTextEditors: [],
+    });
+    (
+      vscode.window as unknown as { showInformationMessage: jest.Mock }
+    ).showInformationMessage = jest.fn().mockResolvedValue('Undo restore');
+
+    await handlers['vscode-snapshots.jumpToSnapshot']('snap-1');
+    // The notification handler is fire-and-forget, so yield once to let the
+    // selection it resolved with reach its dispatch.
+    await Promise.resolve();
+
+    expect(takeSnapshot).toHaveBeenCalled();
+    // The action now routes through the dedicated command rather than opening
+    // the backup snapshot directly.
+    expect(executeCommand).toHaveBeenCalledWith('vscode-snapshots.undoRestore');
+
+    await handlers['vscode-snapshots.undoRestore']();
+
+    // Undo re-enters the guarded restore flow targeting the backup that was
+    // taken before the restore above.
+    expect(executeCommand).toHaveBeenCalledWith(
+      'vscode-snapshots.jumpToSnapshot',
+      'snapshot-backup',
+    );
+  });
+
+  it('undoRestore reports nothing to undo after a restore that made no backup', async () => {
+    // A restore that leaves the workspace as the newest snapshot already
+    // records it takes no backup, so it has no undo of its own. Answering with
+    // the backup an *earlier* restore left behind would send the user to an
+    // unrelated snapshot.
+    const first = buildHarness(undefined, { visibleTextEditors: [] });
+    await first.handlers['vscode-snapshots.jumpToSnapshot']('snap-1');
+    expect(first.takeSnapshot).toHaveBeenCalled();
+
+    const second = buildHarness(undefined, {
+      visibleTextEditors: [],
+      protectiveOutcome: { created: false, reason: 'no-changes' },
+    });
+    await second.handlers['vscode-snapshots.jumpToSnapshot']('snap-1');
+
+    await second.handlers['vscode-snapshots.undoRestore']();
+
+    const information = vscode.window.showInformationMessage as jest.Mock;
+    expect(information).toHaveBeenCalledWith('No restore to undo.');
+    expect(
+      second.executeCommand.mock.calls.filter(
+        ([id]) => id === 'vscode-snapshots.jumpToSnapshot',
+      ),
+    ).toEqual([]);
+  });
+
+  it('undoRestore reports when there is nothing to undo', async () => {
+    // `lastRestoreBackup` is module state that the restores above have already
+    // populated, so a fresh module registry is the only way to reach the
+    // no-restore-yet branch. `import()` rather than a static import because the
+    // test is deliberately exercising the module-loading boundary: the imports
+    // at the top of this file would hand back the instance the restores
+    // already populated.
+    jest.resetModules();
+    const freshVscode = await import('vscode');
+    const freshHandlers: Record<string, () => Promise<unknown>> = {};
+    (
+      freshVscode.commands as unknown as { registerCommand: jest.Mock }
+    ).registerCommand = jest.fn((id: string, fn: never) => {
+      freshHandlers[id] = fn;
+      return { dispose: jest.fn() };
+    });
+    const executeCommand = jest.fn().mockResolvedValue(undefined);
+    (
+      freshVscode.commands as unknown as { executeCommand: jest.Mock }
+    ).executeCommand = executeCommand;
+    const information = jest.fn();
+    (
+      freshVscode.window as unknown as { showInformationMessage: jest.Mock }
+    ).showInformationMessage = information;
+    (
+      freshVscode.workspace as unknown as { workspaceFolders: unknown[] }
+    ).workspaceFolders = [{ uri: freshVscode.Uri.file(ROOT) }];
+
+    const freshRegisterCommands = (await import('../commands'))
+      .registerCommands as typeof registerCommands;
+    freshRegisterCommands({
+      context: { subscriptions: [] },
+      snapshotManager: {
+        getWorkspaceRoot: () => ROOT,
+        getSnapshotById: () => undefined,
+        getSnapshots: () => [],
+        getActiveSnapshot: () => undefined,
+        getCurrentSnapshotIndex: () => -1,
+        getNavigationTargetIndex: () => -1,
+        isSnapshotActive: () => false,
+      },
+      snapshotQuickPick: {},
+      snapshotTreeDataProvider: {},
+      autoSnapshotTreeDataProvider: {},
+      changeNotifier: { resetNotificationState: jest.fn() },
+      semanticSearchService: {},
+      gitApi: null,
+      semanticSearchWebview: {},
+    } as never);
+
+    await freshHandlers['vscode-snapshots.undoRestore']();
+
+    expect(information).toHaveBeenCalledWith('No restore to undo.');
+    expect(executeCommand).not.toHaveBeenCalled();
   });
 });

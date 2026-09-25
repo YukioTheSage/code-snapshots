@@ -60,6 +60,18 @@
         "title": "Snapshots: Jump to Snapshot"
       },
       {
+        "command": "vscode-snapshots.undoRestore",
+        "title": "Snapshots: Undo Last Restore"
+      },
+      {
+        "command": "vscode-snapshots.installGitHooks",
+        "title": "Snapshots: Install Git Hooks"
+      },
+      {
+        "command": "vscode-snapshots.uninstallGitHooks",
+        "title": "Snapshots: Uninstall Git Hooks"
+      },
+      {
         "command": "vscode-snapshots.previousSnapshot",
         "title": "Snapshots: Go to Previous Snapshot"
       },

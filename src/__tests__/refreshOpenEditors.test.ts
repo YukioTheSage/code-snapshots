@@ -5,17 +5,25 @@ import * as os from 'os';
 import * as path from 'path';
 
 /**
- * The mock now provides `WorkspaceEdit` and `window.visibleTextEditors`, which
- * the plan audit (B-02d) noted it did not. Before that repair these tests would
- * have passed vacuously: the loop threw on the first VS Code API it touched and
- * the surrounding catch swallowed it, so "applyEdit was not called" was true
- * only because the code had crashed.
+ * The mock provides `window.visibleTextEditors`, `window.showTextDocument` and
+ * `commands.executeCommand`, which the reload path needs. Before that repair
+ * these tests would have passed vacuously: the loop threw on the first VS Code
+ * API it touched and the surrounding catch swallowed it, so "the reload was not
+ * called" was true only because the code had crashed.
+ *
+ * The refresh no longer applies a `WorkspaceEdit`; it reloads the buffer from
+ * disk through `workbench.action.files.revert`, which leaves the buffer clean
+ * and matching disk instead of leaving an unsaved edit behind. Counting reload
+ * calls (rather than `workspace.applyEdit` calls) is what keeps these tests
+ * honest. The reload is still an undoable change as far as VS Code is
+ * concerned; that is measured in a host, not asserted here.
  */
 describe('refreshOpenEditors', () => {
   let dir: string;
   let manager: SnapshotManager;
   let editors: any[];
-  let applyEdit: jest.Mock;
+  let reload: jest.Mock;
+  let showTextDocument: jest.Mock;
 
   beforeEach(async () => {
     dir = await fsPromises.mkdtemp(
@@ -24,12 +32,18 @@ describe('refreshOpenEditors', () => {
     manager = new SnapshotManager(null);
     // The constructor's loadSnapshots() is not awaited; settle it so it cannot
     // clear state underneath the test.
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await (manager as any).loadPromise;
 
     editors = [];
     (vscode.window as any).visibleTextEditors = editors;
-    applyEdit = jest.fn().mockResolvedValue(true);
-    (vscode.workspace as any).applyEdit = applyEdit;
+    reload = jest.fn().mockResolvedValue(undefined);
+    (
+      vscode.commands as unknown as { executeCommand: jest.Mock }
+    ).executeCommand = reload;
+    showTextDocument = (
+      vscode.window as unknown as { showTextDocument: jest.Mock }
+    ).showTextDocument;
+    showTextDocument.mockClear();
   });
 
   afterEach(async () => {
@@ -66,7 +80,7 @@ describe('refreshOpenEditors', () => {
 
     await refresh();
 
-    expect(applyEdit).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it('tolerates a file that no longer exists, without aborting the refresh', async () => {
@@ -80,9 +94,9 @@ describe('refreshOpenEditors', () => {
 
     await expect(refresh()).resolves.toBeUndefined();
 
-    // The deleted file is skipped, and the second editor is still refreshed --
-    // which is the point of handling edits per document.
-    expect(applyEdit).toHaveBeenCalledTimes(1);
+    // The deleted file is skipped, and the second editor is still reloaded --
+    // which is the point of handling documents one at a time.
+    expect(reload).toHaveBeenCalledTimes(1);
     expect(presentEditor.revealRange).toHaveBeenCalled();
     expect(goneEditor.revealRange).not.toHaveBeenCalled();
   });
@@ -103,7 +117,7 @@ describe('refreshOpenEditors', () => {
 
     await refresh();
 
-    expect(applyEdit).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it('does not reveal when visibleRanges is empty', async () => {
@@ -113,7 +127,7 @@ describe('refreshOpenEditors', () => {
 
     await refresh();
 
-    expect(applyEdit).toHaveBeenCalledTimes(1);
+    expect(reload).toHaveBeenCalledTimes(1);
     // `visibleRanges[0]` would be undefined here, which the old code passed
     // straight to revealRange.
     expect(editor.revealRange).not.toHaveBeenCalled();
@@ -126,22 +140,31 @@ describe('refreshOpenEditors', () => {
 
     await refresh();
 
-    expect(applyEdit).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
   });
 
-  it('refreshes a stale buffer and restores the selection', async () => {
+  it('reloads a stale buffer and restores the selection', async () => {
     const file = path.join(dir, 'stale.ts');
     await fsPromises.writeFile(file, 'fresh content');
     const editor = editorFor(file, { text: 'old content' });
 
     await refresh();
 
-    expect(applyEdit).toHaveBeenCalledTimes(1);
+    // `workbench.action.files.revert` acts on the active editor, so the
+    // document must be shown first. The reload puts the buffer on the restored
+    // content and leaves it clean, rather than leaving an unsaved edit behind
+    // that claims changes the file does not have.
+    expect(showTextDocument).toHaveBeenCalledWith(editor.document, {
+      preview: false,
+      preserveFocus: true,
+    });
+    expect(reload).toHaveBeenCalledWith('workbench.action.files.revert');
+    expect(vscode.workspace.applyEdit).not.toHaveBeenCalled();
     expect(editor.selection).toEqual({ anchor: 1 });
     expect(editor.revealRange).toHaveBeenCalled();
   });
 
-  it('keeps going when applyEdit rejects', async () => {
+  it('keeps going when the reload fails', async () => {
     const first = path.join(dir, 'a.ts');
     const second = path.join(dir, 'b.ts');
     await fsPromises.writeFile(first, 'a');
@@ -149,10 +172,10 @@ describe('refreshOpenEditors', () => {
     editorFor(first, { text: 'stale-a' });
     editorFor(second, { text: 'stale-b' });
 
-    applyEdit.mockRejectedValueOnce(new Error('editor closed'));
+    reload.mockRejectedValueOnce(new Error('editor closed'));
 
     await expect(refresh()).resolves.toBeUndefined();
     // The failure is contained to one document rather than aborting the loop.
-    expect(applyEdit).toHaveBeenCalledTimes(2);
+    expect(reload).toHaveBeenCalledTimes(2);
   });
 });

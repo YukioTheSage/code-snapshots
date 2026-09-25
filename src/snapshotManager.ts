@@ -1966,8 +1966,8 @@ export class SnapshotManager {
    * Reloads open editors from disk after a restore, preserving the cursor and
    * scroll position.
    *
-   * The edit is applied per document rather than as one workspace-wide edit, so
-   * a single unreadable file cannot abort the refresh for the others.
+   * Each document is reloaded on its own rather than as one workspace-wide
+   * edit, so a single unreadable file cannot abort the refresh for the others.
    */
   private async refreshOpenEditors(divergentBuffers?: string[]) {
     const workspaceRoot = this.storage.getWorkspaceRoot();
@@ -2027,13 +2027,24 @@ export class SnapshotManager {
         const selection = editor.selection;
         const visibleRanges = editor.visibleRanges;
 
-        const fullRange = new vscode.Range(
-          document.positionAt(0),
-          document.positionAt(document.getText().length),
-        );
-        const edit = new vscode.WorkspaceEdit();
-        edit.replace(document.uri, fullRange, content);
-        await vscode.workspace.applyEdit(edit);
+        // Reload the buffer from disk instead of applying an edit: the reload
+        // leaves the buffer clean and in step with the restored file, while a
+        // full-document `WorkspaceEdit` leaves an unsaved edit behind for
+        // content that already matches disk. The `revert` command acts on the
+        // active editor, hence the explicit `showTextDocument` first.
+        //
+        // It does NOT avoid an undo entry: VS Code records the reload, so one
+        // Ctrl+Z puts the pre-reload text back and dirties the buffer. That is
+        // true of this reload, of `applyEdit`, and of VS Code's own watcher
+        // reload of the same file -- all three measured in a real extension
+        // host, where closing and reopening the editor did not recreate the
+        // document either. What is left to a restore is therefore the
+        // protective backup snapshot, not the undo stack.
+        await vscode.window.showTextDocument(document, {
+          preview: false,
+          preserveFocus: true,
+        });
+        await vscode.commands.executeCommand('workbench.action.files.revert');
 
         // Restore view state. `visibleRanges` is empty for a document that is
         // not laid out, and `visibleRanges[0]` would then be undefined.

@@ -240,6 +240,32 @@ export function normalizeSelectedFiles(value: unknown): string[] {
   );
 }
 
+/**
+ * Name paths for a one-line error message.
+ *
+ * A snapshot can carry thousands of entries, and an error nobody can read is
+ * not an explanation: ten are named and the rest are counted.
+ */
+function describePaths(paths: string[]): string {
+  const named = paths.slice(0, 10);
+  const rest = paths.length - named.length;
+  return rest > 0 ? `${named.join(', ')} and ${rest} more` : named.join(', ');
+}
+
+/**
+ * Emit a verbose diagnostic line.
+ *
+ * Standalone mode has no log buffer (`getLogs` reports none) and no output
+ * channel, so stderr is the only sink -- and it stays quiet unless verbosity is
+ * asked for, because the CLI prints machine-readable output for scripts.
+ */
+function logVerbose(message: string): void {
+  const verbose = process.env.CODELAPSE_VERBOSE;
+  if (verbose === '1' || verbose === 'true') {
+    console.error(`[CodeLapse] [VERBOSE] ${message}`);
+  }
+}
+
 export class StandaloneHandler {
   private snapshotManager: SnapshotManager | null = null;
   private configManager: ConfigManager | null = null;
@@ -1368,10 +1394,12 @@ export class StandaloneHandler {
       );
     }
 
-    // Optionally create and switch to a new branch first
-    if (options.createBranch) {
-      git.createBranch(options.createBranch, true);
-    }
+    // The guard above ran `git status --porcelain`, so the tree it approved is
+    // clean: no untracked path exists, and every file on disk is tracked and
+    // matches HEAD. Both halves of that are load-bearing below, where a path
+    // that is untracked when git first sees it is treated as one this run
+    // created, and therefore as one this run may remove again.
+    const untrackedBefore = new Set(git.getUntrackedFiles());
 
     const written: string[] = [];
     const removed: string[] = [];
@@ -1385,6 +1413,19 @@ export class StandaloneHandler {
         // The snapshot records the file as gone at that point, so the commit
         // must record the removal too. Leaving it on disk is what made "commit
         // this snapshot" disagree with the snapshot it names.
+        //
+        // A path that will not be committed must not be deleted either: git
+        // reports it untracked, so this commit cannot record the deletion and
+        // the delete would be left behind as an uncommitted change.
+        if (
+          options.includeUntracked !== true &&
+          untrackedBefore.has(relativePath)
+        ) {
+          logVerbose(
+            `Git Commit: not deleting ${relativePath}: it is untracked, so its deletion is not part of this commit.`,
+          );
+          continue;
+        }
         if (fs.existsSync(fullPath)) {
           fs.rmSync(fullPath, { force: true });
           removed.push(relativePath);
@@ -1403,6 +1444,17 @@ export class StandaloneHandler {
         continue;
       }
 
+      // Identical content can never be committed, and rewriting it would leave
+      // a file this run touched behind on a run that then refuses to commit
+      // anything. The snapshot still describes the file; the write is just a
+      // no-op git would not record either.
+      if (
+        fs.existsSync(fullPath) &&
+        fs.readFileSync(fullPath, 'utf8') === content
+      ) {
+        continue;
+      }
+
       const dir = path.dirname(fullPath);
       if (!fs.existsSync(dir)) {
         fs.mkdirSync(dir, { recursive: true });
@@ -1417,16 +1469,64 @@ export class StandaloneHandler {
     // never a representation of the snapshot. Untracked paths are excluded
     // unless the caller asked for them, matching the extension's
     // `resolveSnapshotPaths`.
+    //
+    // Both listings are read: before the writes, because that is the state the
+    // guard approved, and after them, so a path this run created is recognised
+    // as untracked when git has not seen it before.
+    const untrackedAfter = new Set(git.getUntrackedFiles());
     const untracked =
       options.includeUntracked === true
         ? null
-        : new Set(git.getUntrackedFiles());
+        : new Set([...untrackedBefore, ...untrackedAfter]);
     const pathsToStage = [...written, ...removed].filter(
       (relativePath) => untracked === null || !untracked.has(relativePath),
     );
-    if (pathsToStage.length > 0) {
-      git.stageFiles(pathsToStage);
+
+    // Take back this run's excluded writes before refusing. Such a path is
+    // untracked after the run and was not untracked before it, so this run
+    // created it and removing it restores the tree the operation started from.
+    // Files git ignores are never listed (`--exclude-standard`), so a stale
+    // path matching an ignore rule is not touched here -- unchanged from
+    // before.
+    const stagedPaths = new Set(pathsToStage);
+    const excluded = written.filter(
+      (relativePath) => !stagedPaths.has(relativePath),
+    );
+    for (const relativePath of excluded) {
+      fs.rmSync(ensureWithinDirectory(this.workspaceRoot, relativePath), {
+        force: true,
+      });
+      logVerbose(
+        `Git Commit: removing ${relativePath}: it is untracked, so this run does not commit it.`,
+      );
     }
+
+    // Nothing stageable is a refusal, not an empty commit: git's own answer
+    // ("nothing added to commit") names neither the file that was left out nor
+    // the flag that would include it.
+    if (pathsToStage.length === 0) {
+      if (written.length + removed.length > 0) {
+        throw new Error(
+          `Snapshot ${
+            options.snapshotId
+          } only adds files git has not tracked (${describePaths(
+            excluded,
+          )}); nothing was staged or written. Re-run with -u, --include-untracked to include them.`,
+        );
+      }
+      throw new Error(
+        `Snapshot ${options.snapshotId} matches the working tree; there is nothing to commit.`,
+      );
+    }
+
+    // The branch is created once the commit is certain to happen, immediately
+    // before staging: a refused run must leave HEAD and the branch list as it
+    // found them.
+    if (options.createBranch) {
+      git.createBranch(options.createBranch, true);
+    }
+
+    git.stageFiles(pathsToStage);
 
     // Create commit
     const message =

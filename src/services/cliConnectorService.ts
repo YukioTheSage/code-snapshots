@@ -3581,33 +3581,53 @@ export class CliConnectorService implements vscode.Disposable {
   }
 
   /**
-   * Determine if an error is retryable
+   * Determine if an error is retryable.
+   *
+   * Retry only what is positively identified as a transient failure. The
+   * previous default was `true`, so a deterministic failure -- an invalid
+   * request, a missing resource, a genuine bug -- was retried the maximum
+   * number of times and then reported with a misleading "(failed after N
+   * retries)" message.
    */
-  private isRetryableError(error: any): boolean {
-    if (error instanceof Error) {
-      const message = error.message.toLowerCase();
-      // Retryable errors
-      if (
-        message.includes('timeout') ||
-        message.includes('network') ||
-        message.includes('temporary') ||
-        message.includes('rate limit') ||
-        message.includes('service unavailable')
-      ) {
-        return true;
-      }
-      // Non-retryable errors
-      if (
-        message.includes('not found') ||
-        message.includes('permission') ||
-        message.includes('invalid') ||
-        message.includes('malformed')
-      ) {
-        return false;
-      }
+  private isRetryableError(error: unknown): boolean {
+    if (typeof error !== 'object' || error === null) {
+      // Unknown failures surface immediately instead of being retried.
+      return false;
     }
-    // Default to retryable for unknown errors
-    return true;
+
+    // Caught failures are unknown by definition; the retry decision reads only
+    // these three fields, so one documented record view is enough here.
+    const failure = error as Record<string, unknown>;
+
+    if (typeof failure.status === 'number') {
+      return (
+        failure.status === 408 ||
+        failure.status === 429 ||
+        failure.status >= 500
+      );
+    }
+
+    if (typeof failure.code === 'string') {
+      return (
+        failure.code === 'ETIMEDOUT' ||
+        failure.code === 'ECONNRESET' ||
+        failure.code === 'ECONNREFUSED' ||
+        failure.code === 'EPIPE' ||
+        failure.code === 'EAI_AGAIN'
+      );
+    }
+
+    const message =
+      typeof failure.message === 'string' ? failure.message.toLowerCase() : '';
+
+    // Unknown failures surface immediately instead of being retried.
+    return (
+      message.includes('timeout') ||
+      message.includes('network') ||
+      message.includes('temporary') ||
+      message.includes('rate limit') ||
+      message.includes('service unavailable')
+    );
   }
 
   // Helper methods for analysis

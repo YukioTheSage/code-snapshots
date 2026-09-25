@@ -1092,6 +1092,18 @@ export function buildProgram(): Command {
     .action(gitCommands.deleteBranch.bind(gitCommands));
 
   gitCmd
+    .command('install-hooks')
+    .description(
+      'Install hooks that take a snapshot before rebase, merge and push',
+    )
+    .action(gitCommands.installHooks.bind(gitCommands));
+
+  gitCmd
+    .command('uninstall-hooks')
+    .description('Remove the hooks installed by install-hooks')
+    .action(gitCommands.uninstallHooks.bind(gitCommands));
+
+  gitCmd
     .command('compare <snapshot-id> <commit-hash>')
     .description('Compare a snapshot with a Git commit')
     .option('-f, --files', 'Show file-level changes only', false)

@@ -1276,7 +1276,9 @@ describe('CliConnectorService - Batch Operations', () => {
 
     describe('isRetryableError', () => {
       it('should identify retryable errors', () => {
-        const service = cliConnectorService as any;
+        const service = cliConnectorService as unknown as {
+          isRetryableError(error: unknown): boolean;
+        };
 
         expect(service.isRetryableError(new Error('timeout'))).toBe(true);
         expect(service.isRetryableError(new Error('network error'))).toBe(true);
@@ -1294,6 +1296,33 @@ describe('CliConnectorService - Batch Operations', () => {
         expect(service.isRetryableError(new Error('invalid request'))).toBe(
           false,
         );
+      });
+
+      it('should not retry an unidentified failure', () => {
+        const service = cliConnectorService as unknown as {
+          isRetryableError(error: unknown): boolean;
+        };
+
+        // Fail closed: the old default retried anything it did not recognize,
+        // so a deterministic bug was attempted maxRetries times and reported
+        // as a transient failure.
+        expect(
+          service.isRetryableError(new Error('something else entirely')),
+        ).toBe(false);
+        expect(service.isRetryableError('a bare string')).toBe(false);
+        expect(service.isRetryableError(undefined)).toBe(false);
+      });
+
+      it('should read structured failure status and code', () => {
+        const service = cliConnectorService as unknown as {
+          isRetryableError(error: unknown): boolean;
+        };
+
+        expect(service.isRetryableError({ status: 503 })).toBe(true);
+        expect(service.isRetryableError({ status: 429 })).toBe(true);
+        expect(service.isRetryableError({ status: 404 })).toBe(false);
+        expect(service.isRetryableError({ code: 'ETIMEDOUT' })).toBe(true);
+        expect(service.isRetryableError({ code: 'ENOENT' })).toBe(false);
       });
     });
   });

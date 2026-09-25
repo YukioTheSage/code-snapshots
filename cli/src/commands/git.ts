@@ -8,6 +8,7 @@ import type {
 } from '../types/options';
 import { printResult } from './output';
 import { setFailure } from '../exitState';
+import { installGitHooks, uninstallGitHooks } from '../hooks/gitHooks';
 
 export class GitCommands {
   constructor(private client: UnifiedClient) {}
@@ -58,6 +59,59 @@ export class GitCommands {
           chalk.red('✗ Failed to create Git commit:'),
           errorMessage,
         );
+      }
+    }
+  }
+
+  async installHooks(options: BaseCommandOptions): Promise<void> {
+    try {
+      const results = installGitHooks(
+        process.cwd(),
+        process.execPath,
+        process.argv[1],
+      );
+
+      if (options.json) {
+        printResult({ success: true, results }, options);
+      } else {
+        for (const result of results) {
+          console.log(`${chalk.green('✓')} ${result.hook}: ${result.action}`);
+        }
+      }
+    } catch (error) {
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
+      if (options.json) {
+        printResult({ success: false, error: errorMessage }, options);
+      } else {
+        setFailure();
+        console.error(
+          chalk.red('✗ Failed to install Git hooks:'),
+          errorMessage,
+        );
+      }
+    }
+  }
+
+  async uninstallHooks(options: BaseCommandOptions): Promise<void> {
+    try {
+      const results = uninstallGitHooks(process.cwd());
+
+      if (options.json) {
+        printResult({ success: true, results }, options);
+      } else {
+        for (const result of results) {
+          console.log(`${chalk.green('✓')} ${result.hook}: ${result.action}`);
+        }
+      }
+    } catch (error) {
+      const errorMessage =
+        error instanceof Error ? error.message : String(error);
+      if (options.json) {
+        printResult({ success: false, error: errorMessage }, options);
+      } else {
+        setFailure();
+        console.error(chalk.red('✗ Failed to remove Git hooks:'), errorMessage);
       }
     }
   }
