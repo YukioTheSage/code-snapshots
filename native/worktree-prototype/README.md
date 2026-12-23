@@ -35,10 +35,27 @@ disk images on top of the ext4 disk.
 Extra disk space for the worktree: 88, 94 and 71 MB when copied; 9 MB (XFS) and
 1 MB (Btrfs) when cloned.
 
+## Results on Windows
+
+A smaller race: median of 3 runs in milliseconds, 2,001 files (12 MB), NTFS,
+Windows 11, i9-13900H (20 threads), git 2.56, Node 24, Kaspersky installed.
+All tests pass there. The 10,000-file race was stopped after about 14 minutes.
+
+| | NTFS |
+| --- | ---: |
+| `git worktree add` | 3,241 |
+| git with `checkout.workers=20` | 1,740 |
+| Odin, byte copy, 1 thread | 2,991 |
+| Odin, 20 threads, best variant | 2,237 |
+| Same approach in Node.js, best variant | 1,975 |
+
+Placing files took about 2.1 s of Odin's 2.2 s, so the language made little
+difference. Virus scanning may be the cause, but that was not tested.
+
 ## Not covered
 
-- Windows. The code compiles for it but has never run there.
-  `.github/workflows/worktree-prototype.yml` tests NTFS and a Dev Drive.
+- Cloning on Windows, which needs ReFS (a Dev Drive).
+  `.github/workflows/worktree-prototype.yml` tests that, but has not run yet.
 - macOS, which has no implementation.
 - A cold disk cache, large files and slow disks.
 - `post-checkout` hooks, which are not run.
