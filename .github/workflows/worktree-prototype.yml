@@ -1,0 +1,73 @@
+name: Worktree prototype
+
+# Tests and races native/worktree-prototype on Windows, once on NTFS and once
+# on a Dev Drive (ReFS), which is where Windows can share file data.
+on:
+  push:
+    paths:
+      - 'native/worktree-prototype/**'
+      - '.github/workflows/worktree-prototype.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-2025
+    timeout-minutes: 45
+    env:
+      ODIN_VERSION: dev-2026-12
+      ODIN_SHA256: d2eb99e47200927217e45a7be8de807178bf635111ff43041795290fa2ddaea8
+    steps:
+      - uses: actions/checkout@v3
+      - uses: actions/setup-node@v3
+        with:
+          node-version: '22'
+      - name: Install Odin
+        shell: pwsh
+        run: |
+          $zip = "$env:RUNNER_TEMP\odin.zip"
+          curl.exe -sSfL -o $zip "https://github.com/odin-lang/Odin/releases/download/$env:ODIN_VERSION/odin-windows-amd64-$env:ODIN_VERSION.zip"
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          if ((Get-FileHash $zip -Algorithm SHA256).Hash -ne $env:ODIN_SHA256) { throw 'Odin download does not match its checksum' }
+          Expand-Archive $zip "$env:RUNNER_TEMP\odin"
+          $exe = Get-ChildItem "$env:RUNNER_TEMP\odin" -Recurse -Filter odin.exe | Select-Object -First 1
+          Add-Content $env:GITHUB_PATH $exe.DirectoryName
+      - name: Build
+        shell: pwsh
+        run: odin build native/worktree-prototype -o:speed -vet -out:wt.exe
+      # Both volumes are virtual disks on the same physical disk, so that the
+      # filesystem is the only difference between them.
+      - name: Create an NTFS volume and a Dev Drive
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Add-Volume($letter, $format) {
+            $file = "$env:RUNNER_TEMP\$letter.vhdx"
+            "create vdisk file=`"$file`" maximum=56320 type=expandable", "select vdisk file=`"$file`"", 'attach vdisk' |
+              Set-Content "$env:RUNNER_TEMP\$letter.txt"
+            diskpart /s "$env:RUNNER_TEMP\$letter.txt"
+            if ($LASTEXITCODE -ne 0) { throw 'diskpart failed' }
+            Start-Sleep 3
+            $disk = Get-Disk | Where-Object Location -eq $file
+            $disk | Initialize-Disk -PartitionStyle GPT
+            $disk | New-Partition -DriveLetter $letter -UseMaximumSize | Out-Null
+            Format-Volume -DriveLetter $letter @format -Confirm:$false
+          }
+          Add-Volume 'N' @{ FileSystem = 'NTFS' }
+          Add-Volume 'R' @{ DevDrive = $true }
+          fsutil devdrv query R:
+          Get-MpComputerStatus | Select-Object RealTimeProtectionEnabled, AntivirusEnabled | Format-List
+      - name: Test on NTFS
+        run: node native/worktree-prototype/test.mjs wt.exe N:\
+      - name: Test on a Dev Drive
+        run: node native/worktree-prototype/test.mjs wt.exe R:\
+      - name: Race on NTFS
+        run: node native/worktree-prototype/bench/bench.mjs --wt wt.exe --dir N:\ --runs 5 --label NTFS --json results.jsonl
+      - name: Race on a Dev Drive
+        run: node native/worktree-prototype/bench/bench.mjs --wt wt.exe --dir R:\ --runs 5 --label "Dev Drive (ReFS)" --json results.jsonl
+      - name: Print the results as JSON
+        if: always()
+        shell: pwsh
+        run: if (Test-Path results.jsonl) { Get-Content results.jsonl }

@@ -23,6 +23,7 @@ node_modules/**
 shared/**
 dist/**/*.map
 cli/**
+native/**
 .cursor/**
 GEMINI.md
 .kiro
