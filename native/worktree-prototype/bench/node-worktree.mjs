@@ -2,10 +2,10 @@
 // shows how much of a result comes from the approach and how much from Odin.
 // It handles the clean repository that bench.mjs creates and nothing else.
 //
-// usage: UV_THREADPOOL_SIZE=<n> node node-worktree.mjs <dest> <sync|async>
+// usage: UV_THREADPOOL_SIZE=<n> node node-worktree.mjs <dest> <sync|async|workers|workers-copy>
 //
-// Both ask for a clone. There is no byte-copy variant, because on Linux Node's
-// copyFile may share data even when it is not asked to.
+// All ask for a clone, except workers-copy, which reads and writes each file:
+// on Linux, Node's copyFile may share data even when it is not asked to.
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import {
@@ -20,11 +20,32 @@ import {
   writeFileSync,
 } from 'node:fs';
 import path from 'node:path';
+import { Worker, isMainThread, parentPort, workerData } from 'node:worker_threads';
+
+// One of the `workers` variant's threads: copies its share of the files and
+// sends back their stat data.
+if (!isMainThread) {
+  const { root, dest, names, bytes } = workerData;
+  const stats = names.map((name) => {
+    const from = path.join(root, name);
+    const to = path.join(dest, name);
+    const before = lstatSync(from, { bigint: true });
+    if (bytes) writeFileSync(to, readFileSync(from), { mode: Number(before.mode) & 0o777 });
+    else copyFileSync(from, to, constants.COPYFILE_FICLONE);
+    return [before, lstatSync(to, { bigint: true })].map(
+      ({ ctimeNs, birthtimeNs, mtimeNs, size, dev, ino, uid, gid }) =>
+        ({ ctimeNs, birthtimeNs, mtimeNs, size, dev, ino, uid, gid }),
+    );
+  });
+  parentPort.postMessage(stats);
+  process.exit();
+}
 
 const [dest, mode] = process.argv.slice(2);
 const root = process.cwd();
 const flags = constants.COPYFILE_FICLONE;
-const inFlight = 4 * Number(process.env.UV_THREADPOOL_SIZE ?? 4);
+const threads = Number(process.env.UV_THREADPOOL_SIZE ?? 4);
+const inFlight = 4 * threads;
 
 const git = (...args) =>
   new Promise((resolve) => {
@@ -116,7 +137,26 @@ const placeAsync = () =>
     for (let i = 0; i < inFlight; i++) step();
   });
 
+const placeWithWorkers = () => {
+  const share = Math.ceil(entries.length / threads);
+  return Promise.all(
+    Array.from({ length: threads }, async (_, i) => {
+      const mine = entries.slice(i * share, (i + 1) * share);
+      const worker = new Worker(new URL(import.meta.url), {
+        workerData: { root, dest, names: mine.map((entry) => entry.name), bytes: mode === 'workers-copy' },
+      });
+      const stats = await new Promise((resolve, reject) => worker.once('message', resolve).once('error', reject));
+      mine.forEach((entry, j) => {
+        const [before, after] = stats[j];
+        if (!unchanged(entry, before)) throw new Error(`changed: ${entry.name}`);
+        record(entry, after);
+      });
+    }),
+  );
+};
+
 if (mode === 'sync') placeSync();
+else if (mode.startsWith('workers')) await placeWithWorkers();
 else await placeAsync();
 
 const body = Buffer.concat([index.subarray(0, bodyEnd), tree]);

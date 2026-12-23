@@ -109,7 +109,10 @@ const contenders = {
   'Odin, clone if possible, 1 thread': odin('auto', '1'),
   [`Odin, clone if possible, ${cores} threads`]: odin('auto', cores),
   'Node.js, clone if possible, 1 thread': node('sync', '1'),
-  [`Node.js, clone if possible, ${cores} threads`]: node('async', cores),
+  [`Node.js, clone if possible, async, ${cores} threads`]: node('async', cores),
+  [`Node.js, byte copy, ${cores} workers`]: node('workers-copy', cores),
+  [`Node.js, clone if possible, ${cores} workers`]: node('workers', cores),
+  [`Odin, byte copy, ${cores} threads, plus node_modules`]: odin('copy', cores, '--include', 'node_modules'),
   [`Odin, clone if possible, ${cores} threads, plus node_modules`]: odin('auto', cores, '--include', 'node_modules'),
 };
 
