@@ -52,6 +52,8 @@ Create_Options :: struct {
 	extra:          []string,
 	// Never removed by the cleanup that follows.
 	protect:        string,
+	// Make none when the newest snapshots already hold all of this.
+	if_changed:     bool,
 }
 
 load_snapshots :: proc(store: ^Store) -> Error {
@@ -172,6 +174,11 @@ create_snapshot :: proc(store: ^Store, config: Config, opts: Create_Options) -> 
 	if opts.is_selective && snapshot.file_count == 0 {
 		return {}, errorf("None of the selected files could be saved: %s", scan.skipped[0].path if len(scan.skipped) > 0 else "nothing there")
 	}
+	if opts.if_changed && is_saved_already(store, snapshot) {
+		discard_writer(store)
+		save_manifest(scan)
+		return {}, nil
+	}
 	finish_writer(store) or_return
 	save_record(store, snapshot) or_return
 	append(&store.snapshots, snapshot)
@@ -185,6 +192,38 @@ create_snapshot :: proc(store: ^Store, config: Config, opts: Create_Options) -> 
 		warn("Warning: old snapshots were not cleaned up: %s", prune_err.(string))
 	}
 	return snapshot, nil
+}
+
+// The workspace is at the current snapshot, or else follows the newest one. A
+// selection is compared with the newest snapshot that covers each file.
+is_saved_already :: proc(store: ^Store, snapshot: Snapshot) -> bool {
+	if !snapshot.is_selective {
+		last: ^Snapshot
+		for &other in store.snapshots {
+			if !other.is_selective && (last == nil || last.id != store.current.id) {
+				last = &other
+			}
+		}
+		return last != nil && last.root == snapshot.root
+	}
+	files, err := flatten_tree(store, snapshot.root)
+	if err != nil {
+		return false
+	}
+	selected: for path in snapshot.selected_files {
+		#reverse for &other in store.snapshots {
+			if covers(&other, path) {
+				old, _ := find_entry(store, other.root, path)
+				new, _ := find_entry(store, snapshot.root, path)
+				if old.hash != new.hash || old.kind != new.kind {
+					return false
+				}
+				continue selected
+			}
+		}
+		return false
+	}
+	return len(files) > 0
 }
 
 delete_record :: proc(store: ^Store, id: string) -> Error {

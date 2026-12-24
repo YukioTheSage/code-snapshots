@@ -27,6 +27,8 @@ Restore_Options :: struct {
 	backup:       bool,
 	files:        []string,
 	has_files:    bool,
+	// Only find out what would change.
+	dry_run:      bool,
 }
 
 Restore_Result :: struct {
@@ -34,6 +36,8 @@ Restore_Result :: struct {
 	deleted:   int,
 	skipped:   [dynamic]Skipped,
 	backup_id: string,
+	// Only for a dry run.
+	changes:   Comparison,
 }
 
 File_State :: struct {
@@ -107,6 +111,16 @@ restore_snapshot :: proc(store: ^Store, config: Config, target_id: string, opts:
 	r := Restore {
 		store  = store,
 		target = target,
+		by_file = opts.dry_run,
+	}
+	// Only a restore of everything brings the workspace to the snapshot. After
+	// one of a selective snapshot it is at none, and after one of some files
+	// it is as much at the last one as before.
+	current := Current{target.id, target.sequence}
+	if len(opts.files) > 0 {
+		current = store.current
+	} else if target.is_selective {
+		current = {}
 	}
 	for skipped in target.skipped {
 		append(&r.result.skipped, skipped)
@@ -123,14 +137,23 @@ restore_snapshot :: proc(store: ^Store, config: Config, target_id: string, opts:
 	}
 	plan_writes(&r) or_return
 	check_stored(&r) or_return
+	if opts.dry_run {
+		for change in r.writes {
+			append(&r.result.changes.added if change.before.kind == .None else &r.result.changes.modified, change.path)
+		}
+		for change in r.deletes {
+			append(&r.result.changes.deleted, change.path)
+		}
+		return r.result, nil
+	}
 	keep_unsaved_work(&r, config, opts.backup) or_return
 
 	if len(r.deletes) + len(r.writes) + len(r.created) == 0 {
-		set_current(store, {target.id, target.sequence}) or_return
+		set_current(store, current) or_return
 		return r.result, nil
 	}
 	journal := carry_out(&r) or_return
-	if current_err := set_current(store, {target.id, target.sequence}); current_err != nil {
+	if current_err := set_current(store, current); current_err != nil {
 		return {}, undo_failed(store, &journal, current_err.(string))
 	}
 	crash_point()

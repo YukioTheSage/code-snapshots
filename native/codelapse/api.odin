@@ -141,6 +141,7 @@ METHODS := []Api_Method {
 		{"filter.limit|limit", "limit", false},
 	}},
 	{"getStatus", "status", nil, "", nil},
+	{"getStoreStats", "store stats", nil, "", nil},
 	{"getSystemInfo", "diagnostics system", nil, "", nil},
 	{"getWorkspaceInfo", "workspace info", nil, "workspace", nil},
 	{"healthCheck", "diagnostics health", nil, "", nil},
@@ -157,6 +158,7 @@ METHODS := []Api_Method {
 		{"sortOrder", "sort-order", false},
 	}},
 	{"navigateSnapshot", "snapshot navigate", nil, "navigation", {{"direction", "#0", true}}},
+	{"previewRestore", "", run_preview, "", {SNAPSHOT_ID, {"selectedFiles|files", "files", false}}},
 	{"removeAutoSnapshotRule", "rules remove", nil, "", {RULE_ID}},
 	{"resetConfig", "config reset", nil, "", {{"key", "#0", false}}},
 	{"restoreSnapshot", "snapshot restore", nil, "", {
@@ -188,6 +190,7 @@ METHODS := []Api_Method {
 		{"isFavorite", "favorite", false},
 		{"isSelective", "selective", false},
 		{"selectedFiles", "files", false},
+		{"skipUnchanged", "if-changed", false},
 	}},
 	{"testAutoSnapshotRule", "rules test", nil, "", {
 		{"pattern", "#0", true},
@@ -284,7 +287,7 @@ fill_call :: proc(call: ^Call, method: ^Api_Method, data: Json_Value) -> Error {
 		case .List:
 			// No files means all of them, as before, except when that would
 			// overwrite the workspace: the restore asks for a choice then.
-			if len(value.items) == 0 && field.to == "files" && call.command.name != "snapshot restore" {
+			if len(value.items) == 0 && field.to == "files" && call.command.run != run_restore && call.command.run != run_preview {
 				continue
 			}
 			items := make([]string, len(value.items))
@@ -357,12 +360,24 @@ run_changes :: proc(call: ^Call) -> Error {
 run_file_text :: proc(call: ^Call) -> Error {
 	open(call, .Read) or_return
 	snapshot := find_snapshot(call.store, call.args[0]) or_return
-	data := read_file_in(call, snapshot, call.args[1]) or_return
-	if !is_text(data) {
-		return errorf("%s is not text. Use getSnapshotFile, which can return any file.", call.args[1])
+	path, inside := workspace_path(call.workspace, call.args[1])
+	entry, found := find_entry(call.store, snapshot.root, path)
+	if inside && found && entry.kind != .Dir {
+		data := get_object(call.store, entry.hash) or_return
+		if is_text(data) {
+			json_field(&call.reply, "content", string(data))
+			return nil
+		}
 	}
-	json_field(&call.reply, "content", string(data))
+	// Not there, or not text; getSnapshotFile can return any file.
+	json_null(&call.reply, "content")
 	return nil
+}
+
+@(private = "file")
+run_preview :: proc(call: ^Call) -> Error {
+	call.flags["dry-run"] = ""
+	return run_restore(call)
 }
 
 @(private = "file")
@@ -467,6 +482,27 @@ run_batch :: proc(call: ^Call) -> Error {
 run_serve :: proc(call: ^Call) -> Error {
 	call.printed = true
 	survive_closed_pipes()
+	if folder, given := call.flags["workspace"]; given {
+		when ODIN_OS == .Windows {
+			folder, _ = strings.replace_all(folder, "\\", "/")
+		}
+		folder = strings.trim_right(folder, "/")
+		stat, err := fs_stat(folder)
+		if !is_full_path(folder) || err != .None || stat.kind != .Dir || strings.has_suffix(folder, ":") {
+			return errorf("%s cannot be the workspace. Give the full path of a folder.", call.flags["workspace"])
+		}
+		call.workspace, call.folder = folder, folder
+	}
+	if text, given := call.flags["settings"]; given {
+		settings, err := json_parse(text)
+		if err != nil || settings.kind != .Object {
+			return "What --settings gives is not a JSON object"
+		}
+		if problems := check_settings(settings); len(problems) > 0 {
+			return problems[0]
+		}
+		options.settings = settings
+	}
 	received: [dynamic]u8
 	arena: virtual.Arena
 	if err := virtual.arena_init_growing(&arena); err != nil {

@@ -6,7 +6,8 @@ import "core:strconv"
 import "core:strings"
 
 // Settings live in .vscode/codelapse.json, shared with the extension. What
-// counts is the default, then the file, then the environment.
+// counts is the default, then the file, then the environment, and last what
+// "serve" was started with: VS Code has settings of its own.
 //
 // A change is made to the file alone: nothing from the environment is ever
 // written into it, and keys this program does not know stay as they are.
@@ -322,6 +323,7 @@ load_settings :: proc(workspace: string) -> (value: Json_Value, err: Error) {
 			set_path(&value, setting.key, item)
 		}
 	}
+	merge_values(&value, options.settings)
 	return value, nil
 }
 

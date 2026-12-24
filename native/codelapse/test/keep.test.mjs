@@ -131,7 +131,9 @@ for (const engine of [odin, today].filter(Boolean)) {
     assert.deepEqual(out.comparison.modifiedFiles, ['a.txt']);
     assert.equal(
       out.comparison.diffs['a.txt'],
-      `Index: a.txt\n${'='.repeat(67)}\n--- a.txt\n+++ a.txt\n@@ -1,1 +1,2 @@\n a\n+c\n`,
+      `Index: a.txt\n${'='.repeat(
+        67,
+      )}\n--- a.txt\n+++ a.txt\n@@ -1,1 +1,2 @@\n a\n+c\n`,
     );
     assert.equal(out.summary.modifiedFiles, 1);
   });

@@ -76,6 +76,85 @@ test('api: an empty choice of files restores nothing', (t) => {
   assert.equal(w.read('a.txt'), 'two\n');
 });
 
+test('api: a file that is not there, or not text, has no text', (t) => {
+  const w = workspace(t);
+  w.write('b.bin', Buffer.from([0, 255]));
+  const snapshotId = w.create();
+  const text = (filePath) =>
+    api(w, 'getSnapshotFileContent', { snapshotId, filePath });
+  assert.equal(text('b.bin'), null);
+  assert.equal(text('no.txt'), null);
+  assert.equal(text('package.json'), '{}\n');
+});
+
+test('api: a preview shows what a restore then does', (t) => {
+  const w = workspace(t);
+  w.write('same.txt', 's');
+  w.write('changed.txt', 'old');
+  w.write('gone/a.txt', 'a');
+  w.write('gone/b.txt', 'b');
+  const id = w.create();
+  w.write('changed.txt', 'new');
+  w.write('extra.txt', 'x');
+  w.remove('gone');
+  const before = w.files();
+  const preview = () => api(w, 'previewRestore', { id }).changes;
+  assert.deepEqual(preview(), {
+    added: ['gone/a.txt', 'gone/b.txt'],
+    modified: ['changed.txt'],
+    deleted: ['extra.txt'],
+  });
+  assert.deepEqual(w.files(), before);
+  assert.equal(w.list().length, 1);
+  assert.deepEqual(
+    api(w, 'previewRestore', { id, selectedFiles: ['changed.txt'] }).changes,
+    { added: [], modified: ['changed.txt'], deleted: [] },
+  );
+  w.restore(id);
+  assert.deepEqual(preview(), { added: [], modified: [], deleted: [] });
+});
+
+test('api: which snapshot the workspace is at', (t) => {
+  const w = workspace(t);
+  const current = () => api(w, 'getStatus').currentSnapshot;
+  w.write('a.txt', '1');
+  const all = w.create('all');
+  const some = w.create('some', '--files', 'a.txt');
+  w.write('a.txt', '2');
+  const last = w.create('last');
+  w.restore(all, '--files', 'a.txt');
+  assert.equal(current(), last);
+  w.restore(some);
+  assert.equal(current(), null);
+  w.restore(all);
+  assert.equal(current(), all);
+});
+
+test('api: nothing new makes no snapshot when asked', (t) => {
+  const w = workspace(t);
+  const take = (more) =>
+    api(w, 'takeSnapshot', { skipUnchanged: true, ...more }).snapshot;
+  w.write('a.txt', '1');
+  w.write('b.txt', '1');
+  const first = take();
+  assert.ok(first);
+  assert.equal(take(), null);
+  const only = { isSelective: true, selectedFiles: ['a.txt'] };
+  assert.equal(take(only), null);
+  w.write('b.txt', '2');
+  assert.equal(take(only), null);
+  w.write('a.txt', '2');
+  assert.ok(take(only));
+  assert.equal(take(only), null);
+  assert.ok(take());
+  assert.equal(take(), null);
+  // Back at an older one, which is not the newest.
+  w.restore(first.id);
+  const count = w.list().length;
+  assert.equal(take(), null);
+  assert.equal(w.list().length, count);
+});
+
 test('api: values of every kind reach the settings', (t) => {
   const w = workspace(t);
   const set = (key, value) => api(w, 'setConfig', { key, value });
@@ -166,6 +245,29 @@ test('serve: answers in order and ends with its input', async (t) => {
   s.child.stdin.end('{"id":9,"method":"getStatus"}');
   assert.equal((await s.next()).id, 9);
   assert.equal(await s.closed, 0);
+});
+
+test('serve: a fixed folder and settings of its own', async (t) => {
+  const w = workspace(t);
+  w.config({ maxSnapshots: 5 });
+  // Without a sign of a project, a command would use the folder above.
+  w.write('sub/a.txt', 'a');
+  const s = running(
+    t,
+    w,
+    'serve',
+    ...['--workspace', w.path('sub')],
+    ...['--settings', '{"maxSnapshots":2,"snapshotLocation":".snaps"}'],
+  );
+  for (let i = 0; i < 4; i++) {
+    s.child.stdin.write('{"id":1,"method":"takeSnapshot"}\n');
+    assert.equal((await s.next()).success, true);
+  }
+  s.child.stdin.end('{"id":2,"method":"getSnapshots"}\n');
+  assert.equal((await s.next()).result.length, 2);
+  assert.equal(w.exists('sub/.snaps/store'), true);
+  assert.equal(w.run(['serve', '--settings', '[]']).code, 1);
+  assert.equal(w.run(['serve', '--workspace', 'sub']).code, 1);
 });
 
 test('watch: tells what came, changed and went', async (t) => {

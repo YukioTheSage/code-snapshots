@@ -24,6 +24,8 @@ Options :: struct {
 	silent:     bool,
 	verbose:    bool,
 	timeout_ms: int,
+	// Settings that win over all others.
+	settings:   Json_Value,
 }
 
 options: Options
@@ -96,7 +98,10 @@ MAIN_COMMANDS := []Command {
 		{"data", "d", "json", "What to give the method"},
 	}, run_api, nil, nil},
 	{"batch", "", "<file>", "Run a list of API calls from a JSON file", {}, run_batch, nil, nil},
-	{"serve", "", "", "Answer API calls on standard input, one JSON object a line", {}, run_serve, nil, nil},
+	{"serve", "", "", "Answer API calls on standard input, one JSON object a line", {
+		{"workspace", "", "folder", "Use exactly this folder"},
+		{"settings", "", "json", "Settings that win over all others"},
+	}, run_serve, nil, nil},
 	{"watch", "", "", "Print a line whenever snapshots are added or removed", {
 		{"events", "", "events", "Only \"snapshots\" at the moment"},
 	}, run_watch, nil, nil},
@@ -110,6 +115,7 @@ SNAPSHOT_COMMANDS := []Command {
 		{"favorite", "f", "", "Mark as favorite"},
 		{"selective", "s", "", "Save only the files named with --files"},
 		{"files", "", "files", "Comma-separated files or folders"},
+		{"if-changed", "", "", "Do nothing when the last snapshot already has all of it"},
 	}, run_create, nil, nil},
 	{"snapshot list", "ls", "", "List all snapshots", {
 		{"tags", "t", "tags", "Only snapshots with all these tags"},
@@ -127,6 +133,7 @@ SNAPSHOT_COMMANDS := []Command {
 	{"snapshot restore", "", "<id>", "Restore a snapshot", {
 		{"backup", "", "", "Always take a backup snapshot first"},
 		{"files", "", "files", "Only these comma-separated files or folders"},
+		{"dry-run", "", "", "Only show what would change"},
 		{"yes", "y", "", "Accepted for older scripts; there is no question to skip"},
 	}, run_restore, nil, nil},
 	{"snapshot delete", "rm", "<id>", "Delete a snapshot", {
@@ -592,7 +599,13 @@ run_create :: proc(call: ^Call) -> Error {
 		is_favorite = "favorite" in call.flags,
 		is_selective = "selective" in call.flags || "files" in call.flags,
 		selected_files = files,
+		if_changed = "if-changed" in call.flags,
 	}) or_return
+	if snapshot.id == "" {
+		json_null(&call.reply, "snapshot")
+		json_field(&call.reply, "message", "Nothing changed since the last snapshot")
+		return nil
+	}
 	json_snapshot(&call.reply, "snapshot", snapshot)
 	json_field(&call.reply, "message", fmt.aprintf("Snapshot \"%s\" created successfully", description))
 	json_skipped(&call.reply, snapshot.skipped)
@@ -700,13 +713,16 @@ changes_since_before :: proc(store: ^Store, snapshot: ^Snapshot) -> (result: Com
 }
 
 json_changes :: proc(j: ^Json, store: ^Store, snapshot: ^Snapshot) -> Error {
-	changes := changes_since_before(store, snapshot) or_return
+	json_comparison(j, changes_since_before(store, snapshot) or_return)
+	return nil
+}
+
+json_comparison :: proc(j: ^Json, changes: Comparison) {
 	json_begin(j, '{', "changes")
 	json_field(j, "added", changes.added[:])
 	json_field(j, "modified", changes.modified[:])
 	json_field(j, "deleted", changes.deleted[:])
 	json_end(j, '}')
-	return nil
 }
 
 run_show :: proc(call: ^Call) -> Error {
@@ -742,7 +758,13 @@ run_restore :: proc(call: ^Call) -> Error {
 		backup = "backup" in call.flags,
 		files = files,
 		has_files = "files" in call.flags,
+		dry_run = "dry-run" in call.flags,
 	}) or_return
+	if "dry-run" in call.flags {
+		json_comparison(&call.reply, result.changes)
+		json_skipped(&call.reply, result.skipped[:])
+		return nil
+	}
 	json_field(&call.reply, "message", fmt.aprintf("Snapshot %s restored successfully", call.args[0]))
 	json_field(&call.reply, "restoredFiles", i64(result.restored))
 	json_field(&call.reply, "deletedFiles", i64(result.deleted))
