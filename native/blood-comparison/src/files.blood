@@ -1,0 +1,173 @@
+/// The parts of the file system the engine needs. Nothing here follows a link in the last part of a
+/// path.
+namespace codelapse
+
+/// Blood's library can make one file or folder permanent, but not a whole drive.
+priv shareable extern service DriveSys {
+    @target(os: "linux") fn syncfs(fd: i32) -> i32 fails { std.os.Errno } = "syncfs";
+}
+
+/// How far written content must have got before a call returns.
+@derive(Copy, Eq)
+pub enum Sync { None, Full }
+
+/// The permissions of a file that is written.
+@derive(Copy)
+pub enum Mode {
+    /// The usual ones for a new file.
+    File,
+    /// The usual ones for a new program.
+    Program,
+    Exact { bits: u32 },
+}
+
+pub fn is_file(stat: std.sys.Stat) -> bool { stat.kind == .File }
+
+pub fn is_dir(stat: std.sys.Stat) -> bool { stat.kind == .Dir }
+
+pub fn is_program(stat: std.sys.Stat) -> bool { is_file(stat) && stat.mode & 0o100 != 0 }
+
+/// Whether this is still the file it was, with the same content as far as can be told without
+/// reading it.
+pub fn same_state(a: std.sys.Stat, b: std.sys.Stat) -> bool {
+    a.kind == b.kind
+        && is_program(a) == is_program(b)
+        && a.len == b.len
+        && a.modified.ns == b.modified.ns
+        && a.inode == b.inode
+}
+
+pub fn is_missing(kind: std.sys.IoKind) -> bool { kind is .NotFound | .NotDir }
+
+/// What is at `path`, or nothing.
+pub fn look(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { .Some(std.sys.Fs.stat(path)?) } catch {
+        std.sys.IoError { kind, path: at } => if is_missing(kind) { .None } else { fail std.sys.IoError { kind, path: at } },
+    }
+}
+
+/// Reads a file into `data`, which can be used again for the next one. Returns the state of the file
+/// as it was once everything had been read.
+pub fn read_file(path: str, mut data: std.bytes.Bytes) -> std.sys.Stat needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let before = std.sys.Fs.stat_fd(fd)?
+    if !is_file(before) { fail std.sys.IoError { kind: .Invalid, path: path.clone() } }
+    data.clear()
+    data.reserve(before.len + std.sys.READ_SPARE)
+    while std.sys.Fs.read_some(fd, mut data)? > 0 {}
+    std.sys.Fs.stat_fd(fd)?
+}
+
+/// Creates a file that must not exist yet.
+pub fn create_file(path: str, data: [u8], mode: Mode, sync: Sync) needs { std.sys.Fs, std.sys.FsSys } fails { std.sys.IoError } {
+    let bits: u32 = match mode { .File => 0o666, .Program => 0o777, .Exact { bits } => bits }
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, bits)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, data)?
+    if mode is .Exact { .. } {
+        // Creating a file leaves out what the umask forbids.
+        let _ = try { std.sys.FsSys.fchmod(fd.borrow().raw_fd(), bits)? } catch {
+            std.os.Errno { code } => fail std.sys.io_of(code, path),
+        }
+    }
+    if sync == .Full { std.sys.Fs.sync(fd, .Stable)? }
+}
+
+@derive(Copy)
+pub enum Overwrite {
+    Done,
+    /// The file is no longer the one that was expected. It was not touched.
+    Changed,
+    /// It has to be replaced instead. It was not touched.
+    NotPossible,
+}
+
+/// Writes over a file that exists, which is much faster than replacing it. Not possible when it has
+/// a second name that must keep the old content, is running, or cannot be opened.
+pub fn overwrite_file(path: str, data: [u8], expected: std.sys.Stat) -> Overwrite needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .WriteOnlyNoFollow) catch { std.sys.IoError { .. } => return .NotPossible }
+    defer std.sys.Fs.close_quiet(move fd)
+    let found = std.sys.Fs.stat_fd(fd)?
+    if !is_file(found) || found.nlink != 1 { return .NotPossible }
+    if !same_state(found, expected) { return .Changed }
+    let _ = std.sys.Fs.write_at(fd, 0, data)?
+    if data.len != found.len { std.sys.Fs.truncate(fd, data.len)? }
+    .Done
+}
+
+/// Writes a small file so that a reader sees the old or the new version, never a mix. With
+/// `Sync.Full` the new version is permanent once this returns.
+pub fn replace_file(path: str, data: [u8], tmp_dir: str, sync: Sync) needs { std.sys.Fs, std.sys.FsSys, std.sys.Random } fails { Failure, std.sys.IoError } {
+    let tmp = temporary_name(tmp_dir)?
+    errdefer remove_quiet(tmp)
+    create_file(tmp, data, .File, sync)?
+    std.sys.Fs.rename(tmp, path)?
+}
+
+pub fn remove_quiet(path: str) needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(path)? } catch { std.sys.IoError { .. } => () }
+}
+
+/// Removes a folder if it is empty.
+pub fn remove_dir_quiet(path: str) needs { std.os.Libc } {
+    let _ = try { std.os.rmdir(path)? }
+}
+
+/// Makes names that were added to or removed from a folder permanent.
+pub fn sync_folder(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(path))?
+}
+
+/// Makes everything on the drive that holds the folder `path` permanent.
+pub fn sync_drive(path: str) needs { std.sys.Fs, DriveSys } fails { std.sys.IoError } {
+    let fd = std.sys.Fs.open(path, .Read)?
+    defer std.sys.Fs.close_quiet(move fd)
+    let _ = try { DriveSys.syncfs(fd.borrow().raw_fd())? } catch { std.os.Errno { code } => fail std.sys.io_of(code, path) }
+}
+
+/// A new name in `dir` for a file that is not finished yet.
+pub fn temporary_name(dir: str) -> str needs { std.sys.Random } fails { Failure } { "$dir/t-${random_hex(8)?}" }
+
+pub fn random_hex(count: u64) -> str needs { std.sys.Random } fails { Failure } {
+    let bytes = try { std.sys.Random.bytes(count)? } catch {
+        std.os.Errno { .. } => fail Failure { text: "The system gives no random numbers" },
+    }
+    std.enc.hex_str(bytes)
+}
+
+/// Something in a folder.
+pub struct Entry {
+    pub name: str,
+    /// Whether the name is valid text. If not, `name` only resembles it.
+    pub is_text: bool,
+    pub stat: std.sys.Stat,
+    pub err: Option<std.sys.IoKind>,
+}
+
+/// What is in a folder, sorted by name. The folder itself must not be a link. What disappears while
+/// the folder is read is left out.
+pub fn list_folder(path: str) -> Vec<Entry> needs { std.os.Libc } fails { std.os.Errno } {
+    let dir = std.os.DirFd.open_dir_nofollow(path)?
+    defer std.os.DirFd.close_quiet(move dir)
+    let cursor = std.os.DirCursor.new()
+    let names = std.bytes.Bytes.new()
+    let stat = std.sys.zero_stat()
+    let list: Vec<Entry> = []
+    while cursor.next(dir, mut names, 32 * 1024)? is .Some(raw) {
+        let bytes = names.view_range(raw.name_off, raw.name_off + raw.name_len)
+        let (name, is_text) = match try std.bytes.to_str(bytes) {
+            .Ok(name) => (name, true),
+            .Err(_) => (std.text.from_utf8_lossy(bytes), false),
+        }
+        let result = try { dir.fstatat_in(names, raw.name_off, raw.name_len, mut stat, std.os.AT_SYMLINK_NOFOLLOW)? }
+        let err: Option<std.sys.IoKind> = match result {
+            .Ok(_) => .None,
+            .Err(e) => .Some(std.sys.io_of(e.code, "").kind),
+        }
+        if err is .Some(kind) && is_missing(kind) { continue }
+        list.push(Entry { name, is_text, stat: std.sys.stat_meta(stat), err })
+    }
+    list.sort_unstable_by { a, b => a.name.cmp(b.name) }
+    list
+}

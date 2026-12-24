@@ -1,0 +1,84 @@
+/// The parts that the tests in `test/` do not reach on their own.
+namespace codelapse
+
+priv fn sample(count: u64, step: u64) -> Vec<u8> { [((i * step + 3) % 256).to_u8() for i in 0..count] }
+
+test "xxh3 gives what the reference implementation gives" {
+    let cases: Vec<(u64, u64)> = [
+        (17, 0x714a04408e79b80f),
+        (128, 0x67425a03650261bf),
+        (129, 0xc664bf3311c6abc4),
+        (240, 0x64556dc6b462a6cf),
+        (241, 0x8beadd3a8874fe17),
+        (1024, 0x9b81661c641c72b1),
+        (1025, 0x806c2072ed713576),
+        (5000, 0x799aaddd7339581d),
+    ]
+    for (count, expected) in cases { assert xxh3(sample(count, 7)) == expected }
+}
+
+test "a half written file is told from an edited one" {
+    let old: Vec<u8> = Vec.filled(1500, 'o')
+    let new: Vec<u8> = Vec.filled(1200, 'n')
+    let disk = old.clone()
+    for i in 0..700u64 { disk[i] = 'n' }
+    assert is_mixture(disk, old, new)
+    for i in 1024..1100u64 { disk[i] = 'n' }
+    for i in 1100..1500u64 { disk[i] = 0 }
+    assert is_mixture(disk, old, new)
+    assert is_mixture(new[..700], [], new)
+    assert is_mixture([], old, new)
+    disk[600] = '!'
+    assert !is_mixture(disk, old, new)
+    assert !is_mixture(Vec.filled(1501, 0u8), old, new)
+}
+
+test "a listing cannot name anything outside its folder" {
+    for name in ["..", ".", "a/b", ".git", ".GIT", ""] {
+        let data = std.bytes.Bytes.new()
+        push_entry(mut data, .File, name, 1, sha256("x"))
+        assert decode_tree(data) is .None
+    }
+    let data = std.bytes.Bytes.new()
+    push_entry(mut data, .File, "a", 1, sha256("x"))
+    push_entry(mut data, .Dir, "b", 0, sha256("y"))
+    assert decode_tree(data) is .Some(list) && list.len() == 2 && list[1].kind == .Dir
+    assert decode_tree(data.view_range(0, data.len() - 1)) is .None
+}
+
+test "a pack gives back what was put in it, and reports damage" {
+    provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.Random.Live, std.os.Libc } {
+        let dir = std.r#test.TempDir.with_prefix("codelapse")?
+        defer std.r#test.TempDir.close(move dir)?
+        std.sys.Fs.make_dir_all(dir.join("packs")?)?
+        std.sys.Fs.make_dir_all(dir.join("tmp")?)?
+        let scratch = Scratch.new()
+        let contents: Vec<Vec<u8>> = [[], sample(40, 7), sample(5000, 1), Vec.filled(300_000, 'a')]
+        let hashes: Vec<[u8; 32]> = []
+        {
+            let packs = Packs.open(dir.path())?
+            defer Packs.close(move packs)
+            let pack = NewPack.create(dir.path())?
+            for content in contents { hashes.push(pack.put(packs, content, true, mut scratch) ?? NO_HASH) }
+            NewPack.finish(move pack, mut packs)?
+            for i in 0..contents.len() {
+                packs.get(hashes[i], mut scratch)?
+                assert scratch.content == contents[i]
+            }
+        }
+        let path = dir.join("packs/00000001.pack")?
+        let bytes = std.sys.Fs.read(path)?
+        bytes[20] = bytes[20] ^ 1
+        std.sys.Fs.write(path, bytes)?
+        {
+            let packs = Packs.open(dir.path())?
+            defer Packs.close(move packs)
+            let bad: u64 = 0
+            for hash in hashes {
+                let result = try { packs.get(hash, mut scratch)? }
+                if result is .Err(_) { bad += 1 }
+            }
+            assert bad == 1
+        }
+    }
+}

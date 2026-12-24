@@ -1,0 +1,497 @@
+/// Brings the workspace back to a snapshot, in this order:
+///
+///  1. Compare the snapshot with the workspace, stepping over every folder that is the same in both,
+///     and list what has to change.
+///  2. Check that the store has all the content that is needed.
+///  3. If a file about to be replaced or deleted is in no snapshot yet, take a backup snapshot.
+///  4. Write the list of changes to restore.journal.
+///  5. Delete, create and overwrite files where they are, on several threads.
+///  6. Make sure it has all reached the drive, then remove restore.journal.
+///
+/// Up to step 4 nothing in the workspace has been touched. If step 5 fails or is cut short, the
+/// journal and the store are used to put everything back.
+namespace codelapse
+
+/// What a restore did.
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Restored {
+    pub message: str,
+    pub restored_files: u64,
+    pub deleted_files: u64,
+    /// The snapshot that holds what was replaced, if one was needed.
+    @std.Json(omit_empty: true)
+    pub backup_snapshot: str = "",
+    @std.Json(omit_empty: true)
+    pub skipped: Vec<LeftOut> = [],
+}
+
+/// What a restore would do. Paths are in order.
+@derive(std.Json)
+pub struct Changes {
+    pub added: Vec<str> = [],
+    pub modified: Vec<str> = [],
+    pub deleted: Vec<str> = [],
+    @std.Json(omit_empty: true)
+    pub skipped: Vec<LeftOut> = [],
+}
+
+/// A file as it was when the change was planned.
+@derive(Copy)
+priv struct Found { kind: Kind, hash: [u8; 32], stat: std.sys.Stat, known: bool }
+
+pub struct Change {
+    pub path: str,
+    priv before: Option<Found>,
+    /// Kind `None` for a file that has to go.
+    priv after: Kind,
+    priv hash: [u8; 32],
+}
+
+priv struct Plan {
+    root: [u8; 32],
+    deletes: Vec<Change> = [],
+    writes: Vec<Change> = [],
+    /// Folders that do not exist yet, a folder before what is in it.
+    folders: Vec<str> = [],
+    /// Folders in the place of a file. They are empty once the deletes are done.
+    in_the_way: Vec<str> = [],
+    skipped: Vec<Skipped> = [],
+}
+
+/// Finds out what a restore would change, and changes nothing.
+pub fn preview(store: Store, target: u64) -> Changes
+    needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Random } fails { Failure }
+{
+    let pack = NewPack.create(store.path(""))?
+    defer NewPack.discard(move pack)
+    let plan = make_plan(store, scan(store, pack)?, store.snapshots[target])?
+    let changes = Changes { deleted: [change.path.clone() for change in plan.deletes], skipped: left_out(plan.skipped) }
+    for change in plan.writes {
+        if change.before is .None { changes.added.push(change.path.clone()) } else { changes.modified.push(change.path.clone()) }
+    }
+    changes.added.sort()
+    changes.modified.sort()
+    changes.deleted.sort()
+    changes
+}
+
+pub fn restore(mut store: Store, target: u64) -> Restored
+    needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Stdio, DriveSys }
+    fails { Failure }
+{
+    let snapshot = store.snapshots[target].clone()
+    let (plan, backup) = prepare(mut store, snapshot) catch {
+        Failure { text } => fail Failure { text: "Nothing was changed. $text" },
+    }
+    let position = Current { id: snapshot.id.clone(), sequence: snapshot.sequence }
+    if plan.deletes.is_empty() && plan.writes.is_empty() {
+        store.set_current(position, .Full)?
+    } else {
+        let journal = plan.journal(snapshot.id, store.current)
+        journal.write(store)?
+        let result = try {
+            apply(store, plan)?
+            store.set_current(position, .Full)?
+            remove_journal(store)?
+        }
+        if result is .Err(failure) {
+            undo(mut store, journal) catch {
+                Failure { text } => fail Failure { text: "The restore failed: ${failure.text}. $text" },
+            }
+            fail Failure { text: "The restore failed and was undone: ${failure.text}" }
+        }
+    }
+    Restored {
+        message: "Snapshot ${snapshot.id} restored successfully",
+        restored_files: plan.writes.len(),
+        deleted_files: plan.deletes.len(),
+        backup_snapshot: backup,
+        skipped: left_out(plan.skipped),
+    }
+}
+
+/// Works out what to do and makes sure that nothing can be lost by it. Returns the ID of the backup
+/// snapshot too, which is empty if none was needed.
+priv fn prepare(mut store: Store, snapshot: Snapshot) -> (Plan, str)
+    needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Failure }
+{
+    let pack = NewPack.create(store.path(""))?
+    let prepared = try {
+        let scan = scan(store, pack)?
+        let plan = make_plan(store, scan, snapshot)?
+        let needed = needs_backup(store, plan)?
+        if needed { scan.add_files(store, pack, plan.replaced_paths())? }
+        (scan, plan, needed)
+    }
+    let (scan, plan, needed) = match move prepared {
+        .Ok(all) => all,
+        .Err(failure) => {
+            NewPack.discard(move pack)
+            fail failure
+        },
+    }
+    let backup = ""
+    if needed && !store.holds(scan) {
+        let title = "Before restoring \"${snapshot.description}\""
+        let i = finish_save(mut store, move pack, scan, title, ["backup"])?
+        backup = store.snapshots[i].id.clone()
+    } else {
+        NewPack.discard(move pack)
+        if needed && store.last_full() is .Some(last) { backup = store.snapshots[last].id.clone() }
+    }
+    for list in [plan.deletes.view_of(), plan.writes.view_of()] {
+        for change in list { check_kept(store, change)? }
+    }
+    (plan, backup)
+}
+
+/// Content that is about to disappear must be in the store by now.
+priv fn check_kept(store: Store, change: Change) fails { Failure } {
+    if change.before is .Some(file) && !store.packs.has(file.hash) {
+        fail Failure { text: "${change.path} was edited while the restore was being prepared. Try again." }
+    }
+}
+
+priv fn Plan.replaced_paths(plan: Plan) -> Vec<str> {
+    let paths = [change.path.clone() for change in plan.deletes]
+    for change in plan.writes {
+        if change.before is .Some(_) { paths.push(change.path.clone()) }
+    }
+    paths
+}
+
+/// Whether something would be lost that is in no snapshot.
+priv fn needs_backup(store: Store, plan: Plan) -> bool needs { std.sys.Fs } fails { Failure } {
+    let unsure: Vec<HashKey> = []
+    for list in [plan.deletes.view_of(), plan.writes.view_of()] {
+        for change in list {
+            let .Some(file) = change.before else { continue }
+            if file.known { continue }
+            if !store.packs.has(file.hash) { return true }
+            unsure.push(HashKey.of(file.hash))
+        }
+    }
+    if unsure.is_empty() { return false }
+    // It is stored, but perhaps only for a snapshot that has been deleted.
+    let live = store.reachable()?
+    unsure.find_index({ key => !live.contains(key) }) is .Some(_)
+}
+
+// ---- What has to change ----
+
+priv struct Planner {
+    plan: Plan,
+    want: Vec<FileEntry>,
+    have: Vec<(str, Found)>,
+    scratch: Scratch,
+}
+
+priv fn make_plan(store: Store, scan: Scan, snapshot: Snapshot) -> Plan needs { std.sys.Fs } fails { Failure } {
+    if snapshot.is_selective || snapshot.imported {
+        fail Failure { text: "This version can only restore snapshots of the whole workspace made by CodeLapse 3" }
+    }
+    let root = hash_from_hex(snapshot.root) ?? NO_HASH
+    let planner = Planner { plan: Plan { root, skipped: snapshot.skipped.clone() }, want: [], have: [], scratch: Scratch.new() }
+    planner.compare(store, scan, .Some(0), root, "")?
+    planner.plan_deletes(store, snapshot)?
+    planner.plan_writes(store)?
+    let Planner { plan, .. } = move planner
+    for change in plan.writes {
+        if !store.packs.has(change.hash) { fail Failure { text: "The snapshot cannot be restored: ${change.path} is missing from the store" } }
+    }
+    plan
+}
+
+/// Walks through both trees together. `have` is nothing where the workspace has no such folder, and
+/// `want` is `NO_HASH` where the snapshot has none.
+priv fn Planner.compare(mut planner: Planner, store: Store, scan: Scan, have: Option<u64>, want: [u8; 32], path: str)
+    needs { std.sys.Fs } fails { Failure }
+{
+    if have is .Some(f) && scan.folders[f].hash == want && !scan.folders[f].unsure { return }
+    let entries = if want == NO_HASH { [] } else { store.packs.read_tree(want, mut planner.scratch)? }
+    let none: Vec<Item> = []
+    let items: [Item] = if have is .Some(f) { scan.folders[f].items } else { none }
+    let i: u64 = 0
+    for entry in entries {
+        while i < items.len && items[i].name < entry.name {
+            planner.add_have(store, scan, items[i], path)?
+            i += 1
+        }
+        let here = join(path, entry.name)
+        let child: Option<u64> = .None
+        if i < items.len && items[i].name == entry.name {
+            let item = items[i]
+            i += 1
+            if item.hash == entry.hash && item.kind == entry.kind && !item.gone && !item.kept && item.child is .None { continue }
+            if entry.kind == .Dir && !item.gone && item.child is .Some(_) {
+                child = item.child
+            } else {
+                planner.add_have(store, scan, item, path)?
+            }
+        }
+        if entry.kind == .Dir {
+            planner.compare(store, scan, child, entry.hash, here)?
+        } else {
+            planner.want.push(FileEntry { path: here, kind: entry.kind, hash: entry.hash, size: entry.size })
+        }
+    }
+    while i < items.len {
+        planner.add_have(store, scan, items[i], path)?
+        i += 1
+    }
+}
+
+/// Lists what is in the workspace and not, or not like this, in the snapshot. The present version of
+/// a kept item is not known, so it is left to `plan_writes`.
+priv fn Planner.add_have(mut planner: Planner, store: Store, scan: Scan, item: Item, path: str) needs { std.sys.Fs } fails { Failure } {
+    if item.gone || item.kept { return }
+    let here = join(path, item.name)
+    if item.child is .Some(_) {
+        planner.compare(store, scan, item.child, NO_HASH, here)?
+    } else {
+        let known = item.known && scan.manifest_live
+        planner.have.push((here, Found { kind: item.kind, hash: item.hash, stat: item.stat, known }))
+    }
+}
+
+/// A file that is not in the snapshot is only deleted when that means that it was not there.
+priv fn Planner.plan_deletes(mut planner: Planner, store: Store, snapshot: Snapshot) needs { std.sys.Fs } fails { Failure } {
+    let wanted: Set<str> = Set.with_capacity(planner.want.len())
+    for file in planner.want { let _ = wanted.insert(file.path.clone()) }
+    let absences = Absences { root: planner.plan.root, rules: Map.new() }
+    for (path, file) in planner.have {
+        if wanted.contains(path) { continue }
+        // This is in the list of the snapshot already.
+        if snapshot.skipped.find_index({ skipped => is_under(path, skipped.path) }) is .Some(_) { continue }
+        if absences.is_ignored(store, path, mut planner.scratch)? {
+            planner.plan.skipped.push(Skipped { path: path.clone(), reason: "the snapshot ignored this file" })
+        } else {
+            planner.plan.deletes.push(Change { path: path.clone(), before: .Some(file), after: .None, hash: NO_HASH })
+        }
+    }
+}
+
+priv fn Planner.plan_writes(mut planner: Planner, store: Store) needs { std.sys.Fs } fails { Failure } {
+    let have: Map<str, Found> = Map.new()
+    for (path, file) in planner.have { have.insert(path.clone(), file) }
+    let leaving: Set<str> = Set.new()
+    for change in planner.plan.deletes { let _ = leaving.insert(change.path.clone()) }
+    let missing: Map<str, bool> = Map.new()
+    for file in std.mem.take(mut planner.want) {
+        let is_new = plan_folders(store.workspace, file.path, leaving, mut missing, mut planner.plan.folders)?
+        let before = have.lookup(file.path)
+        if before is .None && !is_new {
+            // Ignored, skipped or absent.
+            before = look_at(store.workspace, file.path)?
+            if before is .Some(found) {
+                if found.kind == .Dir {
+                    check_leaves(store.workspace, file.path, leaving)?
+                    planner.plan.in_the_way.push(file.path.clone())
+                    before = .None
+                } else if found.kind == file.kind && found.hash == file.hash {
+                    continue
+                }
+            }
+        }
+        planner.plan.writes.push(Change { path: file.path.clone(), before, after: file.kind, hash: file.hash })
+    }
+}
+
+/// Every folder above `path` must be a real folder. Following a link here would write outside the
+/// workspace. Returns whether the folder that `path` is in does not exist yet. `missing` holds the
+/// answers so far.
+priv fn plan_folders(workspace: str, path: str, leaving: Set<str>, mut missing: Map<str, bool>, mut folders: Vec<str>) -> bool
+    needs { std.sys.Fs } fails { Failure }
+{
+    let folder = parent(path)
+    if folder.is_empty() { return false }
+    if missing.lookup(folder) is .Some(answer) { return answer }
+    let _ = plan_folders(workspace, folder, leaving, mut missing, mut folders)?
+    let stat = look(join(workspace, folder)) catch { e => fail because("$folder cannot be opened", e) }
+    if stat is .Some(stat) {
+        if is_dir(stat) {
+            missing.insert(move folder, false)
+            return false
+        }
+        if !leaving.contains(folder) { fail Failure { text: "$folder is a file or link now, and it would be lost" } }
+    }
+    folders.push(folder.clone())
+    missing.insert(move folder, true)
+    true
+}
+
+/// A file is to take the place of a folder. That is only right when everything in the folder is
+/// being removed anyway.
+priv fn check_leaves(workspace: str, folder: str, leaving: Set<str>) needs { std.sys.Fs } fails { Failure } {
+    let entries = std.sys.Fs.list(join(workspace, folder)) catch { e => fail because("$folder cannot be opened", e) }
+    for entry in entries {
+        let path = join(folder, entry.name)
+        if entry.kind == .Dir {
+            check_leaves(workspace, path, leaving)?
+        } else if !leaving.contains(path) {
+            fail Failure { text: "The snapshot has a file where there is a folder now, and $path in it would be lost" }
+        }
+    }
+}
+
+/// Reads what is at `path` now.
+priv fn look_at(workspace: str, path: str) -> Option<Found> needs { std.sys.Fs } fails { Failure } {
+    let full = join(workspace, path)
+    try {
+        let .Some(stat) = look(full)? else { return .None }
+        if is_dir(stat) { return .Some(Found { kind: .Dir, hash: NO_HASH, stat, known: false }) }
+        if stat.kind == .Symlink {
+            return .Some(Found { kind: .Link, hash: sha256(std.sys.Fs.read_link(full)?), stat, known: false })
+        }
+        let data = std.bytes.Bytes.new()
+        let after = read_file(full, mut data)?
+        .Some(Found { kind: if is_program(after) { .Exec } else { .File }, hash: sha256(data), stat: after, known: false })
+    } catch { e => fail because("$path cannot be replaced", e) }
+}
+
+/// The `.gitignore` files inside a snapshot, for telling why it does not have a file.
+priv struct Absences {
+    root: [u8; 32],
+    /// The rules for each folder.
+    rules: Map<str, Vec<RuleSet>>,
+}
+
+priv fn Absences.is_ignored(mut absences: Absences, store: Store, path: str, mut scratch: Scratch) -> bool needs { std.sys.Fs } fails { Failure } {
+    let folder = ""
+    let parts = path.split("/")
+    for i in 0..parts.len() {
+        absences.load(store, folder, mut scratch)?
+        let .Some(rules) = absences.rules.get_view(folder) else { return false }
+        if ignores(rules.view_of(), folder, parts[i], i + 1 < parts.len()) { return true }
+        folder = join(folder, parts[i])
+    }
+    false
+}
+
+/// Loads the rules for `folder`. Those of the folder above it are there already.
+priv fn Absences.load(mut absences: Absences, store: Store, folder: str, mut scratch: Scratch) needs { std.sys.Fs } fails { Failure } {
+    if absences.rules.contains(folder) { return }
+    let rules = if folder.is_empty() { built_in_rules() } else { absences.rules.lookup(parent(folder)) ?? [] }
+    if store.packs.find_entry(absences.root, join(folder, ".gitignore"), mut scratch) is .Some(entry) && entry.kind.is_regular() {
+        store.packs.get(entry.hash, mut scratch)?
+        rules.push(RuleSet.parse(folder, scratch.content))
+    }
+    absences.rules.insert(folder.clone(), move rules)
+}
+
+// ---- Making the changes ----
+
+priv fn apply(store: Store, plan: Plan) needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, DriveSys } fails { Failure } {
+    for change in plan.deletes {
+        let full = join(store.workspace, change.path)
+        check_as_planned(change, full)?
+        std.sys.Fs.remove(full) catch { e => fail because("${change.path} could not be deleted", e) }
+    }
+    for change in plan.deletes { remove_empty_folders(store.workspace, parent(change.path)) }
+    for folder in plan.in_the_way { remove_folder_tree(join(store.workspace, folder)) }
+    for folder in plan.folders {
+        std.sys.Fs.make_dir_all(join(store.workspace, folder)) catch { e => fail because("The folder $folder could not be created", e) }
+    }
+    write_changes(store, plan.writes)?
+    sync_drive(store.workspace) catch { e => fail because("The restored files could not be made permanent", e) }
+}
+
+/// Writing to the drive while files are still being created takes about half the time of doing it
+/// all afterwards, so one more thread does only that.
+priv fn write_changes(store: Store, writes: [Change]) needs { std.sys.Fs, std.sys.FsSys, std.tasks.Tasks, DriveSys } fails { Failure } {
+    if writes.is_empty() { return }
+    let next = std.sync.Atomic.new(0u64)
+    let writing = std.sync.Atomic.new(std.num.min(std.num.min(std.tasks.Tasks.width() * 2, 8), writes.len))
+    let results = std.tasks.run_workers(writing.load(.Relaxed) + 1) { worker =>
+        let problem: Option<Failure> = .None
+        if worker == 0 {
+            let synced = true
+            while synced && writing.load(.Relaxed) > 0 {
+                synced = try { sync_drive(store.workspace)?; true } catch { std.sys.IoError { .. } => false }
+            }
+            return problem
+        }
+        let scratch = Scratch.new()
+        while problem is .None {
+            let i = next.fetch_add(1, .Relaxed)
+            if i >= writes.len { break }
+            let result = try { write_change(store, writes[i], mut scratch)? }
+            if move result is .Err(failure) {
+                // The other threads stop too.
+                next.store(writes.len, .Relaxed)
+                problem = .Some(move failure)
+            }
+        }
+        let _ = writing.fetch_sub(1, .Relaxed)
+        problem
+    }
+    for problem in results {
+        if problem is .Some(failure) { fail Failure { text: failure.text.clone() } }
+    }
+}
+
+/// Fails if something happened to the file since the change was planned.
+priv fn check_as_planned(change: Change, full: str) needs { std.sys.Fs } fails { Failure } {
+    let now = look(full) catch { e => fail because("${change.path} could not be replaced", e) }
+    let same = match (change.before, now) {
+        (.Some(file), .Some(stat)) => same_state(file.stat, stat),
+        (.None, .None) => true,
+        _ => false,
+    }
+    if !same { fail Failure { text: "${change.path} was edited during the restore" } }
+}
+
+priv fn write_change(store: Store, change: Change, mut scratch: Scratch) needs { std.sys.Fs, std.sys.FsSys } fails { Failure } {
+    let full = join(store.workspace, change.path)
+    store.packs.get(change.hash, mut scratch)?
+    if change.before is .Some(file) && file.kind == change.after && change.after.is_regular() {
+        let result = overwrite_file(full, scratch.content, file.stat) catch { e => fail because("${change.path} could not be written", e) }
+        match result {
+            .Done => return,
+            .Changed => fail Failure { text: "${change.path} was edited during the restore" },
+            .NotPossible => {},
+        }
+    }
+    // Creating a file fails if there is one, so a new one needs no check.
+    if change.before is .Some(_) {
+        check_as_planned(change, full)?
+        std.sys.Fs.remove(full) catch { e => fail because("${change.path} could not be replaced", e) }
+    }
+    write_new(full, scratch.content, change.after, change.after_mode()) catch { e => fail because("${change.path} could not be written", e) }
+}
+
+/// Unusual permissions are kept, such as those of a file only its owner may read.
+pub fn Change.after_mode(change: Change) -> u32 {
+    if change.before is .Some(file) && file.kind == change.after && file.kind != .Link { (file.stat.mode & 0o777).to_u32() } else { 0 }
+}
+
+/// Creates a file or link. `bits` is 0 for the usual permissions.
+priv fn write_new(full: str, data: [u8], kind: Kind, bits: u32) needs { std.sys.Fs, std.sys.FsSys } fails { std.sys.IoError } {
+    if kind == .Link {
+        let target = std.bytes.to_str(data) catch { std.Malformed { .. } => fail std.sys.IoError { kind: .Invalid, path: full.clone() } }
+        std.sys.Fs.symlink(target, full)?
+        return
+    }
+    let mode: Mode = if bits != 0 { .Exact { bits } } else if kind == .Exec { .Program } else { .File }
+    create_file(full, data, mode, .None)?
+}
+
+priv fn remove_empty_folders(workspace: str, folder: str) needs { std.os.Libc } {
+    let path = folder.clone()
+    while !path.is_empty() {
+        std.os.rmdir(join(workspace, path)) catch {
+            std.os.Errno { code } => if !is_missing(std.sys.io_of(code, "").kind) { return },
+        }
+        path = parent(path)
+    }
+}
+
+/// Only ever removes empty folders: removing a folder with files in it fails.
+priv fn remove_folder_tree(full: str) needs { std.sys.Fs, std.os.Libc } {
+    let stat = look(full) ?? .None
+    if !(stat is .Some(stat) && is_dir(stat)) { return }
+    for entry in std.sys.Fs.list(full) catch { std.sys.IoError { .. } => [] } {
+        if entry.kind == .Dir { remove_folder_tree("$full/${entry.name}") }
+    }
+    remove_dir_quiet(full)
+}

@@ -1,0 +1,42 @@
+/// Paths are text with forward slashes. Inside a snapshot they start at the workspace.
+namespace codelapse
+
+pub fn join(a: str, b: str) -> str {
+    if a.is_empty() { return b.clone() }
+    if b.is_empty() { return a.clone() }
+    "$a/$b"
+}
+
+/// Where the last slash is, or nothing for a name alone.
+priv fn last_slash(path: str) -> Option<u64> {
+    let i = path.len()
+    while i > 0 {
+        i -= 1
+        if path.byte(i) == '/' { return .Some(i) }
+    }
+    .None
+}
+
+/// The folder a path is in, or nothing for a name alone.
+pub fn parent(path: str) -> str {
+    if last_slash(path) is .Some(i) { path[..i].clone() } else { "" }
+}
+
+pub fn base_name(path: str) -> str {
+    if last_slash(path) is .Some(i) { path[i + 1..].clone() } else { path.clone() }
+}
+
+/// Whether `path` is `dir` itself or something inside it.
+pub fn is_under(path: str, dir: str) -> bool {
+    path.starts_with(dir) && (path.len() == dir.len() || path.byte(dir.len()) == '/')
+}
+
+/// Whether `name` can be one part of a path inside a snapshot.
+pub fn is_valid_name(name: str) -> bool {
+    let bytes: [u8] = name
+    !(name.is_empty() || name == "." || name == ".." || has_byte(bytes, '/') || has_byte(bytes, 0))
+}
+
+pub fn is_git_name(name: str) -> bool {
+    name.len() == 4 && name.byte(0) == '.' && (name.byte(1) | 32) == 'g' && (name.byte(2) | 32) == 'i' && (name.byte(3) | 32) == 't'
+}

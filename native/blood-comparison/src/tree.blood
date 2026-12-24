@@ -1,0 +1,118 @@
+/// Folder listings: the names, kinds and hashes of what is in a folder. They are stored like any
+/// other content, so two equal folders have the same hash.
+namespace codelapse
+
+/// Stands for "none": no content has it.
+pub const NO_HASH: [u8; 32] = [0; 32]
+
+@derive(Copy, Eq)
+pub enum Kind { None, File, Exec, Link, Dir }
+
+pub fn Kind.number(kind: Kind) -> u8 {
+    match kind { .None => 0, .File => 1, .Exec => 2, .Link => 3, .Dir => 4 }
+}
+
+pub fn Kind.from_number(number: u8) -> Option<Kind> {
+    match number {
+        0 => .Some(.None),
+        1 => .Some(.File),
+        2 => .Some(.Exec),
+        3 => .Some(.Link),
+        4 => .Some(.Dir),
+        _ => .None,
+    }
+}
+
+/// A file that is not a link.
+pub fn Kind.is_regular(kind: Kind) -> bool { kind is .File | .Exec }
+
+pub struct TreeEntry {
+    pub name: str,
+    pub kind: Kind,
+    pub hash: [u8; 32],
+    pub size: u64,
+}
+
+pub struct FileEntry {
+    pub path: str,
+    pub kind: Kind,
+    pub hash: [u8; 32],
+    pub size: u64,
+}
+
+pub fn hash_from(bytes: [u8]) -> [u8; 32] requires bytes.len == 32 {
+    let hash = NO_HASH
+    for i in 0..32u64 { hash[i] = bytes[i] }
+    hash
+}
+
+pub fn hash_from_hex(text: str) -> Option<[u8; 32]> {
+    if text.len() != 64 { return .None }
+    let bytes = std.enc.hex_decode_vec(text) catch { std.Malformed { .. } => return .None }
+    .Some(hash_from(bytes))
+}
+
+pub fn push_entry(mut data: std.bytes.Bytes, kind: Kind, name: str, size: u64, hash: [u8; 32]) {
+    data.push_byte(kind.number())
+    data.push_u16_le(name.len().to_u16())
+    data.push_u64_le(size)
+    data.push_bytes(hash)
+    data.push_str(name)
+}
+
+/// Names are checked again here, so a tampered store cannot make a restore write outside the
+/// workspace.
+pub fn decode_tree(data: [u8]) -> Option<Vec<TreeEntry>> {
+    let head: u64 = 43
+    let list: Vec<TreeEntry> = Vec.with_capacity(data.len / 60 + 1)
+    let at: u64 = 0
+    while at < data.len {
+        if data.len - at < head { return .None }
+        let end = at + head + data[at + 1].to_u64() + data[at + 2].to_u64() * 256
+        if end > data.len { return .None }
+        let .Some(kind) = Kind.from_number(data[at]) else { return .None }
+        let name = std.bytes.to_str(data[at + head..end]) catch { std.Malformed { .. } => return .None }
+        let in_order = list.is_empty() || list[list.len() - 1].name < name
+        if kind == .None || !is_valid_name(name) || is_git_name(name) || !in_order { return .None }
+        list.push(TreeEntry {
+            name,
+            kind,
+            size: std.bytes.load_u64_le(data, at + 3),
+            hash: hash_from(data[at + 11..at + head]),
+        })
+        at = end
+    }
+    .Some(list)
+}
+
+pub fn Packs.read_tree(packs: Packs, hash: [u8; 32], mut scratch: Scratch) -> Vec<TreeEntry> needs { std.sys.Fs } fails { Failure } {
+    packs.get(hash, mut scratch)?
+    let .Some(list) = decode_tree(scratch.content) else {
+        fail Failure { text: "Stored folder ${short_hex(hash)} is damaged" }
+    }
+    list
+}
+
+/// The file or folder at `path`, or nothing if there is none or the way to it cannot be read.
+pub fn Packs.find_entry(packs: Packs, root: [u8; 32], path: str, mut scratch: Scratch) -> Option<TreeEntry> needs { std.sys.Fs } {
+    let found = TreeEntry { name: "", kind: .Dir, hash: root, size: 0 }
+    for part in path.split("/") {
+        if found.kind != .Dir { return .None }
+        let entries = packs.read_tree(found.hash, mut scratch) catch { Failure { .. } => return .None }
+        let .Some(i) = entries.find_index({ entry => entry.name == part }) else { return .None }
+        found = entries[i].clone()
+    }
+    .Some(found)
+}
+
+/// Adds every file under a folder to `files`.
+pub fn Packs.each_file(packs: Packs, root: [u8; 32], base: str, mut files: Vec<FileEntry>, mut scratch: Scratch) needs { std.sys.Fs } fails { Failure } {
+    for entry in packs.read_tree(root, mut scratch)? {
+        let path = join(base, entry.name)
+        if entry.kind == .Dir {
+            packs.each_file(entry.hash, path, mut files, mut scratch)?
+        } else {
+            files.push(FileEntry { path, kind: entry.kind, hash: entry.hash, size: entry.size })
+        }
+    }
+}

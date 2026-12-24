@@ -1,0 +1,8 @@
+/// A trial of CodeLapse's basic engine in Blood: save, list and restore. Linux only.
+Package {
+    name: "codelapse"
+    src: "src"
+    entry: "codelapse.main"
+    toolchain: "0.0.22"
+    ffi: Ffi { symbols: ["syncfs"] }
+}

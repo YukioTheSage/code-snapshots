@@ -1,0 +1,154 @@
+/// The state of every file at the last save, folder by folder. The file is one block laid out so
+/// that it can be used as it is: a head, folders, items, names.
+namespace codelapse
+
+priv const MANIFEST_START: [u8; 8] = b"CLMANIF1"
+priv const HEAD_BYTES: u64 = 40
+/// First item, number of items, hash.
+priv const FOLDER_BYTES: u64 = 40
+/// Hash, size, times, inode, where the name is, kind, trusted, folder and permissions.
+priv const ITEM_BYTES: u64 = 80
+priv const NO_FOLDER: u32 = std.u32.MAX
+
+/// A file changed this recently may change again without its time moving, on drives that store coarse
+/// times, so it is read again next time.
+priv const SETTLE_TIME: i64 = 2_000_000_000
+
+pub struct Manifest {
+    priv data: Vec<u8>,
+    priv folders: u64,
+    priv items: u64,
+}
+
+@derive(Copy)
+pub struct SavedFolder { pub first: u64, pub count: u64, pub hash: [u8; 32] }
+
+/// Losing the manifest only costs time, so one that is missing or damaged counts as empty.
+pub fn Manifest.load(path: str) -> Manifest needs { std.sys.Fs } {
+    let data = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => [] }
+    let empty = Manifest { data: [], folders: 0, items: 0 }
+    if data.len() < HEAD_BYTES || !data.view_of().starts_with(MANIFEST_START) { return empty }
+    let (folders, items) = (std.bytes.load_u64_le(data, 16), std.bytes.load_u64_le(data, 24))
+    let name_bytes = std.bytes.load_u64_le(data, 32)
+    let body = data.len() - HEAD_BYTES
+    // The checksum rules out damage. The rest rules out a file written on purpose to point outside
+    // of it.
+    if body < 17 || xxh3(data[HEAD_BYTES..]) != std.bytes.load_u64_le(data, 8) { return empty }
+    if folders > body / FOLDER_BYTES || items > body / ITEM_BYTES || name_bytes > body { return empty }
+    if folders * FOLDER_BYTES + items * ITEM_BYTES + name_bytes != body { return empty }
+    let manifest = Manifest { data: move data, folders, items }
+    for i in 0..folders {
+        let folder = manifest.folder_at(i)
+        if folder.first + folder.count > items { return empty }
+    }
+    for i in 0..items {
+        let at = manifest.item_offset(i)
+        let end = manifest.u32_at(at + 64).to_u64() + manifest.u16_at(at + 68)
+        let folder = manifest.u32_at(at + 72)
+        if end > name_bytes || (folder != NO_FOLDER && folder.to_u64() >= folders) { return empty }
+    }
+    manifest
+}
+
+priv fn Manifest.u32_at(m: Manifest, at: u64) -> u32 { std.bytes.load_u32_le(m.data, at) }
+
+priv fn Manifest.u16_at(m: Manifest, at: u64) -> u64 { m.data[at].to_u64() + m.data[at + 1].to_u64() * 256 }
+
+priv fn Manifest.item_offset(m: Manifest, i: u64) -> u64 { HEAD_BYTES + m.folders * FOLDER_BYTES + i * ITEM_BYTES }
+
+priv fn Manifest.folder_at(m: Manifest, i: u64) -> SavedFolder {
+    let at = HEAD_BYTES + i * FOLDER_BYTES
+    SavedFolder {
+        first: m.u32_at(at).to_u64(),
+        count: m.u32_at(at + 4).to_u64(),
+        hash: hash_from(m.data[at + 8..at + 40]),
+    }
+}
+
+pub fn Manifest.root(m: Manifest) -> Option<SavedFolder> {
+    if m.folders == 0 { .None } else { .Some(m.folder_at(0)) }
+}
+
+pub fn Manifest.name(m: Manifest, i: u64) -> [u8] from { m } {
+    let at = m.item_offset(i)
+    let start = m.item_offset(m.items) + m.u32_at(at + 64).to_u64()
+    m.data[start..start + m.u16_at(at + 68)]
+}
+
+/// The folder that item `i` is, if it is one.
+pub fn Manifest.folder(m: Manifest, i: u64) -> Option<SavedFolder> {
+    let at = m.item_offset(i)
+    let folder = m.u32_at(at + 72)
+    if m.data[at + 70] != Kind.Dir.number() || folder == NO_FOLDER { return .None }
+    .Some(m.folder_at(folder.to_u64()))
+}
+
+/// The hash of item `i`, if the file has not changed since.
+pub fn Manifest.known_hash(m: Manifest, i: u64, kind: Kind, stat: std.sys.Stat) -> Option<[u8; 32]> {
+    let at = m.item_offset(i)
+    let same = m.data[at + 71] != 0
+        && m.data[at + 70] == kind.number()
+        && std.bytes.load_u64_le(m.data, at + 32) == stat.len
+        && std.bytes.load_u64_le(m.data, at + 40) == stat.modified.ns.to_u64()
+        && std.bytes.load_u64_le(m.data, at + 48) == stat.changed.ns.to_u64()
+        && std.bytes.load_u64_le(m.data, at + 56) == stat.inode
+    if same { .Some(hash_from(m.data[at..at + 32])) } else { .None }
+}
+
+/// The bytes of a manifest for these folders, of which the first is the workspace itself.
+/// `started` is when the scan began.
+pub fn encode_manifest(all: [Folder], started: i64) -> std.bytes.Bytes {
+    let folders = std.bytes.Bytes.new()
+    let items = std.bytes.Bytes.new()
+    let names = std.bytes.Bytes.new()
+    // Which folders are in the manifest. Folders without files are not.
+    let queue: Vec<u64> = [0]
+    let (at, count): (u64, u64) = (0, 0)
+    while at < queue.len() {
+        let folder = all[queue[at]]
+        let first = count
+        for item in folder.items {
+            if item.gone { continue }
+            let number = NO_FOLDER
+            if item.child is .Some(child) {
+                number = queue.len().to_u32()
+                queue.push(child)
+            }
+            push_item(mut items, item, names.len(), number, started)
+            names.push_str(item.name)
+            count += 1
+        }
+        folders.push_u32_le(first.to_u32())
+        folders.push_u32_le((count - first).to_u32())
+        folders.push_bytes(folder.hash)
+        at += 1
+    }
+    let head = std.bytes.Bytes.with_capacity(HEAD_BYTES + folders.len() + items.len() + names.len())
+    head.push_bytes(MANIFEST_START)
+    head.push_u64_le(0)
+    head.push_u64_le(queue.len())
+    head.push_u64_le(count)
+    head.push_u64_le(names.len())
+    head.push_bytes(folders)
+    head.push_bytes(items)
+    head.push_bytes(names)
+    let check = xxh3(head.view_range(HEAD_BYTES, head.len()))
+    head.put_u64_le(8, check)
+    head
+}
+
+priv fn push_item(mut data: std.bytes.Bytes, item: Item, name_start: u64, folder: u32, started: i64) {
+    let stat = item.stat
+    let latest = std.num.max(stat.modified.ns, stat.changed.ns)
+    data.push_bytes(item.hash)
+    data.push_u64_le(stat.len)
+    data.push_u64_le(stat.modified.ns.to_u64())
+    data.push_u64_le(stat.changed.ns.to_u64())
+    data.push_u64_le(stat.inode)
+    data.push_u32_le(name_start.to_u32())
+    data.push_u16_le(item.name.len().to_u16())
+    data.push_byte(item.kind.number())
+    data.push_byte(if item.settled && latest < started - SETTLE_TIME { 1 } else { 0 })
+    data.push_u32_le(folder)
+    data.push_u32_le((stat.mode & 0o777).to_u32())
+}

@@ -1,0 +1,134 @@
+/// The basic commands of CodeLapse: save, list and restore snapshots of the folder it is started in.
+/// Answers are JSON, as with the Rust program.
+namespace codelapse
+
+priv const USAGE: str = "Usage:
+  codelapse snapshot create [<description>] [--if-changed]
+  codelapse snapshot list
+  codelapse snapshot restore <id> [--dry-run]"
+
+/// What a list tells about a snapshot.
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+priv struct Summary {
+    id: str,
+    description: str,
+    timestamp: i64,
+    tags: Vec<str>,
+    is_favorite: bool,
+    is_selective: bool,
+    selected_files: Vec<str>,
+}
+
+/// Something that was left out.
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct LeftOut {
+    pub path: str,
+    pub reason: str,
+    @std.Json(omit_empty: true)
+    pub kept_last_version: Option<bool> = .None,
+}
+
+/// In the form in which answers tell it.
+pub fn left_out(skipped: [Skipped]) -> Vec<LeftOut> {
+    let list: Vec<LeftOut> = []
+    for one in skipped {
+        let kept_last_version: Option<bool> = if one.kept { .Some(true) } else { .None }
+        list.push(LeftOut { path: one.path.clone(), reason: one.reason.clone(), kept_last_version })
+    }
+    list
+}
+
+@derive(std.Json)
+priv struct Created { success: bool = true, snapshot: Option<Summary>, message: str, @std.Json(omit_empty: true) skipped: Vec<LeftOut> = [] }
+
+@derive(std.Json)
+priv struct Listed { success: bool = true, snapshots: Vec<Summary>, total: u64 }
+
+@derive(std.Json)
+priv struct Changed { success: bool = true, @std.Json(flatten: true) result: Restored }
+
+@derive(std.Json)
+priv struct Planned { success: bool = true, changes: Changes }
+
+@derive(std.Json)
+priv struct ErrorAnswer { success: bool = false, error: str }
+
+priv fn Summary.of(snapshot: Snapshot) -> Summary {
+    let Snapshot { id, description, timestamp, tags, is_favorite, is_selective, selected_files, .. } = snapshot.clone()
+    Summary { id, description, timestamp, tags, is_favorite, is_selective, selected_files }
+}
+
+pub fn main() -> u8 {
+    provide {
+        std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.os.Libc, std.sys.FsSys, std.sys.Random.Live,
+        std.sys.Clock.Live, DriveSys, std.tasks.PoolTasks,
+    } {
+        let (text, status): (str, u8) = try { (run(std.os.args())?, 0) } catch {
+            Failure { text } => (std.json.encode(ErrorAnswer { error: text }), 1),
+        }
+        text.push("\n")
+        try { std.sys.Stdio.write_out(text)?; status } catch { std.sys.IoError { .. } => 1 }
+    }
+}
+
+priv fn run(args: Vec<str>) -> str
+    needs {
+        std.sys.Fs, std.sys.Env, std.sys.Stdio, std.os.Libc, std.sys.FsSys, std.sys.Random, std.sys.Clock, DriveSys,
+        std.tasks.Tasks,
+    }
+    fails { Failure }
+{
+    let (words, flags): (Vec<str>, Vec<str>) = ([], [])
+    for arg in args {
+        if arg.starts_with("--") { flags.push(arg.clone()) } else { words.push(arg.clone()) }
+    }
+    if words.len() < 2 || words.len() > 3 || words[0] != "snapshot" { fail Failure { text: USAGE } }
+    let (command, typed) = (words[1].clone(), if words.len() > 2 { words[2].clone() } else { "" })
+    let allowed = match command {
+        "create" => "--if-changed",
+        "restore" => "--dry-run",
+        _ => "",
+    }
+    for flag in flags {
+        if flag != allowed { fail Failure { text: "Unknown option $flag\n$USAGE" } }
+    }
+    let workspace = std.sys.cwd() catch { e => fail because("Cannot find the current folder", e) }
+    let store = Store.open(workspace)?
+    defer Store.close(move store)
+    recover(mut store)?
+    for path in store.packs.damaged { std.sys.Stdio.eprintln("Warning: $path is damaged and was left out") }
+    for path in store.damaged_records { std.sys.Stdio.eprintln("Warning: $path is damaged and was left out") }
+    match command {
+        "create" => create(mut store, typed, !flags.is_empty())?,
+        "list" => {
+            let snapshots = [Summary.of(snapshot) for snapshot in store.snapshots]
+            std.json.encode(Listed { total: snapshots.len(), snapshots })
+        },
+        "restore" => {
+            if typed.is_empty() { fail Failure { text: USAGE } }
+            let target = store.find_snapshot(typed)?
+            if flags.is_empty() {
+                std.json.encode(Changed { result: restore(mut store, target)? })
+            } else {
+                std.json.encode(Planned { changes: preview(store, target)? })
+            }
+        },
+        _ => fail Failure { text: USAGE },
+    }
+}
+
+priv fn create(mut store: Store, description: str, only_if_changed: bool) -> str
+    needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Failure }
+{
+    let answer = if save(mut store, description, only_if_changed)? is .Some(i) {
+        let snapshot = store.snapshots[i]
+        Created {
+            snapshot: .Some(Summary.of(snapshot)),
+            message: "Snapshot \"$description\" created successfully",
+            skipped: left_out(snapshot.skipped),
+        }
+    } else {
+        Created { snapshot: .None, message: "Nothing changed since the last snapshot" }
+    }
+    std.json.encode(answer)
+}

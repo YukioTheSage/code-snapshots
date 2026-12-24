@@ -1,0 +1,202 @@
+/// The list of changes a restore makes, as it is in restore.journal while the restore is under way.
+/// With it and the store everything can be put back, right after a restore failed or when the next
+/// command finds that it was cut short.
+namespace codelapse
+
+priv const JOURNAL: str = "restore.journal"
+
+/// A file before or after the restore. `kind` is a `Kind.number`.
+@derive(std.Json, Eq)
+priv struct FileState {
+    kind: u8 = 0,
+    @std.Json(omit_empty: true)
+    hash: str = "",
+    mode: u32 = 0,
+}
+
+@derive(std.Json)
+priv struct JournalChange { path: str, before: FileState = FileState {}, after: FileState = FileState {} }
+
+/// A folder that the Rust program created as a whole. This program lists the files one by one.
+@derive(std.Json)
+priv struct NewFolder { path: str, hash: str }
+
+@derive(std.Json)
+pub struct Journal {
+    priv target: str = "",
+    priv previous: Current = Current {},
+    priv deletes: Vec<JournalChange> = [],
+    priv writes: Vec<JournalChange> = [],
+    priv created: Vec<NewFolder> = [],
+    /// Folders that did not exist before, a folder before what is in it.
+    priv folders: Vec<str> = [],
+    /// Set when the Rust program is making a git commit.
+    @std.Json(omit_empty: true)
+    priv head: str = "",
+}
+
+priv fn JournalChange.of(change: Change) -> JournalChange {
+    let before = if change.before is .Some(file) {
+        FileState { kind: file.kind.number(), hash: std.enc.hex_str(file.hash), mode: (file.stat.mode & 0o777).to_u32() }
+    } else {
+        FileState {}
+    }
+    let after = if change.after == .None { FileState {} } else {
+        FileState { kind: change.after.number(), hash: std.enc.hex_str(change.hash), mode: change.after_mode() }
+    }
+    JournalChange { path: change.path.clone(), before, after }
+}
+
+pub fn Plan.journal(plan: Plan, target: str, previous: Current) -> Journal {
+    Journal {
+        target: target.clone(),
+        previous: previous.clone(),
+        deletes: [JournalChange.of(change) for change in plan.deletes],
+        writes: [JournalChange.of(change) for change in plan.writes],
+        folders: plan.folders.clone(),
+    }
+}
+
+/// The journal must be permanent before the first file is touched.
+pub fn Journal.write(journal: Journal, store: Store) needs { std.sys.Fs, std.sys.FsSys, std.sys.Random } fails { Failure } {
+    write_small(store.path(JOURNAL), std.json.encode(journal), store.path("tmp"), "Nothing was changed. The restore could not be prepared")?
+}
+
+/// The restore is complete, or undone, once this has returned.
+pub fn remove_journal(store: Store) needs { std.sys.Fs } fails { Failure } {
+    try {
+        std.sys.Fs.remove(store.path(JOURNAL))?
+        sync_folder(store.path(""))?
+    } catch { e => fail because("The restore could not be completed", e) }
+}
+
+/// Undoes an earlier restore that was cut short, if there is one.
+pub fn recover(mut store: Store)
+    needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Random, std.sys.Stdio, DriveSys } fails { Failure }
+{
+    let path = store.path(JOURNAL)
+    let found = look(path) catch { e => fail because("Cannot open $path", e) }
+    if found is .None { return }
+    let journal = try { std.json.decode<Journal>(std.sys.Fs.read_text(path)?)? } catch {
+        _ => fail Failure { text: "An earlier restore was cut short and $path cannot be read" },
+    }
+    if !journal.created.is_empty() || !journal.head.is_empty() {
+        fail Failure { text: "The Rust version of CodeLapse was cut short here. Run any command of that version first, so that it can undo its changes" }
+    }
+    undo(mut store, journal)?
+    std.sys.Stdio.eprintln("An earlier restore of ${journal.target} was cut short, so its changes were undone.")
+}
+
+/// Puts back what the journal lists. A file that is neither as it was before nor as the restore left
+/// it has been edited since, and stays as it is.
+pub fn undo(mut store: Store, journal: Journal)
+    needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Random, std.sys.Stdio, DriveSys } fails { Failure }
+{
+    let failed: Vec<str> = []
+    let scratch = Scratch.new()
+    for change in journal.writes { put_back(store, change, mut failed, mut scratch) }
+    let i = journal.folders.len()
+    while i > 0 {
+        i -= 1
+        if is_safe(journal.folders[i]) { remove_dir_quiet(join(store.workspace, journal.folders[i])) }
+    }
+    for change in journal.deletes { put_back(store, change, mut failed, mut scratch) }
+    if !failed.is_empty() {
+        fail Failure {
+            text: "${failed.len()} files could not be put back yet, starting with ${failed[0]}. Close programs that use them and run any CodeLapse command to try again.",
+        }
+    }
+    sync_drive(store.workspace) catch { e => fail because("The files that were put back could not be made permanent", e) }
+    if store.current != journal.previous { store.set_current(journal.previous, .Full)? }
+    remove_journal(store)?
+}
+
+/// Whether a path from a journal stays inside the workspace.
+priv fn is_safe(path: str) -> bool {
+    for part in path.split("/") {
+        if !is_valid_name(part) || is_git_name(part) { return false }
+    }
+    true
+}
+
+priv fn put_back(store: Store, change: JournalChange, mut failed: Vec<str>, mut scratch: Scratch)
+    needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Stdio }
+{
+    let done: Option<()> = if is_safe(change.path) { try try_to_put_back(store, change, mut scratch) } else { .None }
+    if done is .None { failed.push(change.path.clone()) }
+}
+
+priv fn try_to_put_back(store: Store, change: JournalChange, mut scratch: Scratch)
+    needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, std.sys.Stdio } fails { Failure, std.sys.IoError }
+{
+    let full = join(store.workspace, change.path)
+    let now = look_at(store.workspace, change.path)?
+    if now is .Some(file) && file.kind == .Dir {
+        // Only empty folders can be left from the restore itself.
+        if change.before.kind == 0 { return }
+        remove_folder_tree(full)
+        now = look_at(store.workspace, change.path)?
+    }
+    let state = if now is .Some(file) { FileState { kind: file.kind.number(), hash: std.enc.hex_str(file.hash) } } else { FileState {} }
+    if is_same(state, change.before) { return }
+    if !is_same(state, change.after) && !was_cut_short(store, change, state, full, mut scratch)? {
+        std.sys.Stdio.eprintln("Warning: ${change.path} was edited after the restore stopped and was left as it is")
+        return
+    }
+    let before = Kind.from_number(change.before.kind) ?? .None
+    if before == .None {
+        std.sys.Fs.remove(full)?
+        return
+    }
+    store.packs.get(hash_from_hex(change.before.hash) ?? NO_HASH, mut scratch)?
+    std.sys.Fs.make_dir_all(parent(full))?
+    // Speed does not matter here, so the file appears complete or not at all.
+    let near = "$full.codelapse-tmp"
+    remove_quiet(near)
+    errdefer remove_quiet(near)
+    write_new(near, scratch.content, before, change.before.mode)?
+    std.sys.Fs.rename(near, full)?
+}
+
+priv fn is_same(a: FileState, b: FileState) -> bool { a.kind == b.kind && a.hash == b.hash }
+
+/// Whether the restore was stopped in the middle of this change: between deleting the old file and
+/// creating the new one, or while writing.
+priv fn was_cut_short(store: Store, change: JournalChange, now: FileState, full: str, mut scratch: Scratch) -> bool
+    needs { std.sys.Fs } fails { Failure, std.sys.IoError }
+{
+    if change.after.kind == 0 { return false }
+    if now.kind == 0 { return change.before.kind != 0 }
+    let link = Kind.Link.number()
+    if change.after.kind == link || now.kind == link { return false }
+    let disk = std.sys.Fs.read(full)?
+    let old = stored_content(store, change.before.hash, mut scratch)?
+    let new = stored_content(store, change.after.hash, mut scratch)?
+    is_mixture(disk, old, new)
+}
+
+priv fn stored_content(store: Store, hex: str, mut scratch: Scratch) -> Vec<u8> needs { std.sys.Fs } fails { Failure } {
+    let .Some(hash) = hash_from_hex(hex) else { return [] }
+    store.packs.get(hash, mut scratch)?
+    scratch.content.clone()
+}
+
+/// Compares block by block, since a power cut can leave any mix of blocks that were written and
+/// blocks that were not. A file somebody edited does not look like that.
+pub fn is_mixture(disk: [u8], old: [u8], new: [u8]) -> bool {
+    let block: u64 = 512
+    if disk.len > std.num.max(old.len, new.len) { return false }
+    let start: u64 = 0
+    while start < disk.len {
+        let end = std.num.min(start + block, disk.len)
+        let at = start
+        while at < end && at < new.len && disk[at] == new[at] { at += 1 }
+        let is_old = end <= old.len && std.bytes.eq(disk[at..end], old[at..end])
+        if !is_old {
+            while at < end && disk[at] == 0 { at += 1 }
+            if at < end { return false }
+        }
+        start = end
+    }
+    true
+}

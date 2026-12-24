@@ -1,0 +1,516 @@
+/// Reads the workspace. Files that look the same as in the manifest of the last save are not opened,
+/// and a folder in which nothing changed keeps the hash it had.
+///
+/// Folders are read level by level, so the list of folders always has a folder before what is in it.
+namespace codelapse
+
+/// How the command line reaches a running VS Code. It holds a key, so it is never saved.
+priv const CONNECTION_FILE: str = "codelapse-connection.json"
+
+pub struct Item {
+    pub name: str,
+    pub kind: Kind,
+    pub stat: std.sys.Stat,
+    pub size: u64,
+    pub hash: [u8; 32] = NO_HASH,
+    /// The hash is from the manifest or from an earlier snapshot.
+    pub known: bool = false,
+    /// The file did not change while it was read.
+    pub settled: bool = false,
+    pub gone: bool = false,
+    /// The file cannot be read, and this is how it was in the last snapshot.
+    pub kept: bool = false,
+    /// Where a folder is in the list of folders.
+    pub child: Option<u64> = .None,
+}
+
+pub struct Folder {
+    pub path: str,
+    pub hash: [u8; 32] = NO_HASH,
+    /// Sorted by name once the scan is done.
+    pub items: Vec<Item> = [],
+    pub unchanged: bool = false,
+    /// Something in this folder, or further down, could not be read.
+    pub unsure: bool = false,
+    priv err: Option<std.sys.IoKind> = .None,
+    priv problems: Vec<Problem> = [],
+    /// Where the rules that count here are in the list of rules.
+    priv rules: u64 = 0,
+    priv saved: Option<SavedFolder> = .None,
+}
+
+priv struct Problem {
+    name: str,
+    reason: str,
+    /// Keep the last saved version, as the present one cannot be read.
+    keep: bool,
+}
+
+pub struct Scan {
+    pub folders: Vec<Folder>,
+    pub skipped: Vec<Skipped>,
+    /// The manifest describes a snapshot that still exists, so all of it is known to be stored.
+    pub manifest_live: bool,
+    priv started: i64,
+    pub file_count: u64,
+    pub total_bytes: u64,
+}
+
+priv struct Scanner {
+    workspace: str,
+    manifest: Manifest,
+    manifest_live: bool,
+    use_gitignore: bool,
+    max_file_bytes: u64,
+}
+
+/// Reads everything and puts what is new in `pack`.
+pub fn scan(store: Store, pack: NewPack) -> Scan
+    needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks, std.sys.Clock } fails { Failure }
+{
+    let started = std.sys.Clock.wall().ns
+    let rules = built_in_rules()
+    let own = read_rules("${store.workspace}/.snapshotignore") catch { e => fail because("Cannot read .snapshotignore", e) }
+    let use_gitignore = own is .None
+    if own is .Some(text) { rules.push(RuleSet.parse("", text)) }
+    let manifest = Manifest.load(store.path("manifest"))
+    let live = !store.is_damaged()
+        && manifest.root() is .Some(root)
+        && (store.snapshots.find_index({ s => s.root == std.enc.hex_str(root.hash) }) is .Some(_))
+    let scanner = Scanner {
+        workspace: store.workspace.clone(),
+        manifest,
+        manifest_live: live,
+        use_gitignore,
+        max_file_bytes: store.max_file_bytes,
+    }
+    let folders = scanner.read_folders(move rules)
+    if folders[0].err is .Some(kind) {
+        fail Failure { text: "Cannot read the workspace ${store.workspace}: ${kind.message()}" }
+    }
+    let scan = Scan { folders, skipped: [], manifest_live: live, started, file_count: 0, total_bytes: 0 }
+    settle_problems(store, mut scan)
+    scanner.hash_files(store, pack, mut scan)?
+    hash_folders(store, pack, mut scan)?
+    scan
+}
+
+/// The text of a file with rules, or nothing if there is none. A link is not followed. Any other
+/// problem is an error: guessing here could save secrets the file was meant to keep out.
+priv fn read_rules(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let .Some(stat) = look(path)? else { return .None }
+    if !is_file(stat) { return .None }
+    let data = std.bytes.Bytes.new()
+    let _ = read_file(path, mut data)?
+    .Some(data.into_vec())
+}
+
+// ---- Listing folders ----
+
+/// What one folder holds.
+priv struct Listing {
+    items: Vec<Item> = [],
+    /// What the manifest says about the folders in `items`, in the same order.
+    inside: Vec<Option<SavedFolder>> = [],
+    /// All rules that count here, if the folder has some of its own.
+    rules: Option<Vec<RuleSet>> = .None,
+    unchanged: bool = false,
+    err: Option<std.sys.IoKind> = .None,
+    problems: Vec<Problem> = [],
+}
+
+priv fn Scanner.read_folders(scanner: Scanner, move top: Vec<RuleSet>) -> Vec<Folder>
+    needs { std.sys.Fs, std.os.Libc, std.tasks.Tasks }
+{
+    let rules: Vec<Vec<RuleSet>> = [move top]
+    let folders: Vec<Folder> = [scanner.new_folder("", scanner.manifest.root(), 0)]
+    let from: u64 = 0
+    while from < folders.len() {
+        let to = folders.len()
+        let listings: Vec<Listing> = if to - from == 1 {
+            [scanner.read_folder(folders[from], rules[folders[from].rules])]
+        } else {
+            std.tasks.par_map_dynamic(folders[from..to], 1) { folder => scanner.read_folder(folder, rules[folder.rules]) }
+        }
+        for listing in move listings {
+            let Listing { items, inside, rules: own, unchanged, err, problems } = move listing
+            if move own is .Some(own) {
+                folders[from].rules = rules.len()
+                rules.push(move own)
+            }
+            let next: u64 = 0
+            for item in mut items {
+                if item.kind != .Dir { continue }
+                item.child = .Some(folders.len())
+                let path = join(folders[from].path, item.name)
+                let rules_here = folders[from].rules
+                folders.push(scanner.new_folder(path, inside[next], rules_here))
+                next += 1
+            }
+            folders[from].items = move items
+            folders[from].unchanged = unchanged
+            folders[from].err = err
+            folders[from].problems = move problems
+            from += 1
+        }
+    }
+    folders
+}
+
+priv fn Scanner.new_folder(_scanner: Scanner, path: str, saved: Option<SavedFolder>, rules: u64) -> Folder {
+    let hash = if saved is .Some(folder) { folder.hash } else { NO_HASH }
+    Folder { path: path.clone(), hash, rules, saved }
+}
+
+/// Git's own data, snapshot stores and the connection file are never part of a snapshot.
+priv fn is_never_saved(folder: str, name: str) -> bool {
+    is_git_name(name) || name == SNAPSHOT_FOLDER || (name == CONNECTION_FILE && folder == ".vscode")
+}
+
+priv fn Scanner.read_folder(scanner: Scanner, folder: Folder, rules: Vec<RuleSet>) -> Listing needs { std.sys.Fs, std.os.Libc } {
+    let listing = Listing {}
+    let entries = list_folder(join(scanner.workspace, folder.path)) catch {
+        std.os.Errno { code } => {
+            listing.err = .Some(std.sys.io_of(code, "").kind)
+            return listing
+        },
+    }
+    if scanner.use_gitignore && entries.find_index({ e => e.name == ".gitignore" }) is .Some(_) {
+        let path = join(join(scanner.workspace, folder.path), ".gitignore")
+        let text = read_rules(path) catch {
+            std.sys.IoError { kind, .. } => {
+                listing.err = .Some(kind)
+                return listing
+            },
+        }
+        if text is .Some(text) {
+            let own = rules.clone()
+            own.push(RuleSet.parse(folder.path, text))
+            listing.rules = .Some(move own)
+        }
+    }
+    if listing.rules is .Some(own) {
+        let own = own.clone()
+        scanner.add_items(folder, own, entries, mut listing)
+    } else {
+        scanner.add_items(folder, rules, entries, mut listing)
+    }
+    listing
+}
+
+/// The saved list and the one read now are both sorted, so they are compared side by side.
+priv fn Scanner.add_items(scanner: Scanner, folder: Folder, rules: Vec<RuleSet>, entries: Vec<Entry>, mut listing: Listing) {
+    let manifest = scanner.manifest
+    let saved = folder.saved ?? SavedFolder { first: 0, count: 0, hash: NO_HASH }
+    let (at, end, same): (u64, u64, u64) = (saved.first, saved.first + saved.count, 0)
+    listing.items.reserve(entries.len())
+    for entry in entries {
+        if is_never_saved(folder.path, entry.name) || ignores(rules, folder.path, entry.name, is_dir(entry.stat)) { continue }
+        if !entry.is_text {
+            listing.problems.push(Problem { name: entry.name.clone(), reason: "the name is not valid text", keep: false })
+            continue
+        }
+        if entry.err is .Some(kind) {
+            listing.problems.push(Problem { name: entry.name.clone(), reason: kind.message(), keep: true })
+            continue
+        }
+        let name: [u8] = entry.name
+        while at < end && std.bytes.cmp(manifest.name(at), name) == .Less { at += 1 }
+        let is_saved = at < end && std.bytes.eq(manifest.name(at), name)
+        if is_dir(entry.stat) {
+            let child: Option<SavedFolder> = if is_saved { manifest.folder(at) } else { .None }
+            if child is .Some(_) { same += 1 }
+            listing.inside.push(child)
+            listing.items.push(new_item(entry.name, .Dir, std.sys.stat_meta(std.sys.zero_stat())))
+            continue
+        }
+        let kind = match kind_of(entry.stat, scanner.max_file_bytes) {
+            .Ok(kind) => kind,
+            .Err(reason) => {
+                listing.problems.push(Problem { name: entry.name.clone(), reason: reason.clone(), keep: false })
+                continue
+            },
+        }
+        let item = new_item(entry.name, kind, entry.stat)
+        if is_saved && manifest.known_hash(at, kind, entry.stat) is .Some(hash) {
+            item.hash = hash
+            item.known = true
+            item.settled = true
+            same += 1
+        }
+        listing.items.push(move item)
+    }
+    listing.unchanged = folder.saved is .Some(_)
+        && listing.problems.is_empty()
+        && same == saved.count
+        && same == listing.items.len()
+}
+
+priv fn new_item(name: str, kind: Kind, stat: std.sys.Stat) -> Item {
+    Item { name: name.clone(), kind, stat, size: stat.len }
+}
+
+/// Why something cannot be saved, or what it is.
+priv fn kind_of(stat: std.sys.Stat, max_file_bytes: u64) -> Result<Kind, str> {
+    if stat.kind == .Symlink { return .Ok(.Link) }
+    if !is_file(stat) { return .Err("not a regular file") }
+    if max_file_bytes > 0 && stat.len > max_file_bytes { return .Err("the file is larger than the size limit") }
+    .Ok(if is_program(stat) { .Exec } else { .File })
+}
+
+// ---- What could not be read ----
+
+/// Lists what could not be read as skipped and, where possible, keeps what the last snapshot had
+/// there, so that "could not read" never looks like "deleted".
+priv fn settle_problems(store: Store, mut scan: Scan) needs { std.sys.Fs } {
+    let scratch = Scratch.new()
+    for f in 0..scan.folders.len() {
+        let problems = std.mem.take(mut scan.folders[f].problems)
+        for i in 0..scan.folders[f].items.len() {
+            let .Some(child) = scan.folders[f].items[i].child else { continue }
+            let .Some(kind) = scan.folders[child].err else { continue }
+            scan.folders[f].items[i].gone = true
+            scan.folders[f].unchanged = false
+            if !is_missing(kind) {
+                problems.push(Problem { name: scan.folders[f].items[i].name.clone(), reason: kind.message(), keep: true })
+            }
+        }
+        for problem in problems { keep_last_version(store, mut scan, f, problem, mut scratch) }
+    }
+}
+
+priv fn keep_last_version(store: Store, mut scan: Scan, f: u64, problem: Problem, mut scratch: Scratch) needs { std.sys.Fs } {
+    let path = join(scan.folders[f].path, problem.name)
+    let kept: Option<TreeEntry> = if problem.keep && store.newest_full() is .Some(i) {
+        let root = hash_from_hex(store.snapshots[i].root) ?? NO_HASH
+        store.packs.find_entry(root, path, mut scratch)
+    } else {
+        .None
+    }
+    scan.skipped.push(Skipped { path, reason: problem.reason.clone(), kept: kept is .Some(_) })
+    if kept is .Some(entry) {
+        let item = new_item(entry.name, entry.kind, std.sys.stat_meta(std.sys.zero_stat()))
+        item.hash = entry.hash
+        item.size = entry.size
+        item.known = true
+        item.kept = true
+        scan.folders[f].items.push(move item)
+        scan.folders[f].unsure = true
+    }
+    scan.folders[f].unchanged = false
+}
+
+// ---- Hashing ----
+
+@derive(Copy)
+priv struct Work { folder: u64, item: u64 }
+
+/// How reading a file went.
+priv struct Done {
+    work: Work,
+    hash: [u8; 32] = NO_HASH,
+    stat: std.sys.Stat,
+    size: u64 = 0,
+    settled: bool = false,
+    err: Option<std.sys.IoKind> = .None,
+}
+
+priv fn Scanner.hash_files(scanner: Scanner, store: Store, pack: NewPack, mut scan: Scan)
+    needs { std.sys.Fs, std.tasks.Tasks } fails { Failure }
+{
+    let live = scanner.manifest_live
+    let work: Vec<Work> = []
+    for f in 0..scan.folders.len() {
+        if scan.folders[f].unchanged && live { continue }
+        for i in 0..scan.folders[f].items.len() {
+            let item = scan.folders[f].items[i]
+            let is_stored = item.known && (live || store.packs.has(item.hash))
+            if item.kind != .Dir && !item.gone && !is_stored { work.push(Work { folder: f, item: i }) }
+        }
+    }
+    if work.is_empty() { return }
+    let next = std.sync.Atomic.new(0u64)
+    let workers = std.num.min(std.num.min(std.tasks.Tasks.width(), 8), work.len())
+    let folders: [Folder] = scan.folders
+    let lists = std.tasks.run_workers(workers) { _ =>
+        let scratch = Scratch.new()
+        let data = std.bytes.Bytes.new()
+        let done: Vec<Done> = []
+        let problem: Option<Failure> = .None
+        while problem is .None {
+            let i = next.fetch_add(1, .Relaxed)
+            if i >= work.len() { break }
+            let folder = folders[work[i].folder]
+            let path = join(join(scanner.workspace, folder.path), folder.items[work[i].item].name)
+            let result = try { hash_file(store.packs, pack, path, folder.items[work[i].item], work[i], mut data, mut scratch)? }
+            match move result {
+                .Ok(one) => done.push(move one),
+                .Err(failure) => problem = .Some(move failure),
+            }
+        }
+        (done, problem)
+    }
+    let scratch = Scratch.new()
+    for (list, problem) in move lists {
+        if problem is .Some(failure) { fail Failure { text: failure.text.clone() } }
+        for done in list { finish_file(store, mut scan, done, mut scratch) }
+    }
+}
+
+priv fn finish_file(store: Store, mut scan: Scan, done: Done, mut scratch: Scratch) needs { std.sys.Fs } {
+    let (f, i) = (done.work.folder, done.work.item)
+    if done.err is .Some(kind) {
+        scan.folders[f].items[i].gone = true
+        if !is_missing(kind) {
+            let problem = Problem { name: scan.folders[f].items[i].name.clone(), reason: kind.message(), keep: true }
+            keep_last_version(store, mut scan, f, problem, mut scratch)
+        }
+        return
+    }
+    if scan.folders[f].items[i].kind != .Link {
+        scan.folders[f].items[i].kind = if is_program(done.stat) { .Exec } else { .File }
+    }
+    scan.folders[f].items[i].hash = done.hash
+    scan.folders[f].items[i].stat = done.stat
+    scan.folders[f].items[i].size = done.size
+    scan.folders[f].items[i].settled = done.settled
+}
+
+/// Problems with the file itself are part of the answer. It fails only when the store cannot be
+/// written.
+priv fn hash_file(
+    packs: Packs, pack: NewPack, path: str, item: Item, work: Work, mut data: std.bytes.Bytes, mut scratch: Scratch,
+) -> Done needs { std.sys.Fs } fails { Failure } {
+    let done = Done { work, stat: item.stat }
+    if item.kind == .Link {
+        let target = std.sys.Fs.read_link(path) catch {
+            std.sys.IoError { kind, .. } => {
+                done.err = .Some(kind)
+                return done
+            },
+        }
+        done.hash = put_content(packs, pack, target, true, mut scratch)?
+        done.size = target.len()
+        done.settled = true
+        return done
+    }
+    for attempt in 0..3u64 {
+        let stat = read_file(path, mut data) catch {
+            std.sys.IoError { kind, .. } => {
+                done.err = .Some(kind)
+                return done
+            },
+        }
+        done.settled = same_state(done.stat, stat)
+        done.stat = stat
+        if done.settled || attempt == 2 { break }
+    }
+    done.hash = put_content(packs, pack, data, true, mut scratch)?
+    done.size = data.len()
+    done
+}
+
+priv fn put_content(packs: Packs, pack: NewPack, data: [u8], pack_it: bool, mut scratch: Scratch) -> [u8; 32] needs { std.sys.Fs } fails { Failure } {
+    pack.put(packs, data, pack_it, mut scratch) catch { e => fail because("Cannot save the snapshot data", e) }
+}
+
+/// Works out the hash of every folder from the bottom up. Folders without any files in them are left
+/// out, as in git.
+priv fn hash_folders(store: Store, pack: NewPack, mut scan: Scan) needs { std.sys.Fs } fails { Failure } {
+    let scratch = Scratch.new()
+    let data = std.bytes.Bytes.new()
+    scan.file_count = 0
+    scan.total_bytes = 0
+    let f = scan.folders.len()
+    while f > 0 {
+        f -= 1
+        let (unchanged, unsure) = (scan.folders[f].unchanged, scan.folders[f].unsure)
+        for i in 0..scan.folders[f].items.len() {
+            if scan.folders[f].items[i].gone { continue }
+            if scan.folders[f].items[i].child is .Some(child) {
+                let hash = scan.folders[child].hash
+                unchanged = unchanged && scan.folders[child].unchanged
+                unsure = unsure || scan.folders[child].unsure
+                scan.folders[f].items[i].hash = hash
+                scan.folders[f].items[i].gone = hash == NO_HASH
+            } else if scan.folders[f].items[i].kind == .Dir {
+                let files: Vec<FileEntry> = []
+                store.packs.each_file(scan.folders[f].items[i].hash, "", mut files, mut scratch)?
+                for file in files { count_file(mut scan, file.size) }
+            } else {
+                let size = scan.folders[f].items[i].size
+                count_file(mut scan, size)
+            }
+        }
+        scan.folders[f].unchanged = unchanged
+        scan.folders[f].unsure = unsure
+        if unchanged && scan.manifest_live { continue }
+        scan.folders[f].items.sort_unstable_by { a, b => a.name.cmp(b.name) }
+        data.clear()
+        for item in scan.folders[f].items {
+            if !item.gone { push_entry(mut data, item.kind, item.name, item.size, item.hash) }
+        }
+        scan.folders[f].hash = if data.is_empty() && f > 0 { NO_HASH } else { put_content(store.packs, pack, data, false, mut scratch)? }
+    }
+}
+
+priv fn count_file(mut scan: Scan, size: u64) {
+    scan.file_count += 1
+    scan.total_bytes += size
+}
+
+pub fn Scan.root(scan: Scan) -> [u8; 32] { scan.folders[0].hash }
+
+/// Adds files that were left out because they are ignored, so that a backup has them too.
+pub fn Scan.add_files(mut scan: Scan, store: Store, pack: NewPack, paths: [str]) needs { std.sys.Fs } fails { Failure } {
+    let scratch = Scratch.new()
+    let data = std.bytes.Bytes.new()
+    let added = false
+    for path in paths {
+        let f: u64 = 0
+        let is_new = false
+        for part in path.split("/") {
+            let here = join(scan.folders[f].path, part)
+            let found = scan.folders[f].items.find_index { item => item.name == part && !item.gone }
+            if found is .Some(i) {
+                if scan.folders[f].items[i].child is .Some(child) { f = child }
+                continue
+            }
+            is_new = true
+            scan.folders[f].unchanged = false
+            if here != path {
+                let item = new_item(part, .Dir, std.sys.stat_meta(std.sys.zero_stat()))
+                item.child = .Some(scan.folders.len())
+                scan.folders[f].items.push(move item)
+                f = scan.folders.len()
+                scan.folders.push(Folder { path: here })
+            }
+        }
+        if !is_new { continue }
+        let full = join(store.workspace, path)
+        let stat = std.sys.Fs.stat(full) catch { e => fail because("$path cannot be saved", e) }
+        let kind = match kind_of(stat, 0) {
+            .Ok(kind) => kind,
+            .Err(reason) => fail Failure { text: "$path cannot be saved: $reason" },
+        }
+        let item = new_item(base_name(path), kind, stat)
+        let done = hash_file(store.packs, pack, full, item, Work { folder: f, item: scan.folders[f].items.len() }, mut data, mut scratch)?
+        if done.err is .Some(kind) { fail Failure { text: "$path cannot be saved: ${kind.message()}" } }
+        scan.folders[f].items.push(move item)
+        finish_file(store, mut scan, done, mut scratch)
+        added = true
+    }
+    if added { hash_folders(store, pack, mut scan)? }
+}
+
+/// Remembers the state of all files for the next scan. Their content must be in the store for good by
+/// now.
+pub fn Scan.save_manifest(scan: Scan, store: Store) needs { std.sys.Fs, std.sys.FsSys, std.sys.Random } {
+    if scan.folders[0].unchanged && scan.manifest_live { return }
+    let data = encode_manifest(scan.folders, scan.started)
+    // Without a manifest the next save only takes longer.
+    let _ = try { replace_file(store.path("manifest"), data, store.path("tmp"), .None)? } catch {
+        Failure { .. } => (),
+        std.sys.IoError { .. } => (),
+    }
+}

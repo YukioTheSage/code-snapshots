@@ -1,0 +1,54 @@
+/// Saves the workspace as a snapshot.
+namespace codelapse
+
+/// Returns where the new snapshot is, or nothing if `only_if_changed` is set and the last one holds
+/// all of this already.
+pub fn save(mut store: Store, description: str, only_if_changed: bool) -> Option<u64>
+    needs { std.sys.Fs, std.sys.FsSys, std.os.Libc, std.tasks.Tasks, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Failure }
+{
+    let pack = NewPack.create(store.path(""))?
+    let scan = scan(store, pack) catch {
+        failure => {
+            NewPack.discard(move pack)
+            fail failure
+        },
+    }
+    if only_if_changed && store.holds(scan) {
+        NewPack.discard(move pack)
+        scan.save_manifest(store)
+        return .None
+    }
+    .Some(finish_save(mut store, move pack, scan, description, [])?)
+}
+
+/// Whether the last snapshot is the same as the workspace.
+pub fn Store.holds(store: Store, scan: Scan) -> bool {
+    if store.last_full() is .Some(last) { store.snapshots[last].root == std.enc.hex_str(scan.root()) } else { false }
+}
+
+/// Makes the snapshot permanent. Returns where it is in the list.
+pub fn finish_save(mut store: Store, move pack: NewPack, scan: Scan, description: str, tags: Vec<str>) -> u64
+    needs { std.sys.Fs, std.sys.FsSys, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { Failure }
+{
+    NewPack.finish(move pack, mut store.packs)?
+    let now = std.sys.Clock.wall().ns / 1_000_000
+    let snapshot = Snapshot {
+        id: "snapshot-$now-${random_hex(4)?}",
+        sequence: store.next_sequence(),
+        timestamp: now,
+        description: description.clone(),
+        tags: tags.clone(),
+        root: std.enc.hex_str(scan.root()),
+        file_count: scan.file_count,
+        total_bytes: scan.total_bytes,
+        skipped: scan.skipped.clone(),
+    }
+    store.save_record(snapshot)?
+    // The snapshot is safe from here on, so what follows can only warn. A power cut may lose the
+    // current position, and then only the snapshot before it is shown as the current one.
+    try { store.set_current(Current { id: snapshot.id.clone(), sequence: snapshot.sequence }, .None)? } catch {
+        Failure { text } => std.sys.Stdio.eprintln("Warning: $text"),
+    }
+    scan.save_manifest(store)
+    store.snapshots.len() - 1
+}

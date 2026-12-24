@@ -1,0 +1,1 @@
+{ "allow": ["empty_catch_swallow", "silent_catch", "silent_try_discard", "large_copy_struct"] }

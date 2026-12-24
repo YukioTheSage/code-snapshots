@@ -1,0 +1,284 @@
+/// The store on disk and the lock around it. The layout is that of the Rust program, so both can use
+/// the same store:
+///
+///     format               version of this layout
+///     lock                 held while a command uses the store
+///     packs/<n>.pack       file contents and folder listings; never changed
+///     snapshots/<id>.json  one record per snapshot; there is no central index
+///     current              the snapshot the workspace was last moved to
+///     manifest             file states seen by the last save, only ever a speed-up
+///     restore.journal      present only while a restore is under way
+///     tmp/                 unfinished work, emptied by the next writer
+namespace codelapse
+
+/// Where the store is in the workspace.
+pub const SNAPSHOT_FOLDER: str = ".snapshots"
+priv const FORMAT: str = "1"
+/// How long a command waits for another one that uses the store.
+priv const LOCK_WAIT_NS: u64 = 30_000_000_000
+
+@derive(std.Json)
+pub struct Skipped {
+    pub path: str,
+    pub reason: str,
+    /// The snapshot holds the last version that could be read.
+    pub kept: bool = false,
+}
+
+/// What is recorded about a snapshot.
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+pub struct Snapshot {
+    pub id: str,
+    /// Order of creation. Clocks can go backwards; this cannot.
+    pub sequence: i64,
+    pub timestamp: i64,
+    pub description: str = "",
+    @std.Json(omit_empty: true)
+    pub git_branch: str = "",
+    @std.Json(omit_empty: true)
+    pub git_commit_hash: str = "",
+    pub tags: Vec<str> = [],
+    @std.Json(omit_empty: true)
+    pub notes: str = "",
+    @std.Json(omit_empty: true)
+    pub task_reference: str = "",
+    pub is_favorite: bool = false,
+    /// Only some files were saved. This program does not make or restore these.
+    pub is_selective: bool = false,
+    pub selected_files: Vec<str> = [],
+    pub root: str,
+    pub file_count: u64 = 0,
+    pub total_bytes: u64 = 0,
+    pub skipped: Vec<Skipped> = [],
+    /// Made by an older version of CodeLapse. This program does not restore these.
+    pub imported: bool = false,
+    pub misread: bool = false,
+}
+
+/// The snapshot the workspace was last moved to.
+@derive(std.Json, Eq)
+pub struct Current { pub id: str = "", pub sequence: i64 = 0 }
+
+@derive(std.Json) @std.Json(rename_all: "camelCase")
+priv struct Settings { snapshot_location: str = ".snapshots", max_file_bytes: u64 = 104_857_600 }
+
+pub linear struct Store {
+    pub workspace: str,
+    priv dir: str,
+    pub packs: Packs,
+    /// Oldest first.
+    pub snapshots: Vec<Snapshot>,
+    pub current: Current,
+    pub max_file_bytes: u64,
+    /// Records that cannot be read.
+    pub damaged_records: Vec<str>,
+    priv lock: std.os.Fd,
+}
+
+/// Opens the store, or creates it, and waits until no other command uses it.
+pub fn Store.open(workspace: str) -> Store
+    needs { std.sys.Fs, std.sys.FsSys, std.sys.Random, std.sys.Clock, std.sys.Env } fails { Failure }
+{
+    let settings = read_settings(workspace)?
+    let dir = "$workspace/$SNAPSHOT_FOLDER/store"
+    // A cloned repository must not be able to point the store elsewhere.
+    for path in ["$workspace/$SNAPSHOT_FOLDER", dir.clone()] {
+        let stat = look(path) catch { e => fail because("Cannot open the snapshot folder $path", e) }
+        if stat is .Some(stat) && !is_dir(stat) { fail Failure { text: "Refusing to use $path: it is not a normal folder" } }
+    }
+    make_folders(dir)?
+    let lock = wait_for_lock("$dir/lock")?
+    errdefer std.sys.Fs.close_quiet(move lock)
+    check_format(dir)?
+    empty_folder("$dir/tmp")
+    let (snapshots, damaged_records) = read_records("$dir/snapshots")?
+    let packs = Packs.open(dir)?
+    let current = read_current("$dir/current")
+    Store {
+        workspace: workspace.clone(),
+        dir,
+        packs: move packs,
+        snapshots,
+        current,
+        max_file_bytes: settings.max_file_bytes,
+        damaged_records,
+        lock: move lock,
+    }
+}
+
+pub fn Store.close(move store: Store) needs { std.sys.Fs } {
+    let Store { packs, lock, .. } = move store
+    Packs.close(move packs)
+    // Closing the file gives the lock back.
+    std.sys.Fs.close_quiet(move lock)
+}
+
+pub fn Store.path(store: Store, name: str) -> str { "${store.dir}/$name" }
+
+pub fn Store.is_damaged(store: Store) -> bool { !store.packs.damaged.is_empty() || !store.damaged_records.is_empty() }
+
+priv fn read_settings(workspace: str) -> Settings needs { std.sys.Fs, std.sys.Env } fails { Failure } {
+    let path = "$workspace/.vscode/codelapse.json"
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, path: at } => if is_missing(kind) { "{}" } else { fail because("Cannot read $path", .{ kind, path: at }) },
+        std.Malformed { .. } => fail Failure { text: "$path is not valid text" },
+    }
+    let settings = std.json.decode<Settings>(text) catch { bad => fail Failure { text: "$path is not valid: ${bad.format()}" } }
+    if std.sys.Env.var("CODELAPSE_SNAPSHOT_LOCATION") is .Some(location) && !location.is_empty() {
+        settings.snapshot_location = location.clone()
+    }
+    if settings.snapshot_location != SNAPSHOT_FOLDER {
+        fail Failure { text: "This version can only keep snapshots in $SNAPSHOT_FOLDER" }
+    }
+    settings
+}
+
+priv fn make_folders(dir: str) needs { std.sys.Fs } fails { Failure } {
+    for name in ["packs", "snapshots", "tmp"] {
+        std.sys.Fs.make_dir_all("$dir/$name") catch { e => fail because("Cannot create the snapshot folder $dir", e) }
+    }
+}
+
+priv fn wait_for_lock(path: str) -> std.os.Fd needs { std.sys.Fs, std.sys.Clock } fails { Failure } {
+    let file = std.sys.Fs.open(path, .ReadCreate) catch { e => fail because("Cannot open $path", e) }
+    errdefer std.sys.Fs.close_quiet(move file)
+    let started = std.sys.Clock.now()
+    let wait: i64 = 1
+    while true {
+        let result = try { std.sys.Fs.lock(file, .ExclusiveNonBlocking)? }
+        match result {
+            .Ok(_) => break,
+            .Err(e) => if e.kind != .WouldBlock { fail because("Cannot lock $path", e) },
+        }
+        if std.sys.Clock.now() - started > LOCK_WAIT_NS {
+            fail Failure { text: "The snapshot store is busy: another CodeLapse command is still running" }
+        }
+        std.time.sleep(std.time.millis(wait))
+        wait = std.num.min(wait * 2, 50)
+    }
+    move file
+}
+
+priv fn check_format(dir: str) needs { std.sys.Fs, std.sys.FsSys, std.sys.Random } fails { Failure } {
+    let path = "$dir/format"
+    let found = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, path: at } => {
+            if !is_missing(kind) { fail because("Cannot read $path", .{ kind, path: at }) }
+            write_small(path, FORMAT, "$dir/tmp", "Cannot write $path")?
+            return
+        },
+    }
+    if std.text.from_utf8_lossy(found).trim() != FORMAT {
+        fail Failure { text: "This snapshot store was made by a newer CodeLapse. Update CodeLapse to use it." }
+    }
+}
+
+/// Writes a small file that is complete and permanent once this returns.
+priv fn write_small(path: str, data: [u8], tmp_dir: str, problem: str) needs { std.sys.Fs, std.sys.FsSys, std.sys.Random } fails { Failure } {
+    try {
+        replace_file(path, data, tmp_dir, .Full)?
+        sync_folder(parent(path))?
+    } catch {
+        std.sys.IoError { kind, path: at } => fail because(problem, .{ kind, path: at }),
+        Failure { text } => fail Failure { text },
+    }
+}
+
+priv fn empty_folder(dir: str) needs { std.sys.Fs } {
+    for entry in std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] } { remove_quiet("$dir/${entry.name}") }
+}
+
+priv fn read_records(dir: str) -> (Vec<Snapshot>, Vec<str>) needs { std.sys.Fs } fails { Failure } {
+    let snapshots: Vec<Snapshot> = []
+    let damaged: Vec<str> = []
+    for entry in std.sys.Fs.list(dir) catch { e => fail because("Cannot read $dir", e) } {
+        if !entry.name.ends_with(".json") { continue }
+        let path = "$dir/${entry.name}"
+        if read_record(path) is .Some(snapshot) && entry.name == "${snapshot.id}.json" {
+            snapshots.push(snapshot.clone())
+        } else {
+            damaged.push(path)
+        }
+    }
+    snapshots.sort_by { a, b => if a.sequence == b.sequence { a.id.cmp(b.id) } else { a.sequence.cmp(b.sequence) } }
+    (snapshots, damaged)
+}
+
+priv fn read_record(path: str) -> Option<Snapshot> needs { std.sys.Fs } {
+    let snapshot = try { std.json.decode<Snapshot>(std.sys.Fs.read_text(path)?)? } catch { _ => return .None }
+    let .Some(root) = hash_from_hex(snapshot.root) else { return .None }
+    if root == NO_HASH { .None } else { .Some(snapshot) }
+}
+
+priv fn read_current(path: str) -> Current needs { std.sys.Fs } {
+    try { std.json.decode<Current>(std.sys.Fs.read_text(path)?)? } catch { _ => Current {} }
+}
+
+// ---- Snapshots ----
+
+/// Where the snapshot is that a user means, who may type only a part of its ID.
+pub fn Store.find_snapshot(store: Store, typed: str) -> u64 fails { Failure } {
+    if store.snapshots.find_index({ s => s.id == typed }) is .Some(i) { return i }
+    let found = [i for i in 0..store.snapshots.len() if !typed.is_empty() && store.snapshots[i].id.contains(typed)]
+    if found.is_empty() { fail Failure { text: "Snapshot $typed not found" } }
+    if found.len() > 1 { fail Failure { text: "\"$typed\" matches ${found.len()} snapshots. Type more of the ID." } }
+    found[0]
+}
+
+pub fn Store.newest_full(store: Store) -> Option<u64> {
+    let i = store.snapshots.len()
+    while i > 0 {
+        i -= 1
+        if !store.snapshots[i].is_selective { return .Some(i) }
+    }
+    .None
+}
+
+/// The workspace is at the current snapshot, or else follows the newest one.
+pub fn Store.last_full(store: Store) -> Option<u64> {
+    let current = store.snapshots.find_index { s => s.id == store.current.id && !s.is_selective }
+    if current is .Some(_) { current } else { store.newest_full() }
+}
+
+pub fn Store.next_sequence(store: Store) -> i64 {
+    let last: i64 = if store.snapshots.is_empty() { 0 } else { store.snapshots[store.snapshots.len() - 1].sequence }
+    std.num.max(last, store.current.sequence) + 1
+}
+
+/// Adds a snapshot. Its content must be permanent by now.
+pub fn Store.save_record(mut store: Store, snapshot: Snapshot) needs { std.sys.Fs, std.sys.FsSys, std.sys.Random } fails { Failure } {
+    let path = store.path("snapshots/${snapshot.id}.json")
+    write_small(path, std.json.encode(snapshot), store.path("tmp"), "Cannot save the snapshot")?
+    store.snapshots.push(snapshot.clone())
+}
+
+pub fn Store.set_current(mut store: Store, current: Current, sync: Sync) needs { std.sys.Fs, std.sys.FsSys, std.sys.Random } fails { Failure } {
+    let (path, tmp, data) = (store.path("current"), store.path("tmp"), std.json.encode(current))
+    let problem = "Cannot save the current position"
+    if sync == .Full {
+        write_small(path, data, tmp, problem)?
+    } else {
+        try { replace_file(path, data, tmp, .None)? } catch {
+            std.sys.IoError { kind, path: at } => fail because(problem, .{ kind, path: at }),
+            Failure { text } => fail Failure { text },
+        }
+    }
+    store.current = current.clone()
+}
+
+/// Everything some snapshot uses.
+pub fn Store.reachable(store: Store) -> Set<HashKey> needs { std.sys.Fs } fails { Failure } {
+    let live: Set<HashKey> = Set.new()
+    let scratch = Scratch.new()
+    let folders: Vec<[u8; 32]> = [hash_from_hex(s.root) ?? NO_HASH for s in store.snapshots]
+    let next: u64 = 0
+    while next < folders.len() {
+        let hash = folders[next]
+        next += 1
+        if !live.insert(HashKey.of(hash)) { continue }
+        for entry in store.packs.read_tree(hash, mut scratch)? {
+            if entry.kind == .Dir { folders.push(entry.hash) } else { let _ = live.insert(HashKey.of(entry.hash)) }
+        }
+    }
+    live
+}

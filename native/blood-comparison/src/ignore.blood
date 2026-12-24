@@ -1,0 +1,233 @@
+/// The rules of `.gitignore` files, as git applies them: the last matching rule wins, rules in
+/// deeper folders win over rules further up, and nothing inside an ignored folder can be brought
+/// back. Names are taken to differ when only their case does, as is usual on Linux.
+namespace codelapse
+
+@derive(Copy)
+priv enum Shape { Wild, Exact, Starts, Ends, Contains }
+
+/// `anchored` rules match the path from the rule's own folder, not just a name.
+priv struct Rule {
+    pattern: Vec<u8>,
+    negated: bool,
+    dir_only: bool,
+    anchored: bool,
+    shape: Shape,
+}
+
+/// The rules of one file, which count below the folder `base`.
+pub struct RuleSet {
+    priv base: str,
+    priv rules: Vec<Rule>,
+}
+
+/// Lowest priority, so a project can bring any of these back with "!".
+priv const BUILT_IN: str = "node_modules\nvenv\n.venv\n.snapshotignore\n.vscode/codelapse.json\n**/.vscode/codelapse.json\n*.backup-*\n*.codelapse-tmp*\n"
+
+/// The sets that hold in the top folder before its own file is read. Later sets win.
+pub fn built_in_rules() -> Vec<RuleSet> { [RuleSet.parse("", BUILT_IN)] }
+
+pub fn RuleSet.parse(base: str, text: [u8]) -> RuleSet {
+    let at: u64 = if text.starts_with(b"\xEF\xBB\xBF") { 3 } else { 0 }
+    let rules: Vec<Rule> = []
+    while at < text.len {
+        let end = text.find_byte(at, text.len, '\n')
+        if parse_rule(text[at..end]) is .Some(rule) { rules.push(rule.clone()) }
+        at = end + 1
+    }
+    RuleSet { base: base.clone(), rules }
+}
+
+priv fn parse_rule(text: [u8]) -> Option<Rule> {
+    let (from, to): (u64, u64) = (0, text.len)
+    if to > 0 && text[to - 1] == '\r' { to -= 1 }
+    if to > 0 && text[0] == '#' { return .None }
+    // Spaces at the end count only when written as "\ ".
+    while to > 0 && text[to - 1] == ' ' {
+        let slashes: u64 = 0
+        while slashes + 1 < to && text[to - 2 - slashes] == '\\' { slashes += 1 }
+        if slashes % 2 == 1 { break }
+        to -= 1
+    }
+    let negated = to > 0 && text[0] == '!'
+    if negated { from += 1 }
+    let dir_only = to > from && text[to - 1] == '/'
+    if dir_only { to -= 1 }
+    if from == to { return .None }
+    let anchored = has_byte(text[from..to], '/')
+    if text[from] == '/' { from += 1 }
+    let (shape, start, end) = simplify(text[from..to], anchored)
+    .Some(Rule { pattern: text[from + start..from + end].to_vec(), negated, dir_only, anchored, shape })
+}
+
+priv fn has_byte(text: [u8], wanted: u8) -> bool {
+    text.find_byte(0, text.len, wanted) < text.len
+}
+
+priv fn is_plain(text: [u8]) -> bool {
+    !(has_byte(text, '*') || has_byte(text, '?') || has_byte(text, '[') || has_byte(text, '\\'))
+}
+
+/// Most patterns are plain names or have one star at an end. Those are compared directly. The
+/// numbers say which part of the pattern is left to compare.
+priv fn simplify(pattern: [u8], anchored: bool) -> (Shape, u64, u64) {
+    let n = pattern.len
+    if is_plain(pattern) { return (.Exact, 0, n) }
+    let from: u64 = if n > 0 && pattern[0] == '*' { 1 } else { 0 }
+    let to: u64 = if n > from && pattern[n - 1] == '*' { n - 1 } else { n }
+    if anchored || !is_plain(pattern[from..to]) { return (.Wild, 0, n) }
+    let shape: Shape = if from == 0 { .Starts } else if to == n { .Ends } else { .Contains }
+    (shape, from, to)
+}
+
+pub fn ignores(sets: [RuleSet], folder: str, name: str, is_dir: bool) -> bool {
+    let path: str = ""
+    let s = sets.len
+    while s > 0 {
+        s -= 1
+        let r = sets[s].rules.len()
+        while r > 0 {
+            r -= 1
+            if sets[s].rules[r].dir_only && !is_dir { continue }
+            let hit = if sets[s].rules[r].anchored {
+                if path.is_empty() { path = join(folder, name) }
+                let base = sets[s].base.len()
+                let below: [u8] = path
+                rule_matches(sets[s].rules[r], below[if base == 0 { 0 } else { base + 1 }..])
+            } else {
+                rule_matches(sets[s].rules[r], name)
+            }
+            if hit { return !sets[s].rules[r].negated }
+        }
+    }
+    false
+}
+
+priv fn rule_matches(rule: Rule, subject: [u8]) -> bool {
+    match rule.shape {
+        .Exact => std.bytes.eq(rule.pattern, subject),
+        .Starts => subject.starts_with(rule.pattern),
+        .Ends => subject.ends_with(rule.pattern),
+        .Contains => rule.pattern.is_empty() || subject.find(0, subject.len, rule.pattern) < subject.len,
+        .Wild => wild_match(rule.pattern, subject) is .Yes,
+    }
+}
+
+/// After `GiveUp` no longer text can match either, so callers stop trying. This keeps patterns
+/// with many stars from taking exponential time.
+@derive(Copy)
+priv enum Match { Yes, No, GiveUp, GiveUpToDoubleStar }
+
+/// Works byte by byte, like git.
+priv fn wild_match(pattern: [u8], text: [u8]) -> Match {
+    let (p, t): (u64, u64) = (0, 0)
+    while p < pattern.len {
+        let c = pattern[p]
+        if t >= text.len && c != '*' { return .GiveUp }
+        if c == '*' { return match_star(pattern, p, text, t) }
+        if c == '?' {
+            if text[t] == '/' { return .No }
+        } else if c == '[' {
+            let .Some((end, hit)) = match_set(pattern, p, text[t]) else { return .GiveUp }
+            if !hit || text[t] == '/' { return .No }
+            p = end
+        } else {
+            if c == '\\' { p += 1 }
+            if p >= pattern.len || pattern[p] != text[t] { return .No }
+        }
+        t += 1
+        p += 1
+    }
+    if t == text.len { .Yes } else { .No }
+}
+
+/// The rest of a match from the star at `start` on.
+priv fn match_star(pattern: [u8], start: u64, text: [u8], from: u64) -> Match {
+    let (p, t) = (start, from)
+    while p + 1 < pattern.len && pattern[p + 1] == '*' { p += 1 }
+    let crosses_folders = p > start
+        && (start == 0 || pattern[start - 1] == '/')
+        && (p + 1 == pattern.len || pattern[p + 1] == '/')
+    // "**/" also matches no folder at all.
+    if crosses_folders && p + 1 < pattern.len && (wild_match(pattern[p + 2..], text[t..]) is .Yes) {
+        return .Yes
+    }
+    let rest = pattern[p + 1..]
+    if rest.len == 0 {
+        return if !crosses_folders && has_byte(text[t..], '/') { .GiveUpToDoubleStar } else { .Yes }
+    }
+    while true {
+        match wild_match(rest, text[t..]) {
+            .No => {}
+            .GiveUpToDoubleStar if crosses_folders => {}
+            result => return result,
+        }
+        if t >= text.len { return .GiveUp }
+        if !crosses_folders && text[t] == '/' { return .GiveUpToDoubleStar }
+        t += 1
+    }
+    .No
+}
+
+/// Matches one "[...]" set starting at `start` and returns where it ends, or nothing if it is not
+/// a valid set.
+priv fn match_set(pattern: [u8], start: u64, c: u8) -> Option<(u64, bool)> {
+    let n = pattern.len
+    let i = start + 1
+    let negated = i < n && (pattern[i] == '!' || pattern[i] == '^')
+    if negated { i += 1 }
+    let hit = false
+    let first = true
+    while i < n {
+        let low = pattern[i]
+        if low == ']' && !first { return .Some((i, hit != negated)) }
+        first = false
+        if low == '[' && i + 1 < n && pattern[i + 1] == ':' {
+            let close = pattern.find(i + 2, n, b":]")
+            if close < n {
+                let .Some(is_in) = in_class(pattern[i + 2..close], c) else { return .None }
+                hit = hit || is_in
+                i = close + 2
+                continue
+            }
+        }
+        if low == '\\' {
+            i += 1
+            if i >= n { return .None }
+            low = pattern[i]
+        }
+        let high = low
+        if i + 2 < n && pattern[i + 1] == '-' && pattern[i + 2] != ']' {
+            i += 2
+            high = pattern[i]
+            if high == '\\' {
+                i += 1
+                if i >= n { return .None }
+                high = pattern[i]
+            }
+        }
+        hit = hit || (low <= c && c <= high)
+        i += 1
+    }
+    .None
+}
+
+priv fn in_class(name: [u8], c: u8) -> Option<bool> {
+    let lower = c >= 'a' && c <= 'z'
+    let upper = c >= 'A' && c <= 'Z'
+    let digit = c >= '0' && c <= '9'
+    let graph = c > ' ' && c < 127
+    if std.bytes.eq(name, b"alnum") { .Some(lower || upper || digit) }
+    else if std.bytes.eq(name, b"alpha") { .Some(lower || upper) }
+    else if std.bytes.eq(name, b"blank") { .Some(c == ' ' || c == '\t') }
+    else if std.bytes.eq(name, b"cntrl") { .Some(c < ' ' || c == 127) }
+    else if std.bytes.eq(name, b"digit") { .Some(digit) }
+    else if std.bytes.eq(name, b"graph") { .Some(graph) }
+    else if std.bytes.eq(name, b"lower") { .Some(lower) }
+    else if std.bytes.eq(name, b"print") { .Some(graph || c == ' ') }
+    else if std.bytes.eq(name, b"punct") { .Some(graph && !(lower || upper || digit)) }
+    else if std.bytes.eq(name, b"space") { .Some(c == ' ' || (c >= 9 && c <= 13)) }
+    else if std.bytes.eq(name, b"upper") { .Some(upper) }
+    else if std.bytes.eq(name, b"xdigit") { .Some(digit || (c >= 'a' && c <= 'f') || (c >= 'A' && c <= 'F')) }
+    else { .None }
+}

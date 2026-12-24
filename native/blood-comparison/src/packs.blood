@@ -1,0 +1,352 @@
+/// Keeps every distinct piece of content once, named by its SHA-256.
+///
+/// Contents are in packs: files that are never changed after they are written. Each ends in a table
+/// of what it holds, sorted by hash, so looking something up needs no index of its own.
+namespace codelapse
+
+priv const PACK_START: [u8; 8] = b"CLPACK01"
+priv const PACK_END: [u8; 8] = b"CLPEND01"
+/// Hash, offset, stored size, real size, and how it is packed, padded to 8 bytes.
+priv const ENTRY_BYTES: u64 = 64
+/// Where the table starts, how many entries it has, its checksum, and `PACK_END`.
+priv const TAIL_BYTES: u64 = 32
+
+priv const RAW: u8 = 0
+priv const DEFLATE: u8 = 1
+
+/// What went wrong, for whoever ran the command.
+@derive(Show)
+pub struct Failure { pub text: str }
+
+pub fn because(what: str, error: std.sys.IoError) -> Failure { Failure { text: "$what: ${error.kind.message()}" } }
+
+/// Memory that is used again for one content after another. Each thread has its own.
+pub struct Scratch {
+    pub content: Vec<u8>,
+    priv packed: Vec<u8>,
+    priv deflate: std.compress.deflate.CompressScratch,
+    priv inflate: std.compress.deflate.InflateScratch,
+}
+
+pub fn Scratch.new() -> Scratch {
+    Scratch {
+        content: [],
+        packed: [],
+        deflate: std.compress.deflate.CompressScratch.new(),
+        inflate: std.compress.deflate.InflateScratch.new(),
+    }
+}
+
+pub fn sha256(data: [u8]) -> [u8; 32] {
+    let state = std.crypto.Sha256.new()
+    state.update(data)
+    state.finish()
+}
+
+/// The first part of a hash, for messages.
+pub fn short_hex(hash: [u8; 32]) -> str { std.enc.hex_str(hash[..6]) }
+
+priv linear struct Pack {
+    number: u64,
+    path: str,
+    file: std.os.Fd,
+    table: std.bytes.Bytes,
+}
+
+@derive(Copy)
+priv struct Place { pack: u64, offset: u64, stored: u64, raw: u64, codec: u8 }
+
+/// All finished packs, by number, so the newest is last.
+pub linear struct Packs {
+    priv dir: str,
+    priv list: Vec<Pack>,
+    /// Packs that cannot be read.
+    pub damaged: Vec<str>,
+    priv highest: u64,
+}
+
+pub fn Packs.close(move packs: Packs) needs { std.sys.Fs } {
+    let Packs { list, .. } = move packs
+    list.drain_with { move pack => close_pack(move pack) }
+}
+
+priv fn close_pack(move pack: Pack) needs { std.sys.Fs } {
+    let Pack { file, .. } = move pack
+    std.sys.Fs.close_quiet(move file)
+}
+
+pub fn Packs.open(store_dir: str) -> Packs needs { std.sys.Fs } fails { Failure } {
+    let packs = Packs { dir: "$store_dir/packs", list: Vec.new_linear<Pack>(), damaged: [], highest: 0 }
+    errdefer packs_close_quiet(move packs)
+    let entries = try { std.sys.Fs.list(packs.dir)? } catch {
+        std.sys.IoError { kind, path } => if is_missing(kind) { [] } else {
+            fail because("Cannot read ${packs.dir}", .{ kind, path })
+        },
+    }
+    // The list is sorted by name, but a number can have more than eight digits.
+    let numbers = [number for entry in entries if pack_number(entry.name) is .Some(number)]
+    numbers.sort()
+    for number in numbers { packs.add(number) }
+    move packs
+}
+
+priv fn packs_close_quiet(move packs: Packs) needs { std.sys.Fs } { Packs.close(move packs) }
+
+priv fn pack_name(number: u64) -> str {
+    let digits = "$number"
+    let name = "00000000"[..8 - std.num.min(digits.len(), 8)].clone()
+    name.push(digits)
+    name.push(".pack")
+    name
+}
+
+priv fn pack_number(name: str) -> Option<u64> {
+    if !name.ends_with(".pack") { return .None }
+    try { .Some(std.num.parse_u64(name[..name.len() - 5])?) } catch {
+        std.Malformed { .. } => .None,
+        std.Overflow { .. } => .None,
+    }
+}
+
+priv fn Packs.add(mut packs: Packs, number: u64) needs { std.sys.Fs } {
+    packs.highest = std.num.max(packs.highest, number)
+    let path = "${packs.dir}/${pack_name(number)}"
+    let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow) catch {
+        std.sys.IoError { .. } => { packs.damaged.push(path); return },
+    }
+    let table = read_table(file) catch {
+        std.sys.IoError { .. } => {
+            std.sys.Fs.close_quiet(move file)
+            packs.damaged.push(path)
+            return
+        },
+    }
+    packs.list.push_linear(move Pack { number, path, file: move file, table })
+}
+
+/// What the table says is checked here, so it can be relied on later.
+priv fn read_table(file: std.os.Fd) -> std.bytes.Bytes needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bad = std.sys.IoError { kind: .Invalid, path: "" }
+    let size = std.sys.Fs.size(file)?
+    if size < TAIL_BYTES + 8 { fail bad }
+    let table_end = size - TAIL_BYTES
+    let tail: std.bytes.Bytes = std.bytes.Bytes.from_vec(std.sys.Fs.read_exact_at(file, table_end, TAIL_BYTES)?)
+    let start = std.bytes.load_u64_le(tail, 0)
+    let count = std.bytes.load_u64_le(tail, 8)
+    if !std.bytes.eq(tail.view_range(24, 32), PACK_END) || start >= table_end { fail bad }
+    let length = table_end - start
+    if length % ENTRY_BYTES != 0 || count != length / ENTRY_BYTES { fail bad }
+    let table = std.bytes.Bytes.from_vec(std.sys.Fs.read_exact_at(file, start, length)?)
+    if xxh3(table) != std.bytes.load_u64_le(tail, 16) { fail bad }
+    for i in 0..count {
+        let at = i * ENTRY_BYTES
+        let offset = std.bytes.load_u64_le(table, at + 32)
+        let stored = std.bytes.load_u64_le(table, at + 40)
+        if offset > start || stored > start - offset || table.byte(at + 56) > DEFLATE { fail bad }
+    }
+    table
+}
+
+/// New content is the most asked for: newest pack first.
+priv fn Packs.find(packs: Packs, hash: [u8; 32]) -> Option<Place> {
+    let p = packs.list.len_linear()
+    while p > 0 {
+        p -= 1
+        let table = packs.list[p].table.view_of()
+        let (low, high): (u64, u64) = (0, table.len / ENTRY_BYTES)
+        while low < high {
+            let middle = (low + high) / 2
+            let at = middle * ENTRY_BYTES
+            match std.bytes.cmp(table[at..at + 32], hash) {
+                .Less => low = middle + 1,
+                .Greater => high = middle,
+                .Equal => return .Some(Place {
+                    pack: p,
+                    offset: std.bytes.load_u64_le(table, at + 32),
+                    stored: std.bytes.load_u64_le(table, at + 40),
+                    raw: std.bytes.load_u64_le(table, at + 48),
+                    codec: table[at + 56],
+                }),
+            }
+        }
+    }
+    .None
+}
+
+pub fn Packs.has(packs: Packs, hash: [u8; 32]) -> bool { packs.find(hash) is .Some(_) }
+
+/// Reads content into `scratch.content`. It is checked against its name every time, so damage on the
+/// disk is reported and never written into the workspace.
+pub fn Packs.get(packs: Packs, hash: [u8; 32], mut scratch: Scratch) needs { std.sys.Fs } fails { Failure } {
+    let .Some(place) = packs.find(hash) else {
+        fail Failure { text: "Stored content ${short_hex(hash)} is missing" }
+    }
+    let good = read_content(packs.list[place.pack].file, place, mut scratch) catch {
+        // The check below reports all of these as damage.
+        std.sys.IoError { .. } => false,
+        _ => false,
+    }
+    if !good || scratch.content.len() != place.raw || sha256(scratch.content) != hash {
+        fail Failure { text: "Stored content ${short_hex(hash)} in ${packs.list[place.pack].path} is damaged" }
+    }
+}
+
+/// Says no when the sizes in the table cannot be right.
+priv fn read_content(file: std.os.Fd, place: Place, mut scratch: Scratch) -> bool needs { std.sys.Fs } fails { std.sys.IoError, std.compress.deflate.Error } {
+    scratch.packed.clear()
+    let packed = std.bytes.Bytes.from_vec(std.mem.take(mut scratch.packed))
+    let read = std.sys.Fs.read_at(file, place.offset, place.stored, mut packed)?
+    scratch.packed = packed.into_vec()
+    if read != place.stored { return false }
+    if place.codec == RAW {
+        let packed = std.mem.take(mut scratch.packed)
+        scratch.packed = std.mem.replace(mut scratch.content, move packed)
+        return true
+    }
+    // Deflate cannot make anything smaller than this, and a table that says so must not make the
+    // program ask for all memory.
+    if place.raw / 1032 > place.stored { return false }
+    scratch.content.clear()
+    scratch.content.reserve(place.raw + 512)
+    let options = std.compress.deflate.Options { max_out: place.raw, max_blocks: std.u64.MAX, size_hint: place.raw }
+    let _ = std.compress.deflate.inflate_with_scratch_into(scratch.packed, options, mut scratch.inflate, mut scratch.content)?
+    true
+}
+
+// ---- Writing a pack ----
+
+@derive(Copy)
+priv struct NewEntry { hash: [u8; 32], offset: u64, stored: u64, raw: u64, codec: u8 }
+
+/// A hash as numbers: Blood cannot look up arrays.
+@derive(Copy, Eq, Hash)
+pub struct HashKey { priv a: u64, priv b: u64, priv c: u64, priv d: u64 }
+
+pub fn HashKey.of(hash: [u8; 32]) -> HashKey {
+    let bytes: [u8] = hash
+    HashKey {
+        a: std.bytes.load_u64_le(bytes, 0),
+        b: std.bytes.load_u64_le(bytes, 8),
+        c: std.bytes.load_u64_le(bytes, 16),
+        d: std.bytes.load_u64_le(bytes, 24),
+    }
+}
+
+priv struct Written {
+    offset: u64,
+    entries: Vec<NewEntry>,
+    known: Set<HashKey>,
+}
+
+/// The pack that new content goes into. Several threads can put content in it.
+pub linear struct NewPack {
+    priv file: std.os.Fd,
+    priv path: str,
+    priv written: std.sync.Mutex<Written>,
+}
+
+pub fn NewPack.create(store_dir: str) -> NewPack needs { std.sys.Fs, std.sys.Random } fails { Failure } {
+    let path = temporary_name("$store_dir/tmp")?
+    let file = std.sys.Fs.open(path, .ReadWriteCreateNew) catch { e => fail because("Cannot save the snapshot data", e) }
+    NewPack {
+        file: move file,
+        path,
+        written: std.sync.Mutex.new(Written { offset: 0, entries: [], known: Set.new() }),
+    }
+}
+
+/// Stores `data` unless it is there already. `pack_it` is off for folder listings: they are mostly
+/// hashes, which do not get smaller.
+pub fn NewPack.put(pack: NewPack, packs: Packs, data: [u8], pack_it: bool, mut scratch: Scratch) -> [u8; 32] needs { std.sys.Fs } fails { std.sys.IoError } {
+    let hash = sha256(data)
+    if packs.has(hash) || (pack.written.with { mut w => w.known.contains(HashKey.of(hash)) }) { return hash }
+    scratch.packed.clear()
+    if pack_it && worth_packing(data, mut scratch) {
+        scratch.packed.clear()
+        let _ = std.compress.deflate.deflate_level_with_scratch_into(data, 1, mut scratch.deflate, mut scratch.packed)
+    }
+    let smaller = !scratch.packed.is_empty() && scratch.packed.len() < data.len
+    let stored: u64 = if smaller { scratch.packed.len() } else { data.len }
+    let codec = if smaller { DEFLATE } else { RAW }
+    // Only the place is given out under the lock, so threads do not wait for each other's writes.
+    let place: Option<u64> = pack.written.with { mut w =>
+        if w.known.insert(HashKey.of(hash)) {
+            let offset = std.num.max(w.offset, 8)
+            w.offset = offset + stored
+            w.entries.push(NewEntry { hash, offset, stored, raw: data.len, codec })
+            .Some(offset)
+        } else {
+            .None
+        }
+    }
+    if place is .Some(offset) {
+        let content: [u8] = if smaller { scratch.packed.view_of() } else { data }
+        let _ = std.sys.Fs.write_at(pack.file, offset, content)?
+    }
+    hash
+}
+
+/// Photos, archives and the like do not get smaller. A sample shows that without packing a large file
+/// for nothing.
+priv fn worth_packing(data: [u8], mut scratch: Scratch) -> bool {
+    let sample: u64 = 64 * 1024
+    if data.len < 64 { return false }
+    if data.len < 8 * sample { return true }
+    let middle = data.len / 2
+    let _ = std.compress.deflate.deflate_level_with_scratch_into(data[middle..middle + sample], 1, mut scratch.deflate, mut scratch.packed)
+    scratch.packed.len() < sample * 95 / 100
+}
+
+/// Forgets what was put.
+pub fn NewPack.discard(move pack: NewPack) needs { std.sys.Fs } {
+    let NewPack { file, path, written } = move pack
+    let _ = std.sync.Mutex.into_inner(move written)
+    std.sys.Fs.close_quiet(move file)
+    remove_quiet(path)
+}
+
+/// Makes everything that was put permanent. Nothing may refer to a content before this has returned.
+pub fn NewPack.finish(move pack: NewPack, mut packs: Packs) needs { std.sys.Fs } fails { Failure } {
+    let NewPack { file, path, written } = move pack
+    let Written { offset, entries, .. } = std.sync.Mutex.into_inner(move written)
+    if entries.is_empty() {
+        std.sys.Fs.close_quiet(move file)
+        remove_quiet(path)
+        return
+    }
+    let number = packs.highest + 1
+    let done = try {
+        defer std.sys.Fs.close_quiet(move file)
+        write_table(file, offset, mut entries)?
+        std.sys.Fs.rename(path, "${packs.dir}/${pack_name(number)}")?
+        sync_folder(packs.dir)?
+    }
+    if done is .Err(e) {
+        remove_quiet(path)
+        fail because("Cannot save the snapshot data", e)
+    }
+    packs.add(number)
+    if packs.damaged.len() > 0 && packs.damaged[packs.damaged.len() - 1].ends_with(pack_name(number)) {
+        fail Failure { text: "${packs.dir}/${pack_name(number)} could not be read back" }
+    }
+}
+
+priv fn write_table(file: std.os.Fd, offset: u64, mut entries: Vec<NewEntry>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    entries.sort_unstable_by { a, b => std.bytes.cmp(a.hash, b.hash) }
+    let table = std.bytes.Bytes.with_capacity(entries.len() * ENTRY_BYTES + TAIL_BYTES)
+    for entry in entries {
+        table.push_bytes(entry.hash)
+        table.push_u64_le(entry.offset)
+        table.push_u64_le(entry.stored)
+        table.push_u64_le(entry.raw)
+        table.push_u64_le(entry.codec.to_u64())
+    }
+    let check = xxh3(table)
+    table.push_u64_le(offset)
+    table.push_u64_le(entries.len())
+    table.push_u64_le(check)
+    table.push_bytes(PACK_END)
+    let _ = std.sys.Fs.write_at(file, 0, PACK_START)?
+    let _ = std.sys.Fs.write_at(file, offset, table)?
+    std.sys.Fs.sync(file, .Stable)?
+}
