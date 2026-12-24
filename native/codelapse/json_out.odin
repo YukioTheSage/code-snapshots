@@ -97,6 +97,75 @@ json_field_list :: proc(j: ^Json, name: string, values: []string) {
 	json_end(j, ']')
 }
 
+json_value :: proc(j: ^Json, name: string, value: Json_Value) {
+	json_name(j, name)
+	json_plain(j, value)
+	j.needs_comma = true
+}
+
+@(private = "file")
+json_plain :: proc(j: ^Json, value: Json_Value) {
+	switch value.kind {
+	case .Null:
+		strings.write_string(&j.out, "null")
+	case .False:
+		strings.write_string(&j.out, "false")
+	case .True:
+		strings.write_string(&j.out, "true")
+	case .Number:
+		strings.write_string(&j.out, value.text)
+	case .Text:
+		json_text(j, value.text)
+	case .List, .Object:
+		is_object := value.kind == .Object
+		strings.write_byte(&j.out, '{' if is_object else '[')
+		for item, i in value.items {
+			if i > 0 {
+				strings.write_byte(&j.out, ',')
+			}
+			if is_object {
+				json_text(j, value.names[i])
+				strings.write_byte(&j.out, ':')
+			}
+			json_plain(j, item)
+		}
+		strings.write_byte(&j.out, '}' if is_object else ']')
+	}
+}
+
+// The layout of JSON.stringify(value, null, 2).
+json_pretty :: proc(out: ^strings.Builder, value: Json_Value, depth := 0) {
+	new_line :: proc(out: ^strings.Builder, depth: int) {
+		strings.write_byte(out, '\n')
+		for _ in 0 ..< depth {
+			strings.write_string(out, "  ")
+		}
+	}
+	j: Json
+	if len(value.items) == 0 {
+		json_plain(&j, value)
+		strings.write_string(out, strings.to_string(j.out))
+		return
+	}
+	is_object := value.kind == .Object
+	strings.write_byte(out, '{' if is_object else '[')
+	for item, i in value.items {
+		if i > 0 {
+			strings.write_byte(out, ',')
+		}
+		new_line(out, depth + 1)
+		if is_object {
+			strings.builder_reset(&j.out)
+			json_text(&j, value.names[i])
+			strings.write_string(out, strings.to_string(j.out))
+			strings.write_string(out, ": ")
+		}
+		json_pretty(out, item, depth + 1)
+	}
+	new_line(out, depth)
+	strings.write_byte(out, '}' if is_object else ']')
+}
+
 json_skipped :: proc(j: ^Json, skipped: []Skipped) {
 	if len(skipped) == 0 {
 		return

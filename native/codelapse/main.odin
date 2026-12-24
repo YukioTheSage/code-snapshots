@@ -1,6 +1,5 @@
 package codelapse
 
-import "core:encoding/json"
 import "core:fmt"
 import "core:os"
 import "core:strconv"
@@ -112,12 +111,23 @@ COMMANDS := []Command {
 		{"changed-only", "", "", "Only files that changed since the snapshot before it"},
 	}, run_files_list},
 	{"files show", "", "<snapshotId> <filePath>", "Show one file from a snapshot", {}, run_files_show},
+	{"config get", "", "[key]", "Show the settings, or one of them", {}, run_config_get},
+	{"config set", "", "<key> <value>", "Change a setting", {}, run_config_set},
+	{"config reset", "", "[key]", "Set everything, or one setting, back to its default", {}, run_config_reset},
+	{"config list", "", "", "List all settings and their defaults", {}, run_config_list},
+	{"config validate", "", "", "Check the settings", {}, run_config_validate},
+	{"config export", "", "<file-path>", "Write the settings to a file, without keys and tokens", {
+		{"format", "f", "format", "json or yaml"},
+	}, run_config_export},
+	{"config import", "", "<file-path>", "Read the settings from a file", {
+		{"merge", "", "", "Keep the settings the file does not have"},
+	}, run_config_import},
 	{"store verify", "", "", "Check every stored byte", {}, run_verify},
 	{"store cleanup", "", "", "Free space no snapshot uses", {}, run_cleanup},
 }
 
 // In the Node CLI today, not here yet.
-LATER_COMMANDS := []string{"search", "git", "config", "batch", "utility", "tag", "filter", "workspace", "auto"}
+LATER_COMMANDS := []string{"search", "git", "batch", "utility", "tag", "filter", "workspace", "auto"}
 
 main :: proc() {
 	load_crash_settings()
@@ -396,59 +406,10 @@ prepare :: proc(call: ^Call) -> Error {
 		return "Refusing to use the top of the drive as the workspace. Run this inside a project folder."
 	}
 	call.workspace = find_workspace(cwd)
-	call.config = load_config(call.workspace) or_return
+	if !strings.has_prefix(call.command.name, "config ") {
+		call.config = load_config(call.workspace) or_return
+	}
 	return nil
-}
-
-load_config :: proc(workspace: string) -> (config: Config, err: Error) {
-	config = {".snapshots", 50, 0, 100 << 20, true}
-	File :: struct {
-		snapshotLocation:      Maybe(string),
-		maxSnapshots:          Maybe(f64),
-		maxSnapshotStoreBytes: Maybe(f64),
-		maxFileBytes:          Maybe(f64),
-		git:                   struct {
-			addCommitInfo: Maybe(bool),
-		},
-	}
-	path := join_path(workspace, ".vscode/codelapse.json")
-	data, _, read_err := fs_read(path)
-	if read_err == .None {
-		file: File
-		if json_err := json.unmarshal(data, &file, .JSON); json_err != nil {
-			return {}, errorf("%s is not valid: %v", path, json_err)
-		}
-		config.location = file.snapshotLocation.? or_else config.location
-		config.max_snapshots = int(file.maxSnapshots.? or_else f64(config.max_snapshots))
-		config.max_store_bytes = i64(file.maxSnapshotStoreBytes.? or_else 0)
-		config.max_file_bytes = i64(file.maxFileBytes.? or_else f64(config.max_file_bytes))
-		config.add_commit_info = file.git.addCommitInfo.? or_else true
-		if config.max_snapshots < 1 {
-			return {}, errorf("%s: maxSnapshots must be at least 1", path)
-		}
-		if config.max_store_bytes < 0 || config.max_file_bytes < 0 {
-			return {}, errorf("%s: sizes must not be negative", path)
-		}
-	} else if read_err != .Not_Found {
-		return {}, errorf("Cannot read %s: %s", path, fs_error_text(read_err))
-	}
-	if value := os.get_env("CODELAPSE_SNAPSHOT_LOCATION", context.allocator); value != "" {
-		config.location = value
-	}
-	if value := os.get_env("CODELAPSE_MAX_SNAPSHOTS", context.allocator); value != "" {
-		number, ok := strconv.parse_int(value, 10)
-		if ok && number >= 1 {
-			config.max_snapshots = number
-		} else {
-			warn("Ignoring CODELAPSE_MAX_SNAPSHOTS=\"%s\": it must be a number of at least 1", value)
-		}
-	}
-	location, inside := workspace_path(workspace, config.location)
-	if !inside || is_git_name(base_name(location)) {
-		return {}, errorf("The snapshot folder must be inside the workspace, not %q", config.location)
-	}
-	config.location = location
-	return config, nil
 }
 
 // ---- Commands ----
@@ -482,15 +443,21 @@ chosen_files :: proc(call: ^Call) -> (files: []string, err: Error) {
 	return list, nil
 }
 
+// A full path the way the system writes it.
+shown_path :: proc(path: string) -> string {
+	when ODIN_OS == .Windows {
+		shown, _ := strings.replace_all(path, "/", "\\")
+		return shown
+	} else {
+		return path
+	}
+}
+
 run_status :: proc(call: ^Call) -> Error {
 	open(call, .Read) or_return
 	json_field(&call.reply, "connected", true)
 	json_field(&call.reply, "mode", "standalone")
-	workspace := call.workspace
-	when ODIN_OS == .Windows {
-		workspace, _ = strings.replace_all(workspace, "/", "\\")
-	}
-	json_field(&call.reply, "workspace", workspace)
+	json_field(&call.reply, "workspace", shown_path(call.workspace))
 	json_field(&call.reply, "totalSnapshots", i64(len(call.store.snapshots)))
 	json_name(&call.reply, "currentSnapshot")
 	for snapshot in call.store.snapshots {
