@@ -1,6 +1,7 @@
 #!/bin/bash
 # Sends full saves and restores to Rust, everything else to Odin.
 rs=${RS:?path of codelapse-rs built with --features crash-test}
+od=${OD:?path of the Odin program built with -define:CODELAPSE_TEST=true}
 ok=0
 if [[ "$1" == snapshot && ( "$2" == create || "$2" == restore ) ]]; then ok=1
   for a in "$@"; do case "$a" in --json|--tags|--notes|--favorite|--backup) ;; --*) ok=0;; esac; done
