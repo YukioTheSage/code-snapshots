@@ -2,6 +2,7 @@ import * as assert from "assert";
 import * as fs from "fs";
 import * as path from "path";
 import * as vscode from "vscode";
+import { detachWorkspace } from "./detach";
 
 const EXPECTED_ID = process.env.CODELAPSE_EXPECTED_ID as string;
 const FIXTURE_ROOT = process.env.CODELAPSE_FIXTURE_ROOT as string;
@@ -279,7 +280,6 @@ suite("editor wiring", function () {
     // fallthrough) must start from the state a fresh host has.
     await vscode.commands.executeCommand("workbench.action.closeAllEditors");
     await drainStore();
-    await manager.clearActiveSnapshot();
     assert.deepStrictEqual(
       snapshotIds(),
       [],
@@ -370,10 +370,9 @@ suite("editor wiring", function () {
     manager.getSnapshotFileContentPublic = async function (
       id: string,
       rel: string,
-      forIndexing?: boolean,
     ): Promise<string | null> {
       calls.push({ id, rel });
-      return original.call(manager, id, rel, forIndexing);
+      return original.call(manager, id, rel);
     };
     return {
       calls,
@@ -436,7 +435,7 @@ suite("editor wiring", function () {
     );
 
     // Detached: snapshots exist, the workspace does not correspond to one.
-    await manager.clearActiveSnapshot();
+    await detachWorkspace(manager);
     assert.strictEqual(
       manager.getActiveSnapshot(),
       undefined,
@@ -450,12 +449,7 @@ suite("editor wiring", function () {
 
     // Attach again, to the OLDEST snapshot: the index must follow the id, not
     // whatever position the newest snapshot happens to have.
-    const restore = await manager.applySnapshotRestore(first);
-    assert.strictEqual(
-      restore?.success,
-      true,
-      `applySnapshotRestore(${first}) failed: ${JSON.stringify(restore)}`,
-    );
+    await manager.applySnapshotRestore(first);
     assert.strictEqual(
       manager.getCurrentSnapshotIndex(),
       0,

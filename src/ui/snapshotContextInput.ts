@@ -1,8 +1,6 @@
 // New file: src/ui/snapshotContextInput.ts
-import path = require('path');
 import * as vscode from 'vscode';
-import { GitignoreParser } from 'codelapse-core';
-import { getSnapshotLocation } from '../config';
+import type { SnapshotManager } from '../snapshotManager';
 
 export interface SnapshotContextOptions {
   description: string;
@@ -15,47 +13,23 @@ export interface SnapshotContextOptions {
 }
 
 /**
- * Lists files the snapshot engine will actually include.
- *
- * Uses the same `GitignoreParser` that `takeSnapshotInternal` uses, so the
- * picker cannot offer a file the engine then filters out. The previous
- * implementation hardcoded `**\/node_modules/**` and ignored `.gitignore`, so a
- * user could select build output and end up with a snapshot containing none of
- * their selections.
- *
- * Paths are returned with the platform's own separator, because the engine
- * matches the selection set against `path.relative(...)`. Normalising to
- * forward slashes here looks tidier and silently drops every selection on
- * Windows: `selectedPathsSet.has('src\\a.ts')` is false for `'src/a.ts'`, so a
- * selective snapshot would contain nothing at all.
+ * Lists the files a snapshot would have, so the picker cannot offer one that is
+ * then left out. The program answers: it follows `.gitignore`, and knows where
+ * the store is.
  */
 export async function listSelectableFiles(
-  workspaceRoot: string,
+  snapshotManager: Pick<SnapshotManager, 'ask'>,
 ): Promise<string[]> {
-  // The configured store location: the picker must not offer the store's own
-  // files, which the engine (using the same configured location) will refuse.
-  const parser = new GitignoreParser(workspaceRoot, getSnapshotLocation());
-  const initial = await vscode.workspace.findFiles(
-    '**/*',
-    parser.getExcludeGlobPattern(),
+  const { matches } = await snapshotManager.ask<{ matches: string[] }>(
+    'testAutoSnapshotRule',
+    { pattern: '**' },
   );
-
-  const seen = new Set<string>();
-  for (const uri of initial) {
-    const relative = path.relative(workspaceRoot, uri.fsPath);
-    if (!relative || relative.startsWith('..')) {
-      continue;
-    }
-    if (!parser.shouldIgnore(relative)) {
-      seen.add(relative);
-    }
-  }
-
-  return [...seen].sort();
+  return matches;
 }
 
 export class SnapshotContextInput {
   public static async show(
+    snapshotManager: Pick<SnapshotManager, 'ask'>,
     initialDescription = '',
   ): Promise<SnapshotContextOptions | undefined> {
     // Initial quickpick to select context level
@@ -117,9 +91,8 @@ export class SnapshotContextInput {
         vscode.window.showErrorMessage('No workspace folder found');
         return undefined;
       }
-      const workspaceRoot = vscode.workspace.workspaceFolders[0].uri.fsPath;
 
-      const files = await listSelectableFiles(workspaceRoot);
+      const files = await listSelectableFiles(snapshotManager);
 
       if (files.length === 0) {
         vscode.window.showWarningMessage(

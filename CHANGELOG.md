@@ -5,6 +5,23 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- The extension and the command line now run the same program, written in Odin,
+  in place of two separate engines. It keeps snapshots in `.snapshots/store` and
+  moves older ones in by itself, without changing the old folders.
+- The extension comes in one package per system, with the program inside.
+
+### Fixed
+
+- Making the backup before a restore can no longer remove the snapshot that is
+  being restored.
+- Restoring some files over the connector restored all of them.
+- `.vscode/codelapse-connection.json`, which holds a key, is no longer saved in
+  snapshots.
+
 ## [0.10.0] - 2026-09-26
 
 The VS Code extension at 0.10.0 and `codelapse-cli` at 2.1.0. `codelapse-core`

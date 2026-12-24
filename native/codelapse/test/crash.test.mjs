@@ -1,0 +1,310 @@
+// Stops the engine at every kind of moment and checks that nothing is lost.
+//
+// Needs a build made with -define:CODELAPSE_TEST=true, named by
+// CODELAPSE_TEST_BIN. In it, CODELAPSE_CRASH_AT=n ends the program with exit
+// code 99 at the nth crash point, and CODELAPSE_FAIL_AT=n makes the nth write
+// or delete fail.
+//
+//   CODELAPSE_CRASH_ROUNDS   random restores to stop (default 60)
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { windows, workspace } from './engine.mjs';
+
+const bin =
+  process.env.CODELAPSE_TEST_BIN &&
+  path.resolve(process.env.CODELAPSE_TEST_BIN);
+const engine = { name: 'odin', command: [bin] };
+const rounds = Number(process.env.CODELAPSE_CRASH_ROUNDS ?? 60);
+
+const check = (name, body) =>
+  test(name, { skip: !bin && 'CODELAPSE_TEST_BIN is not set' }, (t) =>
+    body(workspace(t, engine), t),
+  );
+
+const crashAt = (w, n, ...args) =>
+  w.run([...args, '--json'], { CODELAPSE_CRASH_AT: String(n) });
+const failAt = (w, n, ...args) =>
+  w.run([...args, '--json'], { CODELAPSE_FAIL_AT: String(n) });
+
+/** Stops a restore at the first moment where ready() is true. */
+function stopWhen(w, id, ready) {
+  for (let n = 1; n < 200; n++) {
+    const { code } = crashAt(w, n, 'snapshot', 'restore', id);
+    assert.equal(code, 99, 'the restore finished before the wanted moment');
+    if (ready()) {
+      return;
+    }
+    w.ok('status');
+  }
+}
+
+/** The same numbers every run, so a failure can be repeated. */
+function random(seed) {
+  let state = seed;
+  return (n) => {
+    state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff;
+    return (state >> 8) % n;
+  };
+}
+
+function fill(w, folders = 12, files = 12) {
+  for (let d = 0; d < folders; d++) {
+    for (let f = 0; f < files; f++) {
+      w.write(
+        `p${d}/src/m${f % 3}/f${f}.ts`,
+        `// ${d} ${f}\n`.repeat(d * f + 1),
+      );
+    }
+  }
+  if (!windows) {
+    fs.chmodSync(w.path('p0/src/m0/f0.ts'), 0o755);
+    fs.symlinkSync('../package.json', w.path('p1/link'));
+  }
+}
+
+const sources = (w) => Object.keys(w.files()).filter((f) => f.endsWith('.ts'));
+
+/** Changes the workspace in one of three ways. */
+function disturb(w, kind) {
+  if (kind === 0) {
+    for (let d = 0; d < 12; d++) {
+      if (w.exists(`p${d}`)) {
+        w.remove(`p${d}`);
+      }
+    }
+    return;
+  }
+  sources(w).forEach((file, i) => {
+    const text = w.read(file);
+    if (i % 4 === 0) {
+      w.write(
+        file,
+        i % 8 ? 'x'.repeat(50 + i * 20) : text.replaceAll('/', '!'),
+      );
+    } else if (i % 4 === 2) {
+      w.write(file, `${text}// more`);
+    } else if (i % 4 === 1 && kind === 1) {
+      w.remove(file);
+    }
+  });
+  if (kind === 2) {
+    w.remove('p2');
+    w.write('p2', 'a file where a folder was');
+    w.remove('p3/src/m1/f1.ts');
+    w.write('p3/src/m1/f1.ts/inside.txt', 'a folder where a file was');
+    for (let i = 0; i < 20; i++) {
+      w.write(`extra/deep/n${i}`, `new ${i}`);
+    }
+  }
+}
+
+function verify(w) {
+  w.ok('store', 'verify');
+}
+
+check('a restore stopped at any moment is undone', async (w, t) => {
+  const pick = random(5);
+  fill(w);
+  // A favorite, so that it outlives the usual limit of 50.
+  const good = w.create('good', '--favorite');
+  const wanted = w.files();
+  const count = { stopped: 0, undone: 0, finished: 0 };
+  for (let round = 0; round < rounds; round++) {
+    disturb(w, round % 3);
+    if (round % 2) {
+      // Half the time the changes are not saved, so a backup comes first.
+      w.create(`round ${round}`);
+    }
+    const before = w.files();
+    if (round % 4 < 2) {
+      const last = round % 3 === 0 ? 220 : 260;
+      const { code } = crashAt(w, 1 + pick(last), 'snapshot', 'restore', good);
+      count.stopped += code === 99;
+    } else {
+      await new Promise((resolve) => {
+        const child = spawn(bin, ['snapshot', 'restore', good], {
+          cwd: w.dir,
+          stdio: 'ignore',
+        });
+        const timer = setTimeout(() => child.kill('SIGKILL'), 2 + pick(22));
+        child.on('close', (_, signal) => {
+          clearTimeout(timer);
+          count.stopped += signal != null;
+          resolve();
+        });
+      });
+    }
+    if (round % 5 === 1) {
+      // Stop the undo as well.
+      crashAt(w, 1 + pick(60), 'status');
+    }
+    w.ok('status');
+    const now = w.files();
+    if (w.exists('.snapshots/store/restore.journal')) {
+      assert.fail(`round ${round}: the journal is still there`);
+    }
+    try {
+      assert.deepEqual(now, before);
+      count.undone += 1;
+    } catch (err) {
+      try {
+        assert.deepEqual(now, wanted);
+        count.finished += 1;
+      } catch {
+        throw new Error(`round ${round} left a mixture: ${err.message}`);
+      }
+    }
+    w.restore(good);
+    assert.deepEqual(w.files(), wanted, `round ${round}`);
+  }
+  verify(w);
+  t.diagnostic(JSON.stringify(count));
+  assert.ok(count.stopped > rounds / 3);
+});
+
+check('a failed write or delete undoes the restore', (w) => {
+  fill(w, 6, 9);
+  const good = w.create('good');
+  const wanted = w.files();
+  for (const kind of [1, 2, 0]) {
+    disturb(w, kind);
+    w.create(`kind ${kind}`);
+    const before = w.files();
+    for (const n of [1, 2, 7, 20, 30]) {
+      const { code, out } = failAt(w, n, 'snapshot', 'restore', good);
+      assert.equal(code, 1, `kind ${kind}, failure ${n}`);
+      assert.match(out.error, /failed and was undone/);
+      assert.deepEqual(w.files(), before);
+    }
+    w.restore(good);
+    assert.deepEqual(w.files(), wanted);
+  }
+});
+
+check('work done after a restore was stopped is kept', (w) => {
+  fill(w, 2, 6);
+  const good = w.create('good');
+  for (const file of sources(w)) {
+    w.write(file, 'changed');
+  }
+  w.create('changed');
+  let restored;
+  stopWhen(w, good, () => {
+    restored = sources(w).filter((f) => w.read(f) !== 'changed');
+    return restored.length >= 3;
+  });
+  w.write(restored[0], 'edited by hand');
+  w.write('p0/unrelated.txt', 'new');
+  const { err } = w.run(['status', '--json']);
+  assert.match(err, /was edited after the restore stopped/);
+  assert.equal(w.read(restored[0]), 'edited by hand');
+  assert.equal(w.read('p0/unrelated.txt'), 'new');
+  for (const file of sources(w)) {
+    if (file !== restored[0]) {
+      assert.equal(w.read(file), 'changed');
+    }
+  }
+});
+
+check('files added to a folder a stopped restore made are kept', (w) => {
+  fill(w, 4, 6);
+  const good = w.create('good');
+  disturb(w, 0);
+  w.create('empty');
+  stopWhen(w, good, () => sources(w).length > 0);
+  const [file] = sources(w);
+  w.write(path.posix.join(path.posix.dirname(file), 'mine.txt'), 'mine');
+  w.ok('status');
+  const left = Object.keys(w.files());
+  assert.deepEqual(
+    left.filter((f) => f.startsWith('p')).sort(),
+    [
+      'package.json',
+      path.posix.join(path.posix.dirname(file), 'mine.txt'),
+    ].sort(),
+  );
+});
+
+check('a file cut short by the stop is recognised', (w) => {
+  const old = 'old line\n'.repeat(4000);
+  const fresh = 'new and longer line\n'.repeat(4000);
+  w.write('a.txt', fresh);
+  w.write('b.txt', 'b');
+  const good = w.create('good');
+  w.write('a.txt', old);
+  w.create('old');
+  const journalFile = '.snapshots/store/restore.journal';
+  stopWhen(w, good, () => w.exists(journalFile));
+  // What an interrupted write in place leaves: new bytes, then old ones.
+  for (const cut of [0, 1, 512, 5000, 20000, 36000, 50000]) {
+    const mixed = fresh.slice(0, cut) + old.slice(cut);
+    const journal = w.read(journalFile);
+    w.write('a.txt', mixed);
+    const { code, err } = w.run(['status', '--json']);
+    assert.equal(code, 0);
+    assert.doesNotMatch(err, /was edited/);
+    assert.equal(w.read('a.txt'), old, `cut at ${cut}`);
+    w.write(journalFile, journal);
+  }
+});
+
+check('a hard-linked copy elsewhere is not changed by a restore', (w) => {
+  w.write('a.txt', 'one');
+  const good = w.create();
+  w.write('a.txt', 'two');
+  fs.linkSync(w.path('a.txt'), w.path('b.txt'));
+  w.create();
+  w.ok('snapshot', 'restore', good, '--files', 'a.txt');
+  assert.equal(w.read('a.txt'), 'one');
+  assert.equal(w.read('b.txt'), 'two');
+});
+
+check('saving, deleting and cleaning up can be stopped anywhere', (w) => {
+  w.config({ maxSnapshots: 4 });
+  fill(w, 3, 9);
+  // What each listed snapshot must bring back.
+  const states = new Map();
+  let turn = 0;
+  const save = (...how) => {
+    turn += 1;
+    w.write(`p${turn % 3}/src/m0/turn.ts`, `turn ${turn}`.repeat(3000));
+    if (how.length) {
+      crashAt(w, how[0], 'snapshot', 'create', `turn ${turn}`);
+    } else {
+      w.create(`turn ${turn}`);
+    }
+    for (const id of w.list()) {
+      if (!states.has(id)) {
+        states.set(id, w.files());
+      }
+    }
+  };
+  save();
+  save();
+  let stopped = 0;
+  for (let n = 1; n <= 12; n++) {
+    save(n);
+    const ids = w.list();
+    assert.ok(ids.length >= 1 && ids.length <= 5, `${ids.length} listed`);
+    verify(w);
+    save();
+    const [oldest, ...others] = w.list();
+    const { code } = crashAt(w, n, 'snapshot', 'delete', oldest);
+    stopped += code === 99;
+    for (const id of others) {
+      assert.ok(w.list().includes(id));
+    }
+    verify(w);
+    stopped += crashAt(w, n, 'store', 'cleanup').code === 99;
+    verify(w);
+  }
+  assert.ok(stopped > 0);
+  for (const id of w.list()) {
+    w.restore(id);
+    assert.deepEqual(w.files(), states.get(id));
+  }
+});

@@ -30,9 +30,6 @@ describe('refreshOpenEditors', () => {
       path.join(os.tmpdir(), 'codelapse-refresh-'),
     );
     manager = new SnapshotManager(null);
-    // The constructor's loadSnapshots() is not awaited; settle it so it cannot
-    // clear state underneath the test.
-    await (manager as any).loadPromise;
 
     editors = [];
     (vscode.window as any).visibleTextEditors = editors;
@@ -92,7 +89,7 @@ describe('refreshOpenEditors', () => {
     const goneEditor = editorFor(gone);
     const presentEditor = editorFor(present, { text: 'stale' });
 
-    await expect(refresh()).resolves.toBeUndefined();
+    await expect(refresh()).resolves.toEqual([]);
 
     // The deleted file is skipped, and the second editor is still reloaded --
     // which is the point of handling documents one at a time.
@@ -174,7 +171,7 @@ describe('refreshOpenEditors', () => {
 
     reload.mockRejectedValueOnce(new Error('editor closed'));
 
-    await expect(refresh()).resolves.toBeUndefined();
+    await expect(refresh()).resolves.toEqual([]);
     // The failure is contained to one document rather than aborting the loop.
     expect(reload).toHaveBeenCalledTimes(2);
   });

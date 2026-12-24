@@ -2,7 +2,12 @@ import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
 import { spawnSync } from 'child_process';
-import { SnapshotManager, TakeSnapshotOutcome } from './snapshotManager';
+import {
+  SnapshotManager,
+  TakeSnapshotOutcome,
+  toSnapshotPath,
+  type SnapshotFiles,
+} from './snapshotManager';
 import { SnapshotQuickPick } from './ui/quickPick';
 import { SnapshotTreeDataProvider, SnapshotTreeItem } from './ui/treeView';
 import { SnapshotContentProvider } from './snapshotContentProvider';
@@ -139,7 +144,7 @@ function registerTakeSnapshotCommand({
     'vscode-snapshots.takeSnapshot',
     async () => {
       // Use the new context input UI
-      const contextOptions = await SnapshotContextInput.show();
+      const contextOptions = await SnapshotContextInput.show(snapshotManager);
 
       // If user cancelled, exit
       if (!contextOptions) {
@@ -380,27 +385,6 @@ function registerJumpToSnapshotCommand({
         return;
       }
 
-      // Warn before the confirmation UI, so the user knows this snapshot cannot
-      // be fully applied before they are asked to approve anything. The restore
-      // itself will skip those files and refuse to delete anything; saying so up
-      // front is the difference between an informed choice and a surprise.
-      const unrecoverableFiles = snapshotManager.getUnrecoverableFilesFor(
-        snapshot.id,
-      );
-      if (unrecoverableFiles.length > 0) {
-        const proceed = await vscode.window.showWarningMessage(
-          `This snapshot's history is incomplete: ${unrecoverableFiles.length} file(s) cannot be reconstructed and will be skipped. Files not in the snapshot will also be left untouched rather than deleted. Restore what is readable anyway?`,
-          { modal: true },
-          'Restore What Is Readable',
-        );
-        if (proceed !== 'Restore What Is Readable') {
-          log(
-            `Restore cancelled by user: snapshot ${targetSnapshotId} has ${unrecoverableFiles.length} unrecoverable file(s).`,
-          );
-          return;
-        }
-      }
-
       if (changes.length === 0) {
         log('No changes detected between snapshot and workspace.'); // Corrected: Use log
         vscode.window.showInformationMessage(
@@ -465,13 +449,13 @@ function registerJumpToSnapshotCommand({
         (editor) =>
           editor.document.isDirty &&
           affectedRelativePaths.has(
-            path.relative(workspaceRoot, editor.document.uri.fsPath),
+            toSnapshotPath(workspaceRoot, editor.document.uri.fsPath),
           ),
       );
 
       if (conflictingDirtyEditors.length > 0) {
         const conflictingFiles = conflictingDirtyEditors.map((editor) =>
-          path.relative(workspaceRoot, editor.document.uri.fsPath),
+          toSnapshotPath(workspaceRoot, editor.document.uri.fsPath),
         );
         const maxFilesToShow = 3;
         const fileListSummary =
@@ -538,43 +522,6 @@ function registerJumpToSnapshotCommand({
       }
       // --- End: Conflict Resolution UI ---
 
-      // A restore overwrites the workspace from disk and writes nothing to VS
-      // Code's undo stack, so the pre-restore state is the only thing a user can
-      // be brought back to -- and a snapshot is the only mechanism this product
-      // has for that. Taken unconditionally rather than only when unsaved
-      // buffers exist: a snapshot reads files from disk, so the dirty-buffer
-      // prompt never protected the state this protects. A "nothing changed"
-      // outcome is not a failure -- the newest snapshot already holds it.
-      let protectiveOutcome: TakeSnapshotOutcome | undefined;
-      try {
-        protectiveOutcome = await snapshotManager.takeSnapshot(
-          `Backup before restoring ${snapshot.description || targetSnapshotId}`,
-          { tags: ['backup', 'auto'] },
-        );
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        log(`Failed to take protective snapshot before restore: ${message}`);
-        vscode.window.showErrorMessage(
-          `Cannot restore snapshot: failed to take a protective snapshot first (${message}).`,
-        );
-        return;
-      }
-      const protectiveId = protectiveOutcome?.created
-        ? protectiveOutcome.snapshot.id
-        : undefined;
-      // Record the backup this restore leaves behind, or clear the previous
-      // one. A restore that created no backup has no undo of its own, and
-      // answering `undoRestore` with an earlier restore's backup would send the
-      // user to a snapshot unrelated to what they just did.
-      lastRestoreBackup = protectiveId
-        ? { snapshotId: protectiveId, restoredFrom: targetSnapshotId }
-        : undefined;
-      log(
-        protectiveOutcome?.created
-          ? `Protective snapshot ${protectiveId} taken before restore.`
-          : 'Workspace unchanged since the newest snapshot; no protective snapshot needed.',
-      );
-
       // --- Apply Restore with Progress ---
       await vscode.window.withProgress(
         {
@@ -610,13 +557,6 @@ function registerJumpToSnapshotCommand({
               `Applying snapshot restore via manager for ID: ${targetSnapshotId}`,
             );
 
-            progress.report({
-              message: protectiveOutcome?.created
-                ? `Protective snapshot ready: ${protectiveId}`
-                : 'No new protective snapshot needed',
-              increment: 15,
-            });
-
             throwIfCancelled(token);
 
             progress.report({ message: 'Restoring files...', increment: 30 });
@@ -624,38 +564,39 @@ function registerJumpToSnapshotCommand({
             // Track operation start time for performance logging
             const startTime = Date.now();
 
-            // Actual restore operation
+            // The backup is what a user can be brought back to: a restore writes
+            // nothing to VS Code's undo stack. The program takes it and restores
+            // in one step, so no other window can come in between, and its limits
+            // cannot remove the snapshot that is being restored.
             const result = await snapshotManager.applySnapshotRestore(
               targetSnapshotId,
+              { backup: true },
             );
+            lastRestoreBackup = result.backupId
+              ? {
+                  snapshotId: result.backupId,
+                  restoredFrom: targetSnapshotId,
+                }
+              : undefined;
 
             // Log performance metrics
             const duration = Date.now() - startTime;
             log(`Snapshot restore completed in ${duration}ms`);
 
-            if (!result.success) {
-              log(
-                `applySnapshotRestore returned success=false for ${targetSnapshotId}`,
-              );
-              vscode.window.showErrorMessage(
-                `Failed to apply snapshot restore.`,
-              );
-              return;
-            }
-
-            if (
-              result.skipped.length > 0 ||
-              result.refusedDeletions.length > 0
-            ) {
-              // The restore did what it could. Saying nothing would repeat the
-              // original bug: the user would believe the workspace now matches
-              // the snapshot when part of it could not be reconstructed.
+            if (result.skipped.length > 0) {
+              // Saying nothing would leave the user believing the workspace now
+              // matches the snapshot.
+              const { path: file, reason } = result.skipped[0];
               vscode.window.showWarningMessage(
-                `Restored ${result.restored.length} file(s). ${result.skipped.length} file(s) could not be restored because this snapshot's history is incomplete, and ${result.refusedDeletions.length} file(s) were left untouched for the same reason.`,
+                `Restored ${result.restored} file(s). ${
+                  result.skipped.length
+                } file(s) were left as they are: ${file} (${reason})${
+                  result.skipped.length > 1 ? ', and others in the log' : ''
+                }.`,
               );
             }
 
-            const divergentBuffers = result.divergentBuffers ?? [];
+            const { divergentBuffers } = result;
             if (divergentBuffers.length > 0) {
               vscode.window.showWarningMessage(
                 `Restored, but ${
@@ -683,7 +624,7 @@ function registerJumpToSnapshotCommand({
             if (snapshot.tags && snapshot.tags.length > 0) {
               actions.push('Filter by Tags');
             }
-            if (protectiveId) {
+            if (result.backupId) {
               actions.push('Undo restore');
             }
 
@@ -692,13 +633,11 @@ function registerJumpToSnapshotCommand({
             // unqualified success is the same over-claim the preview was fixed
             // for: the user would read "Restored snapshot ..." as "the workspace
             // matches it".
-            const backupSummary = protectiveId
-              ? ` The previous state is saved as snapshot ${protectiveId}.`
+            const backupSummary = result.backupId
+              ? ` The previous state is saved as snapshot ${result.backupId}.`
               : '';
             const restoredSummary = result.selective
-              ? `Restored ${
-                  result.restored.length
-                } captured file(s) from snapshot '${
+              ? `Restored ${result.restored} captured file(s) from snapshot '${
                   snapshot.description || snapshot.id
                 }'; the rest of the workspace was left untouched.${backupSummary}`
               : `Restored snapshot '${
@@ -852,8 +791,9 @@ function registerTreeViewCommands({
           return;
         }
 
-        // Get files from the snapshot object itself
-        const filesInSnapshot = Object.entries(item.snapshot.files || {})
+        const filesInSnapshot = Object.entries(
+          await snapshotManager.getSnapshotFiles(item.snapshot.id),
+        )
           .filter(([, fileData]) => !fileData.deleted) // Filter out deleted files
           .map(([relativePath]) => relativePath); // Get relative paths
 
@@ -1159,58 +1099,37 @@ function registerTreeViewCommands({
       const { snapshot } = item;
       log(`showChangedFilesInSnapshot: snapshotId=${snapshot.id}`);
 
-      // BUGFIX: We need to check if files were actually deleted in THIS snapshot
-      // Find the previous snapshot to compare against
-      const allSnapshots = snapshotManager.getSnapshots();
-      const currentIndex = allSnapshots.findIndex((s) => s.id === snapshot.id);
-      const previousSnapshot =
-        currentIndex > 0 ? allSnapshots[currentIndex - 1] : null;
+      let files: SnapshotFiles;
+      try {
+        files = await snapshotManager.getSnapshotFiles(snapshot.id);
+      } catch (error: unknown) {
+        const message = error instanceof Error ? error.message : String(error);
+        log(`showChangedFilesInSnapshot: ${message}`);
+        vscode.window.showErrorMessage(
+          `Could not read the files of this snapshot: ${message}`,
+        );
+        return;
+      }
 
+      const kinds = {
+        added: { sign: '+', description: 'Added', status: 'A' },
+        modified: { sign: '~', description: 'Modified', status: 'M' },
+        deleted: { sign: '-', description: 'Deleted', status: 'D' },
+      } as const;
       const changedFiles: {
         label: string;
         description: string;
         relativePath: string;
         status: 'A' | 'M' | 'D';
       }[] = [];
-
-      for (const [relativePath, fileData] of Object.entries(
-        snapshot.files || {},
-      )) {
-        // BUGFIX: Only show deleted files if they were deleted in THIS snapshot
-        if (fileData.deleted) {
-          // Check if the file exists in the previous snapshot and wasn't already deleted
-          if (
-            !previousSnapshot ||
-            !previousSnapshot.files[relativePath] ||
-            !previousSnapshot.files[relativePath].deleted
-          ) {
-            // This file was deleted in the current snapshot
-            changedFiles.push({
-              label: `- ${relativePath}`,
-              description: 'Deleted',
-              relativePath,
-              status: 'D',
-            });
-          } else {
-            // File was already deleted in a previous snapshot, don't show it
-            logVerbose(
-              `Filtering out previously deleted file: ${relativePath}`,
-            );
-          }
-        } else if (fileData.diff) {
+      for (const [relativePath, file] of Object.entries(files)) {
+        if (file.status !== 'unchanged') {
+          const { sign, description, status } = kinds[file.status];
           changedFiles.push({
-            label: `~ ${relativePath}`,
-            description: 'Modified',
+            label: `${sign} ${relativePath}`,
+            description,
             relativePath,
-            status: 'M',
-          });
-        } else if (fileData.content && !fileData.baseSnapshotId) {
-          // File has full content and no base reference, likely new
-          changedFiles.push({
-            label: `+ ${relativePath}`,
-            description: 'Added',
-            relativePath,
-            status: 'A',
+            status,
           });
         }
       }

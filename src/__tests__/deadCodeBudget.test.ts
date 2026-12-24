@@ -23,7 +23,7 @@ const { ESLint } = require('eslint') as {
   ESLint: new (options: { cwd: string }) => EslintApi;
 };
 
-const LINT_WARNING_CEILING = 449;
+const LINT_WARNING_CEILING = 345;
 const repoRoot = path.join(__dirname, '..', '..');
 
 describe('lint budget', () => {

@@ -15,14 +15,12 @@ permissions:
   contents: read
 
 jobs:
-  # `codelapse-core` is declared as a semver range (`^0.9.6`) in the root package
-  # and in cli/, so `npm ci` installs the published core from the registry and
-  # nothing links this checkout's shared/ directory any more. Consequence worth
-  # knowing: the extension and cli jobs below now run against a release rather
-  # than against shared/src. The `shared` job is therefore the only place a
-  # change under shared/src is built and tested before it is published, and a
-  # change there that never gets published will not be exercised by the other
-  # two jobs -- they will keep testing the last release.
+  # `codelapse-core` is declared as a semver range (`^0.9.6`) in cli/, so
+  # `npm ci` installs the published core from the registry and nothing links this
+  # checkout's shared/ directory any more. Consequence worth knowing: the cli job
+  # below runs against a release rather than against shared/src. The `shared` job
+  # is therefore the only place a change under shared/src is built and tested
+  # before it is published. The extension uses the Odin program in native/.
   #
   # These were `file:` links until 0.9.6. npm does not rewrite a `file:`
   # specifier when it packs, so the published manifest points at a directory
@@ -84,12 +82,6 @@ jobs:
           node-version: '20'
       - name: Install dependencies
         run: npm ci
-      - name: Report which core the steps below load
-        # Informational, not a gate: Compile and Test below fail loudly if the
-        # install is missing. Printing the resolved entry point makes "which core
-        # did this run test?" answerable from the log alone -- it must be the
-        # registry copy under node_modules, never this checkout's shared/.
-        run: node -e "console.log('codelapse-core ->', require.resolve('codelapse-core'))"
       - name: Lint
         # `set -o pipefail` is load-bearing. The default shell for `run:` is
         # `bash -e {0}`, which has no pipefail, so this pipeline's status was
@@ -124,7 +116,10 @@ jobs:
         # manifest: a malformed `contributes` block, a command with no
         # registration or a missing icon fails here rather than at publish
         # time. This runs `vscode:prepublish`, so it re-runs the type-check and
-        # the production esbuild on top of the Compile step above.
+        # the production esbuild on top of the Compile step above. The program
+        # is not in this one; native-release.yml makes the real packages.
+        env:
+          CODELAPSE_PACK: none
         run: npx vsce package --no-dependencies --out /tmp/codelapse.vsix
 
   cli:

@@ -39,3 +39,13 @@ security-reports/*.csv
 # .git/info/exclude and a nested .gitignore, neither of which is versioned, so
 # a fresh clone would otherwise see the whole tree as untracked.
 .superpowers/
+# The Odin program, built in place.
+native/codelapse/codelapse
+native/codelapse/codelapse.exe
+native/codelapse/codelapse.pdb
+native/codelapse/codelapse-test*
+# Packages made by native/npm/pack.mjs.
+native/npm/out/
+# Packages made by native/vsix/pack.mjs, and the program while it makes them.
+native/vsix/out/
+/bin/

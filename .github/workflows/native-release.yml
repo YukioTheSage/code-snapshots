@@ -1,0 +1,105 @@
+name: Odin packages
+
+# Builds the program for every system and makes the npm packages and those of
+# the VS Code extension. Publishes nothing: the files are attached to the run, for a person to check and publish.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  ODIN_VERSION: dev-2026-12
+
+jobs:
+  program:
+    strategy:
+      matrix:
+        include:
+          - system: linux-x64
+            os: ubuntu-24.04
+            target: linux_amd64
+            archive: odin-linux-amd64-dev-2026-12.tar.gz
+            sha256: ba6a84b22abf05827792352b859a573ddca5c25c7fd1743ca9194609b11fec01
+          - system: linux-arm64
+            os: ubuntu-24.04-arm
+            target: linux_arm64
+            archive: odin-linux-arm64-dev-2026-12.tar.gz
+            sha256: 5355be842234b095c9ba3389f41f269aa8f207046b0027de263fec18f106d935
+          - system: darwin-arm64
+            os: macos-15
+            target: darwin_arm64
+            archive: odin-macos-arm64-dev-2026-12.tar.gz
+            sha256: bb143e9cfcab34212fe431d40d8b728d75e6d1fd6491d7c0fa91cf97e07ec1fe
+          # Odin has no download for these Macs, but the other one can build
+          # for them, and can run the result.
+          - system: darwin-x64
+            os: macos-15
+            target: darwin_amd64
+            archive: odin-macos-arm64-dev-2026-12.tar.gz
+            sha256: bb143e9cfcab34212fe431d40d8b728d75e6d1fd6491d7c0fa91cf97e07ec1fe
+          - system: win32-x64
+            os: windows-2025
+            target: windows_amd64
+            archive: odin-windows-amd64-dev-2026-12.zip
+            sha256: d2eb99e47200927217e45a7be8de807178bf635111ff43041795290fa2ddaea8
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Odin
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -sSfLO "https://github.com/odin-lang/Odin/releases/download/$ODIN_VERSION/${{ matrix.archive }}"
+          echo "${{ matrix.sha256 }}  ${{ matrix.archive }}" | shasum -a 256 -c -
+          mkdir odin
+          case "${{ matrix.archive }}" in
+            *.zip) 7z x -oodin "${{ matrix.archive }}" > /dev/null ;;
+            *) tar -xzf "${{ matrix.archive }}" -C odin ;;
+          esac
+          dirname "$(find "$PWD/odin" -name odin -type f -o -name odin.exe | head -1)" >> "$GITHUB_PATH"
+      - name: Build
+        run: |
+          version=$(node -p "require('./native/npm/version.json').version")
+          odin build native/codelapse -o:speed -target:${{ matrix.target }} \
+            -define:VERSION="$version" -out:native/codelapse/codelapse.exe \
+            ${{ startsWith(matrix.system, 'linux') && '-extra-linker-flags:"-static"' || '' }}
+      - name: Test
+        working-directory: native/codelapse
+        env:
+          CODELAPSE_BIN: codelapse.exe
+        run: node --test test/*.test.mjs
+      - name: Pack
+        run: |
+          node native/npm/pack.mjs program ${{ matrix.system }} native/codelapse/codelapse.exe
+          mkdir direct
+          cp native/npm/out/codelapse-cli-${{ matrix.system }}/codelapse* direct/
+          tar -czf native/npm/out/codelapse-${{ matrix.system }}.tar.gz -C direct .
+          npm ci
+          node native/vsix/pack.mjs ${{ matrix.system }} native/codelapse/codelapse.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.system }}
+          path: |
+            native/npm/out/*.tgz
+            native/npm/out/*.tar.gz
+            native/vsix/out/*.vsix
+
+  launcher:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: node native/npm/pack.mjs launcher
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher
+          path: native/npm/out/*.tgz

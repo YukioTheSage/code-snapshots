@@ -69,21 +69,23 @@ suite("CodeLapse Integration", function () {
     assert.ok(outcome.snapshot, "outcome has no snapshot object");
     assert.ok(outcome.snapshot.id, "snapshot has no id");
 
-    const snapshotsOnDisk = fs.existsSync(SNAP_DIR)
-      ? fs.readdirSync(SNAP_DIR).filter((d) => d.startsWith("snapshot-"))
-      : [];
-    assert.ok(
-      snapshotsOnDisk.length > 0,
-      `no snapshot-* directory under ${SNAP_DIR} (exists: ${fs.existsSync(SNAP_DIR)})`,
+    const saved = path.join(
+      SNAP_DIR,
+      "store",
+      "snapshots",
+      `${outcome.snapshot.id}.json`,
     );
+    assert.ok(fs.existsSync(saved), `${saved} was not written`);
   });
 
   test("getSnapshots lists the created snapshot", async () => {
     const snapshots: any[] = await api.getSnapshots();
     const found = snapshots.find((s) => s.description === "IT-snapshot-1");
     assert.ok(found, "snapshot 'IT-snapshot-1' not in list");
-    const count = found.filesCount ?? Object.keys(found.files ?? {}).length ?? 0;
-    assert.ok(count > 0, "listed snapshot has no files recorded");
+    const files = await api.testHooks.snapshotManager.getSnapshotFiles(
+      found.id,
+    );
+    assert.ok(files["src/app.ts"], "listed snapshot has no files recorded");
   });
 
   test("duplicate takeSnapshot creates unique ids", async () => {

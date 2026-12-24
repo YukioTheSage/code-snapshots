@@ -1,5 +1,6 @@
 import * as vscode from 'vscode';
-import { SnapshotManager } from './snapshotManager'; // Import Snapshot interface if needed
+import { ProgramEngine } from './engine';
+import { SnapshotManager } from './snapshotManager';
 import { SnapshotQuickPick } from './ui/quickPick'; // Import new QuickPick UI
 import { SnapshotTreeDataProvider, SnapshotType } from './ui/treeView';
 import { FilterStatusBar } from './ui/filterStatusBar';
@@ -13,7 +14,7 @@ import { SnapshotContentProvider } from './snapshotContentProvider'; // Import t
 import { registerCommands, CommandDependencies } from './commands'; // Import the new command registration function and interface
 import { ChangeNotifier } from './changeNotifier'; // Import the new notifier class
 import { GitExtension, API as GitAPI } from './types/git.d'; // Import Git API types
-import { getUxSettings } from './config'; // Import config helper
+import { getProgramSettings, getUxSettings } from './config';
 import { CredentialsManager } from './services/credentialsManager';
 import { SemanticSearchService } from './services/semanticSearchService';
 import { SemanticSearchWebview } from './ui/semanticSearchWebview';
@@ -23,28 +24,6 @@ import { CliConnectorService } from './services/cliConnectorService';
 // --- Snapshot Content Provider Removed ---
 // The class definition previously here has been moved to src/snapshotContentProvider.ts
 // --- End Snapshot Content Provider Removed ---
-
-/**
- * Retention for a window that is opening, guarded so it cannot take the rest
- * of activation down with it.
- *
- * This is the first thing activation does that deletes anything, and the
- * storage layer rethrows every deletion failure except "not found" -- a file
- * lock on Windows or a symlink it refuses to follow is enough. Retention is
- * best-effort everywhere else, so a prune that cannot complete reports itself
- * and lets the status bar, the tree views and every command be created.
- */
-export async function enforceStartupRetention(
-  snapshotManager: SnapshotManager,
-): Promise<void> {
-  try {
-    await snapshotManager.enforceSnapshotSizeLimitOnActivation();
-  } catch (error) {
-    log(
-      `Size retention at activation failed for ${snapshotManager.getStoreDirectory()}: ${error}`,
-    );
-  }
-}
 
 export async function activate(context: vscode.ExtensionContext) {
   // Make activate async
@@ -86,12 +65,33 @@ export async function activate(context: vscode.ExtensionContext) {
 
     // Initialize core components
     log('Initializing SnapshotManager...'); // Use logger
-    const snapshotManager = new SnapshotManager(gitApi); // Pass Git API
-    // A store can already be over the configured size when the window opens,
-    // and nothing else revisits it until the next take. Guarded: a prune that
-    // cannot complete must not stop the rest of activation.
-    await enforceStartupRetention(snapshotManager);
-
+    const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
+    const snapshotManager = new SnapshotManager(
+      workspaceRoot
+        ? new ProgramEngine(workspaceRoot, getProgramSettings)
+        : null,
+    );
+    context.subscriptions.push(
+      snapshotManager,
+      vscode.workspace.onDidChangeConfiguration((event) => {
+        const changed = [
+          'snapshotLocation',
+          'maxSnapshots',
+          'maxSnapshotStoreBytes',
+          'git.addCommitInfo',
+        ].some((key) => event.affectsConfiguration(`vscode-snapshots.${key}`));
+        if (changed) {
+          snapshotManager.reloadSettings().catch((error) => {
+            const message =
+              error instanceof Error ? error.message : String(error);
+            log(`Could not use the changed settings: ${message}`);
+            vscode.window.showErrorMessage(
+              `CodeLapse could not use the changed settings: ${message}`,
+            );
+          });
+        }
+      }),
+    );
     log('Initializing StatusBarController...'); // Use logger
     const statusBarController = new StatusBarController(snapshotManager);
 

@@ -3,79 +3,13 @@ import { registerCommands } from '../commands';
 import * as vscode from 'vscode';
 import * as path from 'path';
 
-jest.mock('codelapse-core', () => ({
-  GitignoreParser: jest.fn().mockImplementation(() => ({
-    getExcludeGlobPattern: () => '**/out/**,**/node_modules/**',
-    getNegatedGlobs: () => [],
-    // The real parser normalises separators internally, so the mock must too:
-    // these called with the platform's native path separator.
-    shouldIgnore: (relativePath: string) => {
-      const normalized = relativePath.replace(/\\/g, '/');
-      return (
-        normalized.startsWith('out/') || normalized.startsWith('node_modules/')
-      );
-    },
-  })),
-}));
-
 const ROOT = process.platform === 'win32' ? 'C:\\ws' : '/ws';
 
 describe('listSelectableFiles', () => {
-  it('excludes paths the snapshot engine would refuse to include', async () => {
-    (vscode.workspace as any).findFiles = jest
-      .fn()
-      .mockResolvedValue([
-        vscode.Uri.file(`${ROOT}/src/a.ts`),
-        vscode.Uri.file(`${ROOT}/out/a.js`),
-        vscode.Uri.file(`${ROOT}/node_modules/pkg/index.js`),
-        vscode.Uri.file(`${ROOT}/README.md`),
-      ]);
-
-    const files = await listSelectableFiles(ROOT);
-
-    // The bug: the picker offered out/ and node_modules/ files, which
-    // takeSnapshotInternal then filtered out, producing a snapshot that
-    // contained none of the user's selections.
-    expect(files).toEqual(['README.md', path.join('src', 'a.ts')]);
-  });
-
-  it('returns paths in the separator the engine matches against', async () => {
-    (vscode.workspace as any).findFiles = jest
-      .fn()
-      .mockResolvedValue([vscode.Uri.file(`${ROOT}/src/deep/b.ts`)]);
-
-    const files = await listSelectableFiles(ROOT);
-
-    // The engine matches the selection set against `path.relative(...)`, which
-    // uses the platform separator. Returning forward slashes here looks tidier
-    // and drops every selection on Windows, emptying the snapshot.
-    expect(files).toEqual([path.join('src', 'deep', 'b.ts')]);
-    expect(files).toEqual([path.relative(ROOT, `${ROOT}/src/deep/b.ts`)]);
-  });
-
-  it('returns an empty list when nothing is selectable', async () => {
-    (vscode.workspace as any).findFiles = jest
-      .fn()
-      .mockResolvedValue([vscode.Uri.file(`${ROOT}/out/a.js`)]);
-
-    expect(await listSelectableFiles(ROOT)).toEqual([]);
-  });
-
-  it('produces keys the engine lookup will find', () => {
-    // The engine's selective filter is
-    // `selectedPathsSet.has(path.relative(workspaceRoot, fileUri.fsPath))`.
-    // Reproducing that lookup here is the only thing that catches a separator
-    // contract mismatch, which is invisible on POSIX and fatal on Windows.
-    const workspaceRoot = ROOT;
-    const fileUri = vscode.Uri.file(`${ROOT}/src/a.ts`);
-    (vscode.workspace as any).findFiles = jest
-      .fn()
-      .mockResolvedValue([fileUri]);
-    const engineKey = path.relative(workspaceRoot, fileUri.fsPath);
-
-    return listSelectableFiles(workspaceRoot).then((files) => {
-      expect(new Set(files).has(engineKey)).toBe(true);
-    });
+  it('offers the files the program would save', async () => {
+    const ask = jest.fn().mockResolvedValue({ matches: ['README.md', 'a.ts'] });
+    expect(await listSelectableFiles({ ask })).toEqual(['README.md', 'a.ts']);
+    expect(ask).toHaveBeenCalledWith('testAutoSnapshotRule', { pattern: '**' });
   });
 });
 
@@ -90,7 +24,7 @@ describe('Take Snapshot & Restore', () => {
     takeOutcome: unknown,
     options: {
       visibleTextEditors?: unknown[];
-      protectiveOutcome?: unknown;
+      backupId?: string;
       onProgress?: (message: string) => void;
     } = {},
   ) {
@@ -158,36 +92,26 @@ describe('Take Snapshot & Restore', () => {
     ];
 
     const applySnapshotRestore = jest.fn().mockResolvedValue({
-      success: true,
-      restored: ['a.ts'],
+      restored: 1,
+      deleted: 0,
       skipped: [],
-      refusedDeletions: [],
-      deleted: [],
+      backupId: 'backupId' in options ? options.backupId : 'snapshot-backup',
       divergentBuffers: [],
+      selective: false,
     });
-
-    const takeSnapshot = jest.fn().mockResolvedValue(
-      options.protectiveOutcome ?? {
-        created: true,
-        snapshot: { id: 'snapshot-backup' },
-      },
-    );
 
     const snapshot = {
       id: 'snap-1',
       timestamp: 1000,
       description: 'one',
-      files: { 'a.ts': { content: 'x' } },
     };
 
     const snapshotManager = {
       getSnapshotById: () => snapshot,
-      takeSnapshot,
       getWorkspaceRoot: () => ROOT,
       calculateRestoreChanges: async () => [
         { label: 'a.ts', description: '', relativePath: 'a.ts', status: 'M' },
       ],
-      getUnrecoverableFilesFor: () => [],
       applySnapshotRestore,
       getSnapshots: () => [snapshot],
       isSnapshotActive: () => false,
@@ -211,7 +135,6 @@ describe('Take Snapshot & Restore', () => {
     return {
       handlers,
       applySnapshotRestore,
-      takeSnapshot,
       executeCommand,
       warning: vscode.window.showWarningMessage as jest.Mock,
     };
@@ -251,7 +174,9 @@ describe('Take Snapshot & Restore', () => {
 
     await handlers['vscode-snapshots.jumpToSnapshot']('snap-1');
 
-    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1');
+    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1', {
+      backup: true,
+    });
   });
 
   it('treats a dismissed dialog as cancel, not as consent', async () => {
@@ -285,60 +210,20 @@ describe('Take Snapshot & Restore', () => {
     await handlers['vscode-snapshots.jumpToSnapshot']('snap-1');
 
     // Failing closed must not fail always.
-    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1');
-  });
-  it('takes a protective snapshot before a restore with no dirty editors', async () => {
-    const { handlers, applySnapshotRestore, takeSnapshot } = buildHarness(
-      undefined,
-      { visibleTextEditors: [] },
-    );
-
-    await handlers['vscode-snapshots.jumpToSnapshot']('snap-1');
-
-    // Without unsaved buffers the command used to restore straight over the
-    // on-disk state, which no later Ctrl+Z can bring back.
-    expect(takeSnapshot).toHaveBeenCalledTimes(1);
-    expect(takeSnapshot.mock.calls[0][1]).toMatchObject({
-      tags: expect.arrayContaining(['backup']),
+    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1', {
+      backup: true,
     });
-    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1');
   });
-
-  it('still restores when the protective snapshot has nothing to record', async () => {
-    const { handlers, applySnapshotRestore, takeSnapshot } = buildHarness(
-      undefined,
-      {
-        visibleTextEditors: [],
-        protectiveOutcome: { created: false, reason: 'no-changes' },
-      },
-    );
-
-    await handlers['vscode-snapshots.jumpToSnapshot']('snap-1');
-
-    // The pre-restore state is already the newest snapshot, so nothing can be
-    // lost and the restore is not blocked.
-    expect(takeSnapshot).toHaveBeenCalled();
-    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1');
-  });
-
-  it('does not claim to be backing up before it has', async () => {
-    const progressMessages: string[] = [];
-    const { handlers, takeSnapshot } = buildHarness(undefined, {
+  it('asks for a backup, and names it afterwards', async () => {
+    const { handlers, applySnapshotRestore } = buildHarness(undefined, {
       visibleTextEditors: [],
-      onProgress: (message) => progressMessages.push(message),
     });
 
     await handlers['vscode-snapshots.jumpToSnapshot']('snap-1');
 
-    expect(progressMessages).not.toContain('Backing up current state...');
-    const snapshotMessageIndex = progressMessages.findIndex((message) =>
-      message.includes('snapshot-backup'),
-    );
-    const restoreFilesIndex = progressMessages.indexOf('Restoring files...');
-    expect(snapshotMessageIndex).toBeGreaterThanOrEqual(0);
-    expect(snapshotMessageIndex).toBeLessThan(restoreFilesIndex);
-    expect(takeSnapshot).toHaveBeenCalled();
-
+    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1', {
+      backup: true,
+    });
     const information = vscode.window.showInformationMessage as jest.Mock;
     expect(
       information.mock.calls.some(([message]) =>
@@ -348,7 +233,7 @@ describe('Take Snapshot & Restore', () => {
   });
 
   it('undo restore restores the backup snapshot', async () => {
-    const { handlers, takeSnapshot, executeCommand } = buildHarness(undefined, {
+    const { handlers, executeCommand } = buildHarness(undefined, {
       visibleTextEditors: [],
     });
     (
@@ -360,7 +245,6 @@ describe('Take Snapshot & Restore', () => {
     // selection it resolved with reach its dispatch.
     await Promise.resolve();
 
-    expect(takeSnapshot).toHaveBeenCalled();
     // The action now routes through the dedicated command rather than opening
     // the backup snapshot directly.
     expect(executeCommand).toHaveBeenCalledWith('vscode-snapshots.undoRestore');
@@ -376,17 +260,15 @@ describe('Take Snapshot & Restore', () => {
   });
 
   it('undoRestore reports nothing to undo after a restore that made no backup', async () => {
-    // A restore that leaves the workspace as the newest snapshot already
-    // records it takes no backup, so it has no undo of its own. Answering with
+    // A restore without a backup has no undo of its own. Answering with
     // the backup an *earlier* restore left behind would send the user to an
     // unrelated snapshot.
     const first = buildHarness(undefined, { visibleTextEditors: [] });
     await first.handlers['vscode-snapshots.jumpToSnapshot']('snap-1');
-    expect(first.takeSnapshot).toHaveBeenCalled();
 
     const second = buildHarness(undefined, {
       visibleTextEditors: [],
-      protectiveOutcome: { created: false, reason: 'no-changes' },
+      backupId: undefined,
     });
     await second.handlers['vscode-snapshots.jumpToSnapshot']('snap-1');
 
