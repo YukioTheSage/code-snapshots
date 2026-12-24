@@ -134,9 +134,9 @@ make_dirs :: proc(path: string) -> Fs_Error {
 
 // Writes a small file so that a reader sees the old or the new version, never
 // a mix, and the new version survives a power cut.
-write_file_safely :: proc(path: string, data: []u8, tmp_dir: string) -> Fs_Error {
+write_file_safely :: proc(path: string, data: []u8, tmp_dir: string, mode: u32 = 0) -> Fs_Error {
 	tmp := strings.concatenate({tmp_dir, "/", random_name()})
-	if err := fs_write(tmp, data, 0, .Full); err != .None {
+	if err := fs_write(tmp, data, mode, .Full); err != .None {
 		fs_remove(tmp)
 		return err
 	}

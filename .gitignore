@@ -44,3 +44,5 @@ native/codelapse/codelapse
 native/codelapse/codelapse.exe
 native/codelapse/codelapse.pdb
 native/codelapse/codelapse-test*
+# Packages made by native/npm/pack.mjs.
+native/npm/out/

@@ -20,77 +20,126 @@ Edit :: enum u8 {
 	Insert,
 }
 
-unified_diff :: proc(path, old, new: string) -> string {
+Line_Diff :: struct {
+	old, new:           []string,
+	// The last line has no line break. It differs from one that has.
+	old_open, new_open: bool,
+	edits:              []Edit,
+}
+
+diff_texts :: proc(old, new: string, ignore_whitespace := false) -> (diff: Line_Diff) {
 	split :: proc(text: string) -> []string {
 		return strings.split(strings.trim_suffix(text, "\n"), "\n") if text != "" else nil
 	}
-	a, b := split(old), split(new)
-	// The last line differs when only one side ends with a line break.
-	old_open, new_open := old != "" && !strings.has_suffix(old, "\n"), new != "" && !strings.has_suffix(new, "\n")
-	edits := diff_lines(a, b, old_open, new_open)
+	diff.old, diff.new = split(old), split(new)
+	diff.old_open = old != "" && !strings.has_suffix(old, "\n")
+	diff.new_open = new != "" && !strings.has_suffix(new, "\n")
+	if !ignore_whitespace {
+		diff.edits = diff_lines(diff.old, diff.new, diff.old_open, diff.new_open)
+		return
+	}
+	squeeze :: proc(lines: []string) -> []string {
+		squeezed := make([]string, len(lines))
+		for line, i in lines {
+			squeezed[i] = strings.join(strings.fields(line), " ")
+		}
+		return squeezed
+	}
+	diff.edits = diff_lines(squeeze(diff.old), squeeze(diff.new), false, false)
+	return
+}
 
+count_changed_lines :: proc(old, new: string) -> (added, removed: i64) {
+	for edit in diff_texts(old, new).edits {
+		added += i64(edit == .Insert)
+		removed += i64(edit == .Delete)
+	}
+	return
+}
+
+// Changes that are close together, with the lines around them.
+Hunk :: struct {
+	edits:                []Edit,
+	// The first line of each side, counted from 0.
+	old, new:             int,
+	old_count, new_count: int,
+}
+
+// Where next_hunk goes on.
+Hunk_Place :: struct {
+	edit, old, new: int,
+}
+
+next_hunk :: proc(diff: Line_Diff, at: ^Hunk_Place, around: int) -> (hunk: Hunk, ok: bool) {
+	first := at^
+	edits := diff.edits
+	for at.edit < len(edits) && edits[at.edit] == .Same {
+		at^ = {at.edit + 1, at.old + 1, at.new + 1}
+	}
+	if at.edit == len(edits) {
+		return
+	}
+	lead := min(around, at.edit - first.edit)
+	// A hunk ends at a run of unchanged lines too long to bridge.
+	end, same := at.edit, 0
+	for i := at.edit; i < len(edits) && same <= around * 2; i += 1 {
+		if edits[i] == .Same {
+			same += 1
+		} else {
+			same = 0
+			end = i + 1
+		}
+	}
+	hunk = {
+		edits = edits[at.edit - lead:min(end + around, len(edits))],
+		old   = at.old - lead,
+		new   = at.new - lead,
+	}
+	for edit in hunk.edits {
+		hunk.old_count += int(edit != .Insert)
+		hunk.new_count += int(edit != .Delete)
+	}
+	at^ = {at.edit - lead + len(hunk.edits), hunk.old + hunk.old_count, hunk.new + hunk.new_count}
+	return hunk, true
+}
+
+// Line numbers as diff prints them: from 1, or the line before an empty side.
+hunk_starts :: proc(hunk: Hunk) -> (old, new: int) {
+	return hunk.old + int(hunk.old_count > 0), hunk.new + int(hunk.new_count > 0)
+}
+
+unified_diff :: proc(path, old, new: string) -> string {
+	diff := diff_texts(old, new)
 	out := strings.builder_make()
 	fmt.sbprintf(&out, "Index: %s\n", path)
 	strings.write_string(&out, "===================================================================\n")
 	fmt.sbprintf(&out, "--- %s\n+++ %s\n", path, path)
-
-	i, x, y := 0, 0, 0
-	for i < len(edits) {
-		if edits[i] == .Same {
-			i, x, y = i + 1, x + 1, y + 1
-			continue
+	write_line :: proc(out: ^strings.Builder, mark: u8, lines: []string, i: int, open: bool) {
+		strings.write_byte(out, mark)
+		strings.write_string(out, lines[i])
+		strings.write_byte(out, '\n')
+		if open && i == len(lines) - 1 {
+			strings.write_string(out, "\\ No newline at end of file\n")
 		}
-		lead := min(DIFF_CONTEXT, x)
-		for back in 1 ..= lead {
-			if i - back < 0 || edits[i - back] != .Same {
-				lead = back - 1
-				break
-			}
-		}
-		// A hunk ends at a run of unchanged lines too long to bridge.
-		end, same := i, 0
-		for j := i; j < len(edits) && same <= DIFF_CONTEXT * 2; j += 1 {
-			if edits[j] == .Same {
-				same += 1
-			} else {
-				same = 0
-				end = j + 1
-			}
-		}
-		stop := min(end + DIFF_CONTEXT, len(edits))
-		old_count, new_count := lead, lead
-		for edit in edits[i:stop] {
-			old_count += int(edit != .Insert)
-			new_count += int(edit != .Delete)
-		}
-		old_start := x - lead + 1 if old_count > 0 else x - lead
-		new_start := y - lead + 1 if new_count > 0 else y - lead
-		fmt.sbprintf(&out, "@@ -%d,%d +%d,%d @@\n", old_start, old_count, new_start, new_count)
-		write_line :: proc(out: ^strings.Builder, mark: u8, lines: []string, i: int, open: bool) {
-			strings.write_byte(out, mark)
-			strings.write_string(out, lines[i])
-			strings.write_byte(out, '\n')
-			if open && i == len(lines) - 1 {
-				strings.write_string(out, "\\ No newline at end of file\n")
-			}
-		}
-		for k in 0 ..< lead {
-			write_line(&out, ' ', a, x - lead + k, false)
-		}
-		for edit in edits[i:stop] {
+	}
+	at: Hunk_Place
+	for hunk in next_hunk(diff, &at, DIFF_CONTEXT) {
+		old_start, new_start := hunk_starts(hunk)
+		fmt.sbprintf(&out, "@@ -%d,%d +%d,%d @@\n", old_start, hunk.old_count, new_start, hunk.new_count)
+		x, y := hunk.old, hunk.new
+		for edit in hunk.edits {
 			switch edit {
 			case .Same:
-				write_line(&out, ' ', b, y, new_open)
+				write_line(&out, ' ', diff.new, y, diff.new_open)
 				x, y = x + 1, y + 1
 			case .Delete:
-				write_line(&out, '-', a, x, old_open)
+				write_line(&out, '-', diff.old, x, diff.old_open)
 				x += 1
 			case .Insert:
-				write_line(&out, '+', b, y, new_open)
+				write_line(&out, '+', diff.new, y, diff.new_open)
 				y += 1
 			}
 		}
-		i = stop
 	}
 	return strings.to_string(out)
 }

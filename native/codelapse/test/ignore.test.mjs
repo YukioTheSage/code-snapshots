@@ -29,7 +29,8 @@ function gitKeeps(w) {
 
 function saved(w) {
   const { files } = w.ok('files', 'list', w.create());
-  return files.map((f) => f.path);
+  // What an earlier rule let in is listed as deleted.
+  return files.filter((f) => f.status !== 'deleted').map((f) => f.path);
 }
 
 function compare(w, about) {

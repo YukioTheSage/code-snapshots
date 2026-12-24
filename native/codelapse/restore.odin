@@ -27,6 +27,8 @@ Restore_Options :: struct {
 	backup:       bool,
 	files:        []string,
 	has_files:    bool,
+	// Only find out what would change.
+	dry_run:      bool,
 }
 
 Restore_Result :: struct {
@@ -34,6 +36,8 @@ Restore_Result :: struct {
 	deleted:   int,
 	skipped:   [dynamic]Skipped,
 	backup_id: string,
+	// Only for a dry run.
+	changes:   Comparison,
 }
 
 File_State :: struct {
@@ -68,6 +72,8 @@ Journal :: struct {
 	created:  []New_Folder `json:"created"`,
 	// Other folders that did not exist before, deepest last.
 	folders:  []string `json:"folders"`,
+	// Set when the changes are to become a git commit: the commit before it.
+	head:     string `json:"head,omitempty"`,
 }
 
 Restore :: struct {
@@ -81,6 +87,8 @@ Restore :: struct {
 	writes:  [dynamic]Change,
 	// Paths in deletes, for quick lookup.
 	leaving: map[string]struct{},
+	// List the files in missing folders one by one.
+	by_file: bool,
 	folders: [dynamic]string,
 	seen:    map[string]struct{},
 	mutex:   sync.Mutex,
@@ -103,6 +111,16 @@ restore_snapshot :: proc(store: ^Store, config: Config, target_id: string, opts:
 	r := Restore {
 		store  = store,
 		target = target,
+		by_file = opts.dry_run,
+	}
+	// Only a restore of everything brings the workspace to the snapshot. After
+	// one of a selective snapshot it is at none, and after one of some files
+	// it is as much at the last one as before.
+	current := Current{target.id, target.sequence}
+	if len(opts.files) > 0 {
+		current = store.current
+	} else if target.is_selective {
+		current = {}
 	}
 	for skipped in target.skipped {
 		append(&r.result.skipped, skipped)
@@ -119,42 +137,61 @@ restore_snapshot :: proc(store: ^Store, config: Config, target_id: string, opts:
 	}
 	plan_writes(&r) or_return
 	check_stored(&r) or_return
+	if opts.dry_run {
+		for change in r.writes {
+			append(&r.result.changes.added if change.before.kind == .None else &r.result.changes.modified, change.path)
+		}
+		for change in r.deletes {
+			append(&r.result.changes.deleted, change.path)
+		}
+		return r.result, nil
+	}
 	keep_unsaved_work(&r, config, opts.backup) or_return
 
 	if len(r.deletes) + len(r.writes) + len(r.created) == 0 {
-		set_current(store, {target.id, target.sequence}) or_return
+		set_current(store, current) or_return
 		return r.result, nil
 	}
-	journal := Journal {
-		target   = target.id,
-		previous = store.current,
-		deletes  = r.deletes[:],
-		writes   = r.writes[:],
-		created  = r.created[:],
-		folders  = r.folders[:],
-	}
-	data, _ := json.marshal(journal)
-	path := store_path(store, "restore.journal")
-	if fs_err := write_file_safely(path, data, store_path(store, "tmp")); fs_err != .None {
-		return {}, errorf("Nothing was changed. The restore could not be prepared: %s", fs_error_text(fs_err))
-	}
-	crash_point()
-	apply_err := apply_changes(&r)
-	if apply_err == nil {
-		apply_err = set_current(store, {target.id, target.sequence})
-	}
-	if apply_err != nil {
-		reason := apply_err.(string)
-		if undo_err := undo_restore(store, &journal); undo_err != nil {
-			return {}, errorf("The restore failed: %s. %s", reason, undo_err.(string))
-		}
-		return {}, errorf("The restore failed and was undone: %s", reason)
+	journal := carry_out(&r) or_return
+	if current_err := set_current(store, current); current_err != nil {
+		return {}, undo_failed(store, &journal, current_err.(string))
 	}
 	crash_point()
 	remove_journal(store) or_return
 	r.result.restored = r.files
 	r.result.deleted = len(r.deletes)
 	return r.result, nil
+}
+
+// Makes the planned changes, or none of them. The journal stays, so that what
+// comes next can still undo them.
+carry_out :: proc(r: ^Restore, head := "") -> (journal: Journal, err: Error) {
+	journal = {
+		target   = r.target.id,
+		previous = r.store.current,
+		deletes  = r.deletes[:],
+		writes   = r.writes[:],
+		created  = r.created[:],
+		folders  = r.folders[:],
+		head     = head,
+	}
+	data, _ := json.marshal(journal)
+	path := store_path(r.store, "restore.journal")
+	if fs_err := write_file_safely(path, data, store_path(r.store, "tmp")); fs_err != .None {
+		return {}, errorf("Nothing was changed. The restore could not be prepared: %s", fs_error_text(fs_err))
+	}
+	crash_point()
+	if apply_err := apply_changes(r); apply_err != nil {
+		return {}, undo_failed(r.store, &journal, apply_err.(string))
+	}
+	return journal, nil
+}
+
+undo_failed :: proc(store: ^Store, journal: ^Journal, reason: string) -> Error {
+	if undo_err := undo_restore(store, journal); undo_err != nil {
+		return errorf("The restore failed: %s. %s", reason, undo_err.(string))
+	}
+	return errorf("The restore failed and was undone: %s", reason)
 }
 
 // Restores only some files. Nothing else is looked at and nothing is deleted.
@@ -232,7 +269,7 @@ compare_folders :: proc(r: ^Restore, scan: ^Scan, have: ^Folder, want: Hash, pat
 	if have != nil && have.hash == want {
 		return nil
 	}
-	if have == nil {
+	if have == nil && !r.by_file {
 		if _, err := fs_lstat(join_path(r.store.workspace, path)); err == .Not_Found {
 			want := want
 			append(&r.created, New_Folder{path, hex_text(want[:]), want})
@@ -876,7 +913,16 @@ recover_restore :: proc(store: ^Store) -> Error {
 	if err != .None || json.unmarshal(data, &journal, .JSON) != nil {
 		return errorf("An earlier restore was cut short and %s cannot be read", path)
 	}
+	if journal.head != "" {
+		if _, commit := read_git_head(store.workspace); commit != "" && commit != journal.head {
+			// The commit was made, so the files are as they should be.
+			return remove_journal(store)
+		}
+	}
 	undo_restore(store, &journal) or_return
+	if journal.head != "" {
+		_, _ = run_git(store.workspace, {"reset", "-q"})
+	}
 	warn("An earlier restore of %s was cut short, so its changes were undone.", journal.target)
 	return nil
 }

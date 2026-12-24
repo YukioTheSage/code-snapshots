@@ -52,6 +52,8 @@ Create_Options :: struct {
 	extra:          []string,
 	// Never removed by the cleanup that follows.
 	protect:        string,
+	// Make none when the newest snapshots already hold all of this.
+	if_changed:     bool,
 }
 
 load_snapshots :: proc(store: ^Store) -> Error {
@@ -172,6 +174,11 @@ create_snapshot :: proc(store: ^Store, config: Config, opts: Create_Options) -> 
 	if opts.is_selective && snapshot.file_count == 0 {
 		return {}, errorf("None of the selected files could be saved: %s", scan.skipped[0].path if len(scan.skipped) > 0 else "nothing there")
 	}
+	if opts.if_changed && is_saved_already(store, snapshot) {
+		discard_writer(store)
+		save_manifest(scan)
+		return {}, nil
+	}
 	finish_writer(store) or_return
 	save_record(store, snapshot) or_return
 	append(&store.snapshots, snapshot)
@@ -185,6 +192,38 @@ create_snapshot :: proc(store: ^Store, config: Config, opts: Create_Options) -> 
 		warn("Warning: old snapshots were not cleaned up: %s", prune_err.(string))
 	}
 	return snapshot, nil
+}
+
+// The workspace is at the current snapshot, or else follows the newest one. A
+// selection is compared with the newest snapshot that covers each file.
+is_saved_already :: proc(store: ^Store, snapshot: Snapshot) -> bool {
+	if !snapshot.is_selective {
+		last: ^Snapshot
+		for &other in store.snapshots {
+			if !other.is_selective && (last == nil || last.id != store.current.id) {
+				last = &other
+			}
+		}
+		return last != nil && last.root == snapshot.root
+	}
+	files, err := flatten_tree(store, snapshot.root)
+	if err != nil {
+		return false
+	}
+	selected: for path in snapshot.selected_files {
+		#reverse for &other in store.snapshots {
+			if covers(&other, path) {
+				old, _ := find_entry(store, other.root, path)
+				new, _ := find_entry(store, snapshot.root, path)
+				if old.hash != new.hash || old.kind != new.kind {
+					return false
+				}
+				continue selected
+			}
+		}
+		return false
+	}
+	return len(files) > 0
 }
 
 delete_record :: proc(store: ^Store, id: string) -> Error {
@@ -319,6 +358,18 @@ collect_garbage :: proc(store: ^Store) -> Error {
 	return load_packs(store)
 }
 
+covers :: proc(snapshot: ^Snapshot, path: string) -> bool {
+	if !snapshot.is_selective {
+		return true
+	}
+	for selected in snapshot.selected_files {
+		if is_under(path, selected) {
+			return true
+		}
+	}
+	return false
+}
+
 Comparison :: struct {
 	added:     [dynamic]string,
 	deleted:   [dynamic]string,
@@ -330,17 +381,6 @@ Comparison :: struct {
 // A selective snapshot says nothing about files outside its selection, so
 // only the files both sides cover are compared.
 compare_snapshots :: proc(store: ^Store, a, b: ^Snapshot) -> (result: Comparison, err: Error) {
-	covers :: proc(snapshot: ^Snapshot, path: string) -> bool {
-		if !snapshot.is_selective {
-			return true
-		}
-		for selected in snapshot.selected_files {
-			if is_under(path, selected) {
-				return true
-			}
-		}
-		return false
-	}
 	result.from = flatten_tree(store, a.root) or_return
 	result.to = flatten_tree(store, b.root) or_return
 	for path, old in result.from {
@@ -371,21 +411,60 @@ same_kind :: proc(a, b: Kind, imported: bool) -> bool {
 	return a == b || (imported && (a == .File || a == .Exec) && (b == .File || b == .Exec))
 }
 
-// Reads every stored byte and checks it.
-verify_store :: proc(store: ^Store) -> (problems: [dynamic]string) {
-	append(&problems, ..store.damaged[:])
-	for snapshot in store.snapshots {
-		files, err := flatten_tree(store, snapshot.root)
+Broken_File :: struct {
+	snapshot: string,
+	// Empty when a folder cannot be read.
+	path:     string,
+	reason:   string,
+	missing:  bool,
+}
+
+broken_text :: proc(file: Broken_File) -> string {
+	if file.path == "" {
+		return fmt.aprintf("%s: %s", file.snapshot, file.reason)
+	}
+	return fmt.aprintf("%s: %s: %s", file.snapshot, file.path, file.reason)
+}
+
+// Reads all content of these snapshots and checks it. What several of them
+// share is read once.
+check_snapshots :: proc(store: ^Store, snapshots: []Snapshot) -> (broken: [dynamic]Broken_File) {
+	trees := make([]File_Map, len(snapshots))
+	place: map[Hash]int
+	hashes: [dynamic]Hash
+	for snapshot, i in snapshots {
+		err: Error
+		trees[i], err = flatten_tree(store, snapshot.root)
 		if err != nil {
-			append(&problems, fmt.aprintf("%s: %s", snapshot.id, err.(string)))
-			continue
+			append(&broken, Broken_File{snapshot = snapshot.id, reason = err.(string)})
 		}
-		for path, entry in files {
-			data, get_err := get_object(store, entry.hash)
-			if get_err != nil {
-				append(&problems, fmt.aprintf("%s: %s: %s", snapshot.id, path, get_err.(string)))
+		for _, entry in trees[i] {
+			if entry.hash not_in place {
+				place[entry.hash] = len(hashes)
+				append(&hashes, entry.hash)
 			}
-			delete(data)
+		}
+	}
+	Work :: struct {
+		store:   ^Store,
+		hashes:  []Hash,
+		reasons: []string,
+	}
+	work := Work{store, hashes[:], make([]string, len(hashes))}
+	run_parallel(len(hashes), &work, proc(work: ^Work, i: int) {
+		data, err := get_object(work.store, work.hashes[i])
+		if err != nil {
+			work.reasons[i] = err.(string)
+		}
+		delete(data)
+	})
+	for snapshot, i in snapshots {
+		for path in sorted_paths(trees[i]) {
+			hash := trees[i][path].hash
+			if reason := work.reasons[place[hash]]; reason != "" {
+				_, found := find_object(store, hash)
+				append(&broken, Broken_File{snapshot.id, path, reason, !found})
+			}
 		}
 	}
 	return

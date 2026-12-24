@@ -12,26 +12,60 @@ import "core:unicode/utf8"
 Json :: struct {
 	out:         strings.Builder,
 	needs_comma: bool,
+	depth:       int,
+	// Where the values of the outermost object are, so that one of them can
+	// be taken out again.
+	fields:      [dynamic]Json_Place,
+}
+
+Json_Place :: struct {
+	name:  string,
+	start: int,
+	end:   int,
+}
+
+// One value of the outermost object, as it was written.
+json_picked :: proc(j: ^Json, name: string) -> (text: string, found: bool) {
+	for field in j.fields {
+		if field.name == name {
+			return strings.to_string(j.out)[field.start:field.end], true
+		}
+	}
+	return
 }
 
 json_begin :: proc(j: ^Json, bracket: u8, name := "") {
 	json_name(j, name)
 	strings.write_byte(&j.out, bracket)
 	j.needs_comma = false
+	j.depth += 1
 }
 
 json_end :: proc(j: ^Json, bracket: u8) {
+	json_close_field(j)
+	j.depth -= 1
 	strings.write_byte(&j.out, bracket)
 	j.needs_comma = true
 }
 
+@(private = "file")
+json_close_field :: proc(j: ^Json) {
+	if j.depth == 1 && len(j.fields) > 0 && j.fields[len(j.fields) - 1].end == 0 {
+		j.fields[len(j.fields) - 1].end = len(j.out.buf)
+	}
+}
+
 json_name :: proc(j: ^Json, name: string, always := false) {
+	json_close_field(j)
 	if j.needs_comma {
 		strings.write_byte(&j.out, ',')
 	}
 	if name != "" || always {
 		json_text(j, name)
 		strings.write_byte(&j.out, ':')
+	}
+	if j.depth == 1 {
+		append(&j.fields, Json_Place{name = name, start = len(j.out.buf)})
 	}
 	j.needs_comma = true
 }
@@ -95,6 +129,84 @@ json_field_list :: proc(j: ^Json, name: string, values: []string) {
 		json_text(j, value)
 	}
 	json_end(j, ']')
+}
+
+// A value that is JSON already.
+json_raw :: proc(j: ^Json, name, text: string) {
+	json_name(j, name)
+	strings.write_string(&j.out, text)
+}
+
+json_null :: proc(j: ^Json, name: string) {
+	json_raw(j, name, "null")
+}
+
+json_value :: proc(j: ^Json, name: string, value: Json_Value) {
+	json_name(j, name)
+	json_plain(j, value)
+	j.needs_comma = true
+}
+
+json_plain :: proc(j: ^Json, value: Json_Value) {
+	switch value.kind {
+	case .Null:
+		strings.write_string(&j.out, "null")
+	case .False:
+		strings.write_string(&j.out, "false")
+	case .True:
+		strings.write_string(&j.out, "true")
+	case .Number:
+		strings.write_string(&j.out, value.text)
+	case .Text:
+		json_text(j, value.text)
+	case .List, .Object:
+		is_object := value.kind == .Object
+		strings.write_byte(&j.out, '{' if is_object else '[')
+		for item, i in value.items {
+			if i > 0 {
+				strings.write_byte(&j.out, ',')
+			}
+			if is_object {
+				json_text(j, value.names[i])
+				strings.write_byte(&j.out, ':')
+			}
+			json_plain(j, item)
+		}
+		strings.write_byte(&j.out, '}' if is_object else ']')
+	}
+}
+
+// The layout of JSON.stringify(value, null, 2).
+json_pretty :: proc(out: ^strings.Builder, value: Json_Value, depth := 0) {
+	new_line :: proc(out: ^strings.Builder, depth: int) {
+		strings.write_byte(out, '\n')
+		for _ in 0 ..< depth {
+			strings.write_string(out, "  ")
+		}
+	}
+	j: Json
+	if len(value.items) == 0 {
+		json_plain(&j, value)
+		strings.write_string(out, strings.to_string(j.out))
+		return
+	}
+	is_object := value.kind == .Object
+	strings.write_byte(out, '{' if is_object else '[')
+	for item, i in value.items {
+		if i > 0 {
+			strings.write_byte(out, ',')
+		}
+		new_line(out, depth + 1)
+		if is_object {
+			strings.builder_reset(&j.out)
+			json_text(&j, value.names[i])
+			strings.write_string(out, strings.to_string(j.out))
+			strings.write_string(out, ": ")
+		}
+		json_pretty(out, item, depth + 1)
+	}
+	new_line(out, depth)
+	strings.write_byte(out, '}' if is_object else ']')
 }
 
 json_skipped :: proc(j: ^Json, skipped: []Skipped) {
