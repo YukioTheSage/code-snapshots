@@ -13,7 +13,14 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { odin, root, today, windows, workspace } from './engine.mjs';
+import {
+  odin,
+  root,
+  today,
+  whileBlocked,
+  windows,
+  workspace,
+} from './engine.mjs';
 
 const BINARY = Buffer.from([1, 0, 2, 3, 0xff, 0xfe, 0]);
 
@@ -82,10 +89,10 @@ correct(
     w.write('a.txt', 'a');
     w.write('src/b.txt', 'b');
     w.create();
-    fs.chmodSync(w.path('src'), 0);
     w.write('a.txt', 'a2');
-    const { snapshot, skipped } = w.ok('snapshot', 'create', 'locked');
-    fs.chmodSync(w.path('src'), 0o755);
+    const { snapshot, skipped } = whileBlocked(w.path('src'), 'read', () =>
+      w.ok('snapshot', 'create', 'locked'),
+    );
     w.restore(snapshot.id);
     assert.equal(w.read('src/b.txt'), 'b');
     w.remove('src');
@@ -140,9 +147,7 @@ correct(
     w.write('a.txt', 'a');
     const ids = [w.create(), w.create()];
     const record = w.path(`.snapshots/store/snapshots/${ids[0]}.json`);
-    fs.chmodSync(record, 0);
-    assert.deepEqual(w.list(), [ids[1]]);
-    fs.chmodSync(record, 0o644);
+    whileBlocked(record, 'read', () => assert.deepEqual(w.list(), [ids[1]]));
     assert.deepEqual(w.list(), ids);
   },
   { ...noRoot, onlyOdin: true },
@@ -164,9 +169,9 @@ correct(
     w.remove('locked/gone.txt');
     w.create();
     const before = w.files();
-    fs.chmodSync(w.path('locked'), 0o555);
-    const { code, out } = w.run(['snapshot', 'restore', id, '--json']);
-    fs.chmodSync(w.path('locked'), 0o755);
+    const { code, out } = whileBlocked(w.path('locked'), 'add', () =>
+      w.run(['snapshot', 'restore', id, '--json']),
+    );
     assert.equal(code, 1);
     assert.deepEqual(w.files(), before);
     assert.match(out.error, /undone.*locked\/gone\.txt/);

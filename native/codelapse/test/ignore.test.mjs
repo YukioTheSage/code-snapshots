@@ -168,6 +168,28 @@ test('rule files in subfolders match git', (t) => {
   }
 });
 
+// Before 2.52, git read "a**/b" as "a" followed by "**/b", so that it also
+// matched "ab". The engine does what git does now.
+const [, major, minor] = spawnSync('git', ['--version'], { encoding: 'utf8' })
+  .stdout.match(/(\d+)\.(\d+)/)
+  .map(Number);
+const oldGit = major < 2 || (major === 2 && minor < 52);
+const readDifferently = (rule) => /^[^*?[]*[^*?[/!]\*\*/.test(rule);
+
+test('a name followed by two stars', (t) => {
+  const w = workspace(t);
+  for (const path of ['ab', 'a/b', 'ax/b', 'a/x/b']) {
+    w.write(path.replace(/^/, 'top/'), 'x');
+  }
+  w.write('.gitignore', 'top/a**/b');
+  assert.deepEqual(saved(w), [
+    '.gitignore',
+    'package.json',
+    'top/a/x/b',
+    'top/ab',
+  ]);
+});
+
 test('random rules match git', (t) => {
   let state = 7;
   const pick = (list) => {
@@ -196,6 +218,9 @@ test('random rules match git', (t) => {
       const text = Array.from({ length }, () => pick(pieces)).join('');
       return pick(['', '', '', '!', '/']) + text + pick(['', '', '/']);
     });
+    if (oldGit && lines.some(readDifferently)) {
+      continue;
+    }
     w.write('.gitignore', lines.join('\n'));
     compare(w, `round ${round}: ${JSON.stringify(lines)}`);
   }

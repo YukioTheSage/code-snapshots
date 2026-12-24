@@ -13,10 +13,6 @@ Rule :: struct {
 	// Matches the path from the rule's own folder, not just a name.
 	anchored: bool,
 	shape:    Shape,
-	// How much of an anchored Wild pattern comes before its first wildcard.
-	// Git compares that part on its own, so in "a**/b" the stars count as the
-	// start of a pattern and the rule also matches "ab".
-	literal:  int,
 }
 
 // Most patterns are plain names or have one star at an end. Those are compared
@@ -84,9 +80,6 @@ parse_rules :: proc(up: ^Rules, base, text: string) -> ^Rules {
 			line = line[1:]
 		}
 		rule.shape, rule.pattern = simplify(strings.clone(line), rule.anchored)
-		if rule.shape == .Wild && rule.anchored {
-			rule.literal = strings.index_any(rule.pattern, WILDCARDS)
-		}
 		append(&rules, rule)
 	}
 	return new_clone(Rules{up, strings.clone(base), rules[:]})
@@ -139,10 +132,7 @@ is_ignored :: proc(rules: ^Rules, folder, name: string, is_dir, fold_case: bool)
 			case .Contains:
 				matches = strings.contains(subject, pattern)
 			case .Wild:
-				at := rule.literal
-				if len(subject) >= at && same_text(pattern[:at], subject[:at], fold_case) {
-					matches = wild_match(pattern[at:], subject[at:], fold_case) == .Match
-				}
+				matches = wild_match(pattern, subject, fold_case) == .Match
 			}
 			if matches {
 				return !rule.negated
@@ -163,15 +153,6 @@ Match_Result :: enum {
 
 fold :: proc(c: u8, fold_case: bool) -> u8 {
 	return c + 32 if fold_case && c >= 'A' && c <= 'Z' else c
-}
-
-same_text :: proc(a, b: string, fold_case: bool) -> bool {
-	for i in 0 ..< len(a) {
-		if fold(a[i], fold_case) != fold(b[i], fold_case) {
-			return false
-		}
-	}
-	return true
 }
 
 // Works byte by byte, like git.

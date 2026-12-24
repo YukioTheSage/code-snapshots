@@ -486,7 +486,11 @@ run_status :: proc(call: ^Call) -> Error {
 	open(call, .Read) or_return
 	json_field(&call.reply, "connected", true)
 	json_field(&call.reply, "mode", "standalone")
-	json_field(&call.reply, "workspace", call.workspace)
+	workspace := call.workspace
+	when ODIN_OS == .Windows {
+		workspace, _ = strings.replace_all(workspace, "/", "\\")
+	}
+	json_field(&call.reply, "workspace", workspace)
 	json_field(&call.reply, "totalSnapshots", i64(len(call.store.snapshots)))
 	json_name(&call.reply, "currentSnapshot")
 	for snapshot in call.store.snapshots {

@@ -30,6 +30,35 @@ export const today = process.env.CODELAPSE_CLI && {
   command: [process.execPath, path.resolve(process.env.CODELAPSE_CLI)],
 };
 
+/**
+ * Runs body while nobody may read the file or list the folder at full, or,
+ * with what = 'add', while nobody may add or remove anything in the folder.
+ */
+export function whileBlocked(full, what, body) {
+  const everyone = '*S-1-1-0';
+  const icacls = (...args) => {
+    const { status, stdout, stderr } = spawnSync('icacls', [full, ...args]);
+    if (status !== 0) {
+      throw new Error(`icacls failed: ${stdout} ${stderr}`);
+    }
+  };
+  const { mode } = fs.statSync(full);
+  if (windows) {
+    icacls('/deny', `${everyone}:${what === 'add' ? '(WD,AD,DC)' : '(RD)'}`);
+  } else {
+    fs.chmodSync(full, what === 'add' ? 0o555 : 0);
+  }
+  try {
+    return body();
+  } finally {
+    if (windows) {
+      icacls('/remove:d', everyone);
+    } else {
+      fs.chmodSync(full, mode & 0o777);
+    }
+  }
+}
+
 export function workspace(t, engine = odin) {
   const dir = fs.realpathSync(
     fs.mkdtempSync(path.join(os.tmpdir(), 'codelapse-test-')),

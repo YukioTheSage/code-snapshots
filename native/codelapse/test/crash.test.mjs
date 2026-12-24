@@ -14,8 +14,10 @@ import path from 'node:path';
 import { test } from 'node:test';
 import { windows, workspace } from './engine.mjs';
 
-const bin = process.env.CODELAPSE_TEST_BIN;
-const engine = { name: 'odin', command: [bin && path.resolve(bin)] };
+const bin =
+  process.env.CODELAPSE_TEST_BIN &&
+  path.resolve(process.env.CODELAPSE_TEST_BIN);
+const engine = { name: 'odin', command: [bin] };
 const rounds = Number(process.env.CODELAPSE_CRASH_ROUNDS ?? 60);
 
 const check = (name, body) =>
