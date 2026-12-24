@@ -121,7 +121,6 @@ LATER_COMMANDS := []string{"search", "git", "config", "batch", "utility", "tag",
 
 main :: proc() {
 	load_crash_settings()
-	load_tuning()
 	os.exit(run(os.args[1:]))
 }
 

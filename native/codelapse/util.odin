@@ -8,7 +8,6 @@ import "core:os"
 import "core:strconv"
 import "core:sync"
 import "core:thread"
-import "core:time"
 
 // Every step that can fail returns one of these; nil means it worked.
 Error :: union {
@@ -22,28 +21,6 @@ errorf :: proc(format: string, args: ..any) -> Error {
 warn :: proc(format: string, args: ..any) {
 	if !options.silent {
 		fmt.eprintfln(format, ..args)
-	}
-}
-
-// Experiment only: knobs read from the environment.
-tune_sync := 1 // 0 none, 1 batch, 2 full
-tune_threads := 0
-tune_reopen := false
-tune_time := false
-tune_from: time.Tick
-
-load_tuning :: proc() {
-	tune_from = time.tick_now()
-	tune_sync, _ = strconv.parse_int(os.get_env("CL_SYNC", context.allocator))
-	tune_threads, _ = strconv.parse_int(os.get_env("CL_THREADS", context.allocator))
-	tune_reopen = os.get_env("CL_REOPEN", context.allocator) == "1"
-	tune_time = os.get_env("CL_TIME", context.allocator) == "1"
-}
-
-lap :: proc(what: string) {
-	if tune_time {
-		fmt.eprintfln("%s %.1f", what, time.duration_milliseconds(time.tick_since(tune_from)))
-		tune_from = time.tick_now()
 	}
 }
 
@@ -112,7 +89,7 @@ when CODELAPSE_TEST {
 // enough to do. Each thread has its own temporary allocator, emptied after
 // every item, and takes large buffers from the normal heap. each_thread is how
 // many items make another thread worth starting.
-run_parallel :: proc(count: int, data: $T, work: proc(data: T, i: int), each_thread := 4, most := 8) {
+run_parallel :: proc(count: int, data: $T, work: proc(data: T, i: int), each_thread := 4) {
 	Shared :: struct {
 		next:  int,
 		count: int,
@@ -130,8 +107,8 @@ run_parallel :: proc(count: int, data: $T, work: proc(data: T, i: int), each_thr
 		}
 	}
 	shared := Shared{0, count, data, work}
-	worker_count := min(os.get_processor_core_count() if most <= 8 else most, most, count / each_thread, 64)
-	workers: [64]^thread.Thread
+	worker_count := min(os.get_processor_core_count(), 8, count / each_thread)
+	workers: [8]^thread.Thread
 	for i in 1 ..< worker_count {
 		workers[i] = thread.create_and_start_with_poly_data(&shared, loop)
 	}
