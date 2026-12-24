@@ -85,8 +85,11 @@ changes keeps its hash, so its listing is not built again. A file or folder that
 be read keeps its last saved version and is reported.
 
 **Restoring** (`engine/restore`). The snapshot and the workspace are compared
-from the top, and folders with equal hashes are stepped over. If content that
-is about to disappear is in no snapshot, a backup snapshot is taken first. Then
+from the top, and folders with equal hashes are stepped over. Edited files are
+put in the store as they are read for this. If content that is about to disappear
+is in no snapshot, a backup snapshot is made of them first, without reading them
+again. Only a file that changed within two seconds of being read is read once
+more, because its time cannot show a further edit. Then
 the list of changes is written to `restore.journal`, and files are created and
 overwritten where they are, on several threads. If that fails or is cut short,
 the next command undoes it from the journal and the store, but leaves any file

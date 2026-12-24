@@ -2,13 +2,14 @@
 
 use super::journal::{Change, FileState, Journal, NewFolder};
 use crate::engine::absent::{Absences, Reason};
+use crate::engine::manifest::is_older;
 use crate::engine::objects::sha256;
 use crate::engine::scan::{Folder, Item, Options, Scan, scan};
 use crate::engine::tree::FileMap;
 use crate::engine::{Config, Hash, Kind, NO_HASH, Skipped, Snapshot, Store, TreeEntry};
 use crate::fs::{self, Stat, StatKind};
 use crate::path::{join, parent};
-use crate::util::drop_later;
+use crate::util::{drop_later, now_ns};
 use anyhow::{Context, Result, bail};
 use hashbrown::{HashMap, HashSet};
 
@@ -18,6 +19,8 @@ pub struct Plan {
     pub journal: Journal,
     /// What the snapshot does not have, or what is left alone.
     pub skipped: Vec<Skipped>,
+    /// Some files that are to go were not part of the scan.
+    pub has_unscanned: bool,
 }
 
 /// A file as it is in the workspace.
@@ -28,6 +31,8 @@ pub struct Found {
     pub stat: Stat,
     /// The content is known to be in a snapshot.
     pub saved: bool,
+    /// An edit after the file was read is sure to show in stat.
+    pub settled: bool,
 }
 
 pub struct Planner<'a> {
@@ -44,6 +49,7 @@ pub struct Planner<'a> {
     /// Folders that check_parents is done with.
     seen: HashSet<String>,
     skipped: Vec<Skipped>,
+    has_unscanned: bool,
 }
 
 impl<'a> Planner<'a> {
@@ -61,6 +67,7 @@ impl<'a> Planner<'a> {
             leaving: HashSet::new(),
             seen: HashSet::new(),
             skipped: target.skipped.clone(),
+            has_unscanned: false,
         }
     }
 
@@ -82,6 +89,7 @@ impl<'a> Planner<'a> {
         Ok(Plan {
             journal: self.journal,
             skipped: self.skipped,
+            has_unscanned: self.has_unscanned,
         })
     }
 
@@ -111,12 +119,16 @@ impl<'a> Planner<'a> {
         self.check_same_names(self.want.keys())
     }
 
-    /// Compares all of the workspace with the snapshot.
-    pub fn compare(&mut self, config: &Config) -> Result<()> {
-        let scan = scan(self.store, config, Options::default())?;
+    /// Compares all of the workspace with the snapshot. With save, what is read
+    /// goes to the store at once, so a backup does not have to read it again.
+    pub fn compare(&mut self, config: &Config, save: bool) -> Result<Scan> {
+        let options = Options {
+            save,
+            ..Options::default()
+        };
+        let scan = scan(self.store, config, options)?;
         self.compare_folders(&scan, Some(&scan.root), self.target.root, "")?;
-        drop_later(scan);
-        Ok(())
+        Ok(scan)
     }
 
     /// Walks through both trees together. have is None where the workspace has
@@ -128,7 +140,7 @@ impl<'a> Planner<'a> {
         want: Hash,
         path: &str,
     ) -> Result<()> {
-        if have.is_some_and(|have| have.hash == want) {
+        if have.is_some_and(|have| have.hash == want && !have.kept) {
             return Ok(());
         }
         if have.is_none()
@@ -151,9 +163,11 @@ impl<'a> Planner<'a> {
             }
             let item = items
                 .next_if(|item| item.name == entry.name)
-                .filter(|item| !item.gone);
+                .filter(|item| item.is_there());
             let is_same = |item: &Item| {
-                item.hash == entry.hash && item.kind.same(entry.kind, self.target.imported)
+                item.hash == entry.hash
+                    && item.kind.same(entry.kind, self.target.imported)
+                    && !item.child.as_ref().is_some_and(|child| child.kept)
             };
             if item.is_some_and(is_same) {
                 continue;
@@ -178,7 +192,7 @@ impl<'a> Planner<'a> {
     }
 
     fn add_have(&mut self, scan: &Scan, path: &str, item: &Item) -> Result<()> {
-        if item.gone {
+        if !item.is_there() {
             return Ok(());
         }
         let here = join(path, &item.name);
@@ -190,6 +204,7 @@ impl<'a> Planner<'a> {
             hash: item.hash,
             stat: item.stat,
             saved: item.known && scan.manifest_live,
+            settled: scan.is_settled(item),
         };
         self.have.insert(here, found);
         Ok(())
@@ -300,7 +315,10 @@ impl<'a> Planner<'a> {
                         continue;
                     }
                     Some(file) if file.kind == Kind::Dir => self.clear_folder(&change.path)?,
-                    Some(file) => change.set_before(&file),
+                    Some(file) => {
+                        self.has_unscanned = true;
+                        change.set_before(&file);
+                    }
                     None => {}
                 }
             }
@@ -332,6 +350,7 @@ impl<'a> Planner<'a> {
                 if !self.leaving.contains(folder)
                     && let Some(file) = look_at(self.store, folder)?
                 {
+                    self.has_unscanned = true;
                     self.add_delete(folder, &file);
                 }
             }
@@ -369,7 +388,7 @@ impl<'a> Planner<'a> {
             self.check_folder(&hash, &path)?;
         }
         for change in &self.journal.writes {
-            if !self.store.objects.has(&change.after.hash) {
+            if !self.store.objects.is_stored(&change.after.hash) {
                 bail!("{} is missing from the store", change.path);
             }
         }
@@ -381,7 +400,7 @@ impl<'a> Planner<'a> {
             let here = join(path, &entry.name);
             if entry.kind == Kind::Dir {
                 self.check_folder(&entry.hash, &here)?;
-            } else if !self.store.objects.has(&entry.hash) {
+            } else if !self.store.objects.is_stored(&entry.hash) {
                 bail!("{here} is missing from the store");
             } else if entry.kind == Kind::Link && cfg!(windows) {
                 self.skip(here, NO_LINKS);
@@ -400,6 +419,7 @@ impl Change {
         };
         self.stat = file.stat;
         self.saved = file.saved;
+        self.settled = file.settled;
         // Keep unusual permissions, such as a file only its owner may read.
         if file.kind == self.after.kind && file.kind != Kind::Link {
             self.after.mode = file.stat.mode;
@@ -415,6 +435,7 @@ fn cannot_open(folder: &str) -> String {
 pub fn look_at(store: &Store, path: &str) -> Result<Option<Found>> {
     let full = join(&store.workspace, path);
     let look = || {
+        let started = now_ns();
         let mut stat = fs::lstat(&full)?;
         let (kind, hash) = match stat.kind {
             StatKind::Dir => (Kind::Dir, NO_HASH),
@@ -434,6 +455,7 @@ pub fn look_at(store: &Store, path: &str) -> Result<Option<Found>> {
             hash,
             stat,
             saved: false,
+            settled: is_older(&stat, started),
         }))
     };
     let cannot = || format!("Nothing was changed. {path} cannot be replaced");

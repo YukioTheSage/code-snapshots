@@ -1,6 +1,7 @@
 // Several commands on one workspace at the same time.
 
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
 import { test } from 'node:test';
 import { workspace } from './engine.mjs';
 
@@ -65,5 +66,35 @@ test('restores at once end in one of the two states', async (t) => {
     assert.deepEqual(now, is);
     const current = w.ok('status').currentSnapshot;
     assert.equal(current, is === first ? one : two);
+  }
+});
+
+test('an edit made during a restore is never lost', async (t) => {
+  const w = workspace(t);
+  for (let i = 0; i < 100; i++) {
+    w.write(`f${i}.txt`, `good ${i}`);
+  }
+  w.write('a.txt', '000000');
+  const good = w.create();
+  let edited = 100000;
+  for (let round = 0; round < 25; round++) {
+    for (let i = 0; i < 100; i++) {
+      w.write(`f${i}.txt`, `edit ${round} ${i}`);
+    }
+    const running = w.start(['snapshot', 'restore', good, '--json']);
+    // Always the same size, so only the time of the file shows the edits.
+    const file = fs.openSync(w.path('a.txt'), 'r+');
+    const stop = performance.now() + ((round * 7) % 15);
+    do {
+      edited += 1;
+      fs.writeSync(file, String(edited), 0);
+    } while (performance.now() < stop);
+    fs.closeSync(file);
+    const { code, out } = await running;
+    if (w.read('a.txt') !== String(edited)) {
+      assert.equal(code, 0);
+      const { content } = w.ok('files', 'show', out.backupSnapshot, 'a.txt');
+      assert.equal(content, String(edited), `round ${round}`);
+    }
   }
 });

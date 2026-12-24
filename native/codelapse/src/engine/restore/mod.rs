@@ -1,7 +1,8 @@
 //! Brings the workspace back to a snapshot, in this order:
 //!
 //!   1. Compare the snapshot with the workspace, stepping over every folder
-//!      that is the same in both, and list what has to change.
+//!      that is the same in both, and list what has to change. What is read for
+//!      this goes to the store, so that a backup need not read it again.
 //!   2. Check that the store has all the content that is needed.
 //!   3. If a file about to be replaced or deleted is in no snapshot yet, take
 //!      a backup snapshot.
@@ -18,11 +19,14 @@ mod journal;
 mod plan;
 mod undo;
 
+use journal::Change;
 pub use journal::Journal;
+use plan::look_at;
 pub use plan::{Plan, Planner};
 pub use undo::{recover, undo};
 
-use super::save::{self, Details};
+use super::save::{self, Details, Source};
+use super::scan::Scan;
 use super::snapshot::Current;
 use super::{Config, Kind, Skipped, Snapshot, Store};
 use crate::util::{crash_point, drop_later};
@@ -54,11 +58,17 @@ pub fn restore(
     files: &[String],
     always_back_up: bool,
 ) -> Result<Restored> {
+    let planned = plan(store, config, target, files, false);
+    if planned.is_err() {
+        store.objects.discard();
+    }
+    let (plan, scan) = planned?;
+    let backup_id = keep_unsaved_work(store, config, target, &plan, scan, always_back_up)?;
     let Plan {
         mut journal,
         skipped,
-    } = plan(store, config, target, files, false)?;
-    let backup_id = keep_unsaved_work(store, config, target, &journal, always_back_up)?;
+        ..
+    } = plan;
     // Only a restore of everything brings the workspace to the snapshot. After
     // one of a selective snapshot it is at none, and after one of some files
     // it is as much at the last one as before.
@@ -96,13 +106,15 @@ pub fn preview(
     target: &Snapshot,
     files: &[String],
 ) -> Result<Preview> {
-    let Plan { journal, skipped } = plan(store, config, target, files, true)?;
+    let (plan, _) = plan(store, config, target, files, true)?;
+    let Plan {
+        journal, skipped, ..
+    } = plan;
     let (added, modified) = journal
         .writes
         .into_iter()
         .partition::<Vec<_>, _>(|change| change.before.kind == Kind::None);
-    let paths =
-        |changes: Vec<journal::Change>| changes.into_iter().map(|change| change.path).collect();
+    let paths = |changes: Vec<Change>| changes.into_iter().map(|change| change.path).collect();
     Ok(Preview {
         added: paths(added),
         modified: paths(modified),
@@ -111,22 +123,25 @@ pub fn preview(
     })
 }
 
+/// Also gives the scan, if all of the workspace was looked at. Unless this is
+/// for show, everything in that is in the store, but not permanent yet.
 fn plan(
     store: &Store,
     config: &Config,
     target: &Snapshot,
     files: &[String],
-    by_file: bool,
-) -> Result<Plan> {
-    let mut planner = Planner::new(store, target, by_file);
+    for_show: bool,
+) -> Result<(Plan, Option<Scan>)> {
+    let mut planner = Planner::new(store, target, for_show);
+    let mut scan = None;
     if !files.is_empty() || target.is_selective {
         planner.select(files)?;
     } else {
-        planner.compare(config)?;
+        scan = Some(planner.compare(config, !for_show)?);
         planner.plan_deletes()?;
     }
     planner.plan_writes()?;
-    planner.finish()
+    Ok((planner.finish()?, scan))
 }
 
 /// Makes the planned changes, or none of them. The journal stays, so that what
@@ -151,9 +166,11 @@ fn keep_unsaved_work(
     store: &mut Store,
     config: &Config,
     target: &Snapshot,
-    journal: &Journal,
+    plan: &Plan,
+    scan: Option<Scan>,
     always: bool,
 ) -> Result<Option<String>> {
+    let journal = &plan.journal;
     let mut needed = always;
     if !needed && journal.replaced().any(|change| !change.saved) {
         // If a listing cannot be read, take the backup to be sure.
@@ -169,17 +186,29 @@ fn keep_unsaved_work(
             tags: vec!["backup".into()],
             ..Details::default()
         };
-        let extra: Vec<_> = journal
-            .replaced()
-            .map(|change| change.path.clone())
-            .collect();
-        let id = save::back_up(store, config, details, &extra, &target.id)
-            .context("Nothing was changed. The backup could not be saved")?;
-        backup_id = Some(id);
+        let extra: Vec<_>;
+        let source = match scan {
+            Some(scan) if !plan.has_unscanned => Source::Scan(scan),
+            other => {
+                drop_later(other);
+                let replaced = journal.replaced();
+                extra = replaced.map(|change| change.path.clone()).collect();
+                Source::Workspace(&extra)
+            }
+        };
+        let saved = save::back_up(store, config, details, source, &target.id);
+        if saved.is_err() {
+            store.objects.discard();
+        }
+        backup_id = Some(saved.context("Nothing was changed. The backup could not be saved")?);
+    } else {
+        store.objects.discard();
+        drop_later(scan);
     }
-    let edited = journal
-        .replaced()
-        .find(|change| !store.objects.has(&change.before.hash));
+    let edited = journal.replaced().find(|change| {
+        !store.objects.is_stored(&change.before.hash)
+            || !change.settled && !is_unchanged(store, change)
+    });
     if let Some(change) = edited {
         bail!(
             "Nothing was changed. {} was edited while the restore was being prepared. Try again.",
@@ -187,4 +216,12 @@ fn keep_unsaved_work(
         );
     }
     Ok(backup_id)
+}
+
+/// Reads the file again, for when its state cannot tell.
+fn is_unchanged(store: &Store, change: &Change) -> bool {
+    matches!(
+        look_at(store, &change.path),
+        Ok(Some(file)) if file.kind == change.before.kind && file.hash == change.before.hash
+    )
 }

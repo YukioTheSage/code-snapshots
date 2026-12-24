@@ -329,6 +329,69 @@ correct(16, 'files added later go, after a backup if needed', (w) => {
 });
 
 correct(
+  7,
+  'a restore over a file that cannot be read changes nothing',
+  (w) => {
+    w.write('a.txt', 'old');
+    w.write('src/locked.txt', 'old');
+    const id = w.create();
+    w.write('a.txt', 'not saved');
+    const { code, out } = whileBlocked(w.path('src/locked.txt'), 'read', () =>
+      w.run(['snapshot', 'restore', id, '--json']),
+    );
+    // The saved version of it is no reason to think it is still the same.
+    assert.equal(code, 1);
+    assert.match(out.error, /Nothing was changed\. src\/locked\.txt/);
+    assert.equal(w.read('a.txt'), 'not saved');
+    assert.deepEqual(w.list(), [id]);
+    assert.deepEqual(fs.readdirSync(w.path('.snapshots/store/tmp')), []);
+  },
+  { ...noRoot, onlyNew: true },
+);
+
+correct(
+  7,
+  'the backup has edited, added and ignored files as they were',
+  (w) => {
+    w.write('edited.txt', 'old');
+    w.write('removed.txt', 'old');
+    w.write('secret.env', 'old');
+    const id = w.create();
+    w.write('.gitignore', '*.env\n');
+    w.write('secret.env', 'ignored, but about to be replaced');
+    w.write('edited.txt', 'new');
+    w.write('added/b.txt', 'new');
+    w.remove('removed.txt');
+    const before = w.files();
+    const { backupSnapshot } = w.restore(id);
+    assert.equal(w.read('secret.env'), 'old');
+    assert.equal(w.exists('added'), false);
+    w.restore(backupSnapshot);
+    assert.deepEqual(w.files(), before);
+  },
+  { onlyNew: true },
+);
+
+correct(
+  7,
+  'going between snapshots stores nothing new',
+  (w) => {
+    const packs = w.path('.snapshots/store/packs');
+    w.write('src/a.txt', 'one');
+    const one = w.create();
+    w.write('src/a.txt', 'two');
+    const two = w.create();
+    const stored = fs.readdirSync(packs);
+    for (const id of [one, two, one]) {
+      assert.equal(w.restore(id).backupSnapshot, undefined);
+    }
+    assert.deepEqual(fs.readdirSync(packs), stored);
+    assert.deepEqual(fs.readdirSync(w.path('.snapshots/store/tmp')), []);
+  },
+  { onlyNew: true },
+);
+
+correct(
   16,
   'files the snapshot ignored are left alone',
   (w) => {

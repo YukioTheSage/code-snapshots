@@ -192,6 +192,11 @@ impl Manifest {
     }
 }
 
+/// Whether the file was last changed long enough before then.
+pub fn is_older(stat: &Stat, then: i64) -> bool {
+    stat.mtime.max(stat.ctime) < then - SETTLE_TIME
+}
+
 fn saved(item: &Item, name_start: u32, folder: u32, started: i64) -> SavedItem {
     let Stat {
         size,
@@ -210,7 +215,7 @@ fn saved(item: &Item, name_start: u32, folder: u32, started: i64) -> SavedItem {
         name_start,
         name_bytes: item.name.len() as u16,
         kind: item.kind as u8,
-        trusted: (item.settled && mtime.max(ctime) < started - SETTLE_TIME) as u8,
+        trusted: (item.settled && is_older(&item.stat, started)) as u8,
         folder,
         mode,
     }

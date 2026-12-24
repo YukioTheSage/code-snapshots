@@ -39,17 +39,31 @@ pub fn create_if_changed(
     finish(store, config, snapshot, scan, "").map(Some)
 }
 
-/// Saves everything before a restore, with the ignored files in extra that it
-/// is about to replace. Returns the ID of the snapshot that has it all, which
-/// can be an earlier one. The cleanup does not remove the one named protect.
+/// What a backup is made of.
+pub enum Source<'a> {
+    /// A scan that has put everything in the store.
+    Scan(Scan),
+    /// The workspace, and these files even if they are ignored.
+    Workspace(&'a [String]),
+}
+
+/// Saves everything before a restore. Returns the ID of the snapshot that has
+/// it all, which can be an earlier one. The cleanup does not remove the one
+/// named protect.
 pub fn back_up(
     store: &mut Store,
     config: &Config,
     details: Details,
-    extra: &[String],
+    source: Source,
     protect: &str,
 ) -> Result<String> {
-    let (snapshot, scan) = prepare(store, config, details, extra)?;
+    let (snapshot, scan) = match source {
+        Source::Scan(scan) => {
+            store.objects.check()?;
+            (describe(store, config, details, &scan), scan)
+        }
+        Source::Workspace(extra) => prepare(store, config, details, extra)?,
+    };
     let last = store.last_full_snapshot();
     if let Some(last) = last.filter(|last| last.root == snapshot.root) {
         let id = last.id.clone();
@@ -85,13 +99,19 @@ fn prepare(
             .map_or("nothing there", |skipped| &skipped.path);
         bail!("None of the selected files could be saved: {first}");
     }
+    store.objects.check()?;
+    Ok((describe(store, config, details, &scan), scan))
+}
+
+/// The record of a snapshot of what was scanned.
+fn describe(store: &Store, config: &Config, details: Details, scan: &Scan) -> Snapshot {
     let now = now_ms();
     let (git_branch, git_commit_hash) = if config.add_commit_info {
         git::read_head(&store.workspace)
     } else {
         Default::default()
     };
-    let snapshot = Snapshot {
+    Snapshot {
         id: format!("snapshot-{now}-{}", random_hex::<4>()),
         sequence: store.next_sequence(),
         timestamp: now,
@@ -109,8 +129,7 @@ fn prepare(
         total_bytes: scan.total_bytes,
         skipped: scan.skipped.clone(),
         ..Snapshot::default()
-    };
-    Ok((snapshot, scan))
+    }
 }
 
 /// Makes the snapshot permanent.

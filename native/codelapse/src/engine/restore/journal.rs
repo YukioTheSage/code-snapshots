@@ -35,6 +35,9 @@ pub struct Change {
     /// The old content is known to be in a snapshot.
     #[serde(skip)]
     pub saved: bool,
+    /// An edit after the file was read is sure to show in its state.
+    #[serde(skip)]
+    pub settled: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Debug)]

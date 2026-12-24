@@ -3,7 +3,7 @@
 //! changed keeps the hash it had.
 
 use super::ignore::Rules;
-use super::manifest::{Manifest, SavedFolder};
+use super::manifest::{Manifest, SavedFolder, is_older};
 use super::objects::sha256;
 use super::{
     CONNECTION_FILE, Config, Hash, Kind, NO_HASH, Skipped, Snapshot, Store, TreeEntry, tree,
@@ -28,6 +28,8 @@ pub struct Item {
     /// The file did not change while it was read.
     pub settled: bool,
     pub gone: bool,
+    /// It cannot be read, and the last saved version stands in for it.
+    pub kept: bool,
     pub child: Option<Box<Folder>>,
 }
 
@@ -38,6 +40,8 @@ pub struct Folder {
     /// Sorted by name once the scan is done.
     pub items: Vec<Item>,
     unchanged: bool,
+    /// Something in it is kept, so the hash is not that of the workspace.
+    pub kept: bool,
     err: Option<fs::Error>,
     problems: Vec<Problem>,
 }
@@ -65,6 +69,7 @@ pub struct Scan {
 #[derive(Default, Clone, Copy)]
 pub struct Options<'a> {
     /// Put everything in the store. Otherwise only the hashes are worked out.
+    /// Whether that worked shows when the store is asked to finish.
     pub save: bool,
     /// Look at these paths and nothing else.
     pub only: Option<&'a [String]>,
@@ -149,9 +154,6 @@ pub fn scan(store: &Store, config: &Config, options: Options) -> Result<Scan> {
         file_count += 1;
         total_bytes += size;
     });
-    if options.save {
-        store.objects.check()?;
-    }
     Ok(Scan {
         root,
         skipped,
@@ -164,6 +166,12 @@ pub fn scan(store: &Store, config: &Config, options: Options) -> Result<Scan> {
 }
 
 impl Scan {
+    /// Whether a later change to the file is sure to show in its state. One
+    /// made in the same moment as the file was read may not.
+    pub fn is_settled(&self, item: &Item) -> bool {
+        item.known || (item.settled && is_older(&item.stat, self.started))
+    }
+
     /// Remembers the state of all files for the next scan. Their content must be
     /// in the store for good by now.
     pub fn save_manifest(&self, store: &Store) {
@@ -374,7 +382,9 @@ impl Scanner<'_> {
             item.hash = entry.hash;
             item.size = entry.size;
             item.known = true;
+            item.kept = true;
             folder.items.push(item);
+            folder.kept = true;
         }
         folder.unchanged = false;
     }
@@ -522,6 +532,7 @@ impl Scanner<'_> {
             if let Some(child) = &mut item.child {
                 self.hash_folder(child, false, count);
                 folder.unchanged &= child.unchanged;
+                folder.kept |= child.kept;
                 item.hash = child.hash;
                 item.gone = child.hash == NO_HASH;
             } else if item.kind == Kind::Dir {
@@ -567,6 +578,7 @@ impl Folder {
             rules,
             items: Vec::new(),
             unchanged: false,
+            kept: false,
             err: None,
             problems: Vec::new(),
         }
@@ -601,7 +613,13 @@ impl Item {
             known: false,
             settled: false,
             gone: false,
+            kept: false,
             child: None,
         }
+    }
+
+    /// Whether the workspace has it, and it could be read.
+    pub fn is_there(&self) -> bool {
+        !self.gone && !self.kept
     }
 }

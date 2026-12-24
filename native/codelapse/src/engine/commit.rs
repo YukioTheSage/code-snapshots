@@ -8,7 +8,7 @@ use super::{Config, Kind, Skipped, Snapshot, Store};
 use crate::fs;
 use crate::git::{self, ChangeKind, STATUS_ARGS, Status, check_branch_name, git, read_head};
 use crate::path::{is_under, join};
-use crate::util::{crash_point, name_some, warn};
+use crate::util::{crash_point, drop_later, name_some, warn};
 use anyhow::{Context, Error, Result, bail};
 use hashbrown::HashSet;
 
@@ -56,6 +56,7 @@ pub fn commit(store: &mut Store, config: &Config, target: &Snapshot, wish: Wish)
     let Plan {
         mut journal,
         mut skipped,
+        ..
     } = plan;
     if journal.is_empty() {
         if left_out.is_empty() {
@@ -170,7 +171,7 @@ fn plan_commit(
     if target.is_selective {
         planner.select(&[])?;
     } else {
-        planner.compare(config)?;
+        drop_later(planner.compare(config, false)?);
     }
     let is_new = |path: &str| !tracked.contains(path);
     let want = &planner.want;
