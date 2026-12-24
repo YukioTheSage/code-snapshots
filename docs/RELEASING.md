@@ -173,8 +173,13 @@ internal. The 0.9.5 VSIX shipped `docs/superpowers/**`, `.superpowers/sdd/**`,
 ```bash
 (cd shared && npm publish)
 (cd cli && npm publish)
-npx vsce publish --no-dependencies -p "$VSCE_PAT"
+npx vsce publish -p "$VSCE_PAT" --packagePath path/to/codelapse-*.vsix
 ```
+
+The `.vsix` files hold the CodeLapse program, one file per system. Run the
+"Odin packages" workflow, download them from it, and publish them all at once.
+To make one by hand, build the program and run
+`node native/vsix/pack.mjs linux-x64 native/codelapse/codelapse`.
 
 Publish from a clean tree: `git status --porcelain` must be empty first.
 

@@ -82,8 +82,10 @@ suite("CodeLapse Integration", function () {
     const snapshots: any[] = await api.getSnapshots();
     const found = snapshots.find((s) => s.description === "IT-snapshot-1");
     assert.ok(found, "snapshot 'IT-snapshot-1' not in list");
-    const count = found.fileCount ?? 0;
-    assert.ok(count > 0, "listed snapshot has no files recorded");
+    const files = await api.testHooks.snapshotManager.getSnapshotFiles(
+      found.id,
+    );
+    assert.ok(files["src/app.ts"], "listed snapshot has no files recorded");
   });
 
   test("duplicate takeSnapshot creates unique ids", async () => {

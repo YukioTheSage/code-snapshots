@@ -1,5 +1,6 @@
 import * as assert from "assert";
 import * as vscode from "vscode";
+import { detachWorkspace } from "./detach";
 
 const EXPECTED_ID = process.env.CODELAPSE_EXPECTED_ID as string;
 /** `ACTIVE_NONE` from src/snapshotSelection.ts: "the workspace is at no snapshot". */
@@ -99,12 +100,7 @@ suite("snapshot navigation", function () {
 
   /** Restore a snapshot and prove it became the active one. */
   async function activateSnapshot(id: string): Promise<void> {
-    const result = await manager.applySnapshotRestore(id);
-    assert.equal(
-      result.success,
-      true,
-      `applySnapshotRestore(${id}) failed: ${JSON.stringify(result)}`,
-    );
+    await manager.applySnapshotRestore(id);
     assert.equal(
       manager.getCurrentSnapshotIndex(),
       indexOf(id),
@@ -114,7 +110,7 @@ suite("snapshot navigation", function () {
 
   /** Drop the active-snapshot claim and prove the workspace is detached. */
   async function detach(): Promise<void> {
-    await manager.clearActiveSnapshot();
+    await detachWorkspace(manager);
     assert.equal(
       manager.getCurrentSnapshotIndex(),
       ACTIVE_NONE,

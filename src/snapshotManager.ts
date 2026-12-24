@@ -114,7 +114,12 @@ const NO_CHANGES: ChangeSummary = { added: 0, modified: 0, deleted: 0 };
 
 /** A path as snapshots write it, on every system. */
 export function toSnapshotPath(workspaceRoot: string, file: string): string {
-  return path.relative(workspaceRoot, file).split(path.sep).join('/');
+  return withSlashes(path.relative(workspaceRoot, file));
+}
+
+/** On Windows other callers may still write a path with backslashes. */
+function withSlashes(file: string): string {
+  return file.split(path.sep).join('/');
 }
 
 /**
@@ -396,7 +401,7 @@ export class SnapshotManager implements vscode.Disposable {
   ): Promise<string | null> {
     return await this.ask<string | null>('getSnapshotFileContent', {
       snapshotId,
-      filePath: relativePath,
+      filePath: withSlashes(relativePath),
     });
   }
 
@@ -614,12 +619,13 @@ export class SnapshotManager implements vscode.Disposable {
   /** Restores one file. */
   public async restoreSingleFile(
     snapshotId: string,
-    relativePath: string,
+    file: string,
   ): Promise<void> {
+    const relativePath = withSlashes(file);
     // Restoring a file that is not in the snapshot would delete it, which is
     // not what someone asks for who picks a file to restore.
-    const file = (await this.getSnapshotFiles(snapshotId))[relativePath];
-    if (!file || file.deleted) {
+    const saved = (await this.getSnapshotFiles(snapshotId))[relativePath];
+    if (!saved || saved.deleted) {
       throw new Error(
         `Cannot restore file '${relativePath}': the snapshot does not have it.`,
       );

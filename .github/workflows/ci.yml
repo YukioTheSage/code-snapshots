@@ -116,7 +116,10 @@ jobs:
         # manifest: a malformed `contributes` block, a command with no
         # registration or a missing icon fails here rather than at publish
         # time. This runs `vscode:prepublish`, so it re-runs the type-check and
-        # the production esbuild on top of the Compile step above.
+        # the production esbuild on top of the Compile step above. The program
+        # is not in this one; native-release.yml makes the real packages.
+        env:
+          CODELAPSE_PACK: none
         run: npx vsce package --no-dependencies --out /tmp/codelapse.vsix
 
   cli:

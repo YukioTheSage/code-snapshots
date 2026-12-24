@@ -149,12 +149,12 @@ suite("snapshot metadata", function () {
       "precondition: a freshly taken snapshot should carry no tags",
     );
     assert.strictEqual(
-      fresh.notes,
+      fresh.notes ?? "",
       "",
       "precondition: a freshly taken snapshot should carry no notes",
     );
     assert.strictEqual(
-      fresh.taskReference,
+      fresh.taskReference ?? "",
       "",
       "precondition: a freshly taken snapshot should carry no task reference",
     );

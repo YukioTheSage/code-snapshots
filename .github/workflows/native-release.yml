@@ -1,7 +1,7 @@
 name: Odin packages
 
-# Builds the program for every system and makes the npm packages. Publishes
-# nothing: the files are attached to the run, for a person to check and publish.
+# Builds the program for every system and makes the npm packages and those of
+# the VS Code extension. Publishes nothing: the files are attached to the run, for a person to check and publish.
 on:
   workflow_dispatch:
 
@@ -81,12 +81,15 @@ jobs:
           mkdir direct
           cp native/npm/out/codelapse-cli-${{ matrix.system }}/codelapse* direct/
           tar -czf native/npm/out/codelapse-${{ matrix.system }}.tar.gz -C direct .
+          npm ci
+          node native/vsix/pack.mjs ${{ matrix.system }} native/codelapse/codelapse.exe
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.system }}
           path: |
             native/npm/out/*.tgz
             native/npm/out/*.tar.gz
+            native/vsix/out/*.vsix
 
   launcher:
     runs-on: ubuntu-24.04

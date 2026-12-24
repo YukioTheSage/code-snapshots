@@ -1,11 +1,12 @@
 # CodeLapse in Odin
 
 One program that holds both the snapshot engine and the command line. It
-replaces `codelapse-core` and the Node CLI step by step, and needs nothing
-installed next to it.
+replaces `codelapse-core` and the Node CLI, and needs nothing installed next to
+it.
 
-It has every command of the Node CLI. The extension and the published CLI do
-not use this program yet.
+It has every command of the Node CLI. The extension in this repository runs it
+too. Neither is published yet: `native/npm` makes the npm packages and
+`native/vsix` those of the extension.
 
 ## Build
 
@@ -109,6 +110,9 @@ branch as they were.
 commands: a table says which command answers a method, and where in the JSON its
 arguments are. `serve` stays running and answers one line of JSON with another,
 which saves starting a program each time. Each request has its own memory.
+`serve --workspace <folder> --settings <json>` is how the extension starts it;
+those settings win over the file. If it cannot start, it says why in one line
+without an id and stops.
 
 **Extension** (`extension.odin`, `extension_commands.odin`, `channel_*.odin`).
 Search, analysis and chunks need VS Code. Those commands are tables as well:
@@ -134,6 +138,14 @@ names and removes nothing.
 
 ## Different from the Node CLI
 
+- New: `restore --dry-run` only says what would change, and `snapshot create
+  --if-changed` makes none if nothing did.
+- `--backup` names the last snapshot, and makes no new one, if nothing changed
+  since.
+- `getSnapshotFileContent` gives `null` for a file that is not text. Damaged
+  content is an error.
+- `.vscode/codelapse-connection.json`, with the key to a running VS Code, is
+  never saved or restored.
 - Lists of snapshots, and `takeSnapshot`, do not hold the files. They used to
   show how each file was stored, which was often a difference to another
   snapshot. `getSnapshot`, `listSnapshotFiles` and `getSnapshotFile` have them.

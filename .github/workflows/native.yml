@@ -4,6 +4,8 @@ on:
   pull_request:
     paths:
       - 'native/codelapse/**'
+      - 'src/engine.ts'
+      - 'src/snapshotManager.ts'
       - '.github/workflows/native.yml'
   workflow_dispatch:
 
@@ -56,3 +58,9 @@ jobs:
           CODELAPSE_BIN: codelapse.exe
           CODELAPSE_TEST_BIN: codelapse-test.exe
         run: node --test test/*.test.mjs
+      - name: Test the extension with it
+        env:
+          CODELAPSE_BIN: ${{ github.workspace }}/native/codelapse/codelapse.exe
+        run: |
+          npm ci
+          npx jest --ci --forceExit src/__tests__/engine.test.ts
