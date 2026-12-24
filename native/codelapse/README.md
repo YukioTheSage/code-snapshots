@@ -44,6 +44,8 @@ With `CODELAPSE_CLI=path/to/cli.js`, `keep` also runs on today's CLI, which must
 pass, and `correct` too, where it must fail. Tests about files that cannot be
 read are skipped for root.
 
+`bench/race.mjs` races the program against git; how to run it is at its top.
+
 ## How it works
 
 **Store** (`store.odin`). Everything is in `.snapshots/store`. The content of a
