@@ -611,11 +611,13 @@ keep_unsaved_work :: proc(r: ^Restore, config: Config, always: bool) -> Error {
 			tags = []string{"backup"},
 			extra = extra[:],
 			protect = r.target.id,
+			if_changed = true,
 		})
 		if err != nil {
 			return errorf("Nothing was changed. The backup could not be saved: %s", err.(string))
 		}
-		r.result.backup_id = backup.id
+		// Nothing changed since the last snapshot, so that one is the backup.
+		r.result.backup_id = backup.id if backup.id != "" else last_full_snapshot(r.store).id
 	}
 	for list in ([2][]Change{r.deletes[:], r.writes[:]}) {
 		for change in list {

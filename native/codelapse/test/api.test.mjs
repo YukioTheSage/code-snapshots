@@ -270,6 +270,20 @@ test('serve: a fixed folder and settings of its own', async (t) => {
   assert.equal(w.run(['serve', '--workspace', 'sub']).code, 1);
 });
 
+test('restore: the backup is an earlier snapshot if nothing changed since', (t) => {
+  const w = workspace(t);
+  w.write('a.txt', '1');
+  const first = w.create();
+  w.write('a.txt', '2');
+  const second = w.create();
+  const restore = () => w.ok('snapshot', 'restore', first, '--backup');
+  assert.equal(restore().backupSnapshot, second);
+  assert.deepEqual(w.list(), [first, second]);
+  w.write('a.txt', '3');
+  const { backupSnapshot } = restore();
+  assert.deepEqual(w.list(), [first, second, backupSnapshot]);
+});
+
 test('watch: tells what came, changed and went', async (t) => {
   const w = workspace(t);
   const old = w.create('old');

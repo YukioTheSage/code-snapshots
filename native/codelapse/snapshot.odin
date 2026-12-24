@@ -194,16 +194,20 @@ create_snapshot :: proc(store: ^Store, config: Config, opts: Create_Options) -> 
 	return snapshot, nil
 }
 
-// The workspace is at the current snapshot, or else follows the newest one. A
-// selection is compared with the newest snapshot that covers each file.
+// The workspace is at the current snapshot, or else follows the newest one.
+last_full_snapshot :: proc(store: ^Store) -> (last: ^Snapshot) {
+	for &other in store.snapshots {
+		if !other.is_selective && (last == nil || last.id != store.current.id) {
+			last = &other
+		}
+	}
+	return
+}
+
+// A selection is compared with the newest snapshot that covers each file.
 is_saved_already :: proc(store: ^Store, snapshot: Snapshot) -> bool {
 	if !snapshot.is_selective {
-		last: ^Snapshot
-		for &other in store.snapshots {
-			if !other.is_selective && (last == nil || last.id != store.current.id) {
-				last = &other
-			}
-		}
+		last := last_full_snapshot(store)
 		return last != nil && last.root == snapshot.root
 	}
 	files, err := flatten_tree(store, snapshot.root)
