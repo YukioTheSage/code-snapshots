@@ -138,7 +138,7 @@ names and removes nothing.
 
 ## Different from the Node CLI
 
-- New: `restore --dry-run` only says what would change, and `snapshot create
+- New: `snapshot restore --dry-run` only says what would change, and `snapshot create
   --if-changed` makes none if nothing did.
 - `--backup` names the last snapshot, and makes no new one, if nothing changed
   since.
