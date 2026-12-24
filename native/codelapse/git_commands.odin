@@ -13,6 +13,37 @@ import "core:strings"
 // Set for hooks that run while a snapshot is being committed.
 COMMITTING :: "CODELAPSE_COMMITTING"
 
+GIT_COMMANDS := []Command {
+	{"git info", "", "", "Show the branch, commit and remote", {}, run_git_info, nil, nil},
+	{"git branches", "", "", "List the branches", {}, run_git_branches, nil, nil},
+	{"git branch", "", "<name>", "Create a branch", {
+		{"checkout", "c", "", "Also switch to it"},
+	}, run_git_branch, nil, nil},
+	{"git checkout", "", "<name>", "Switch to a branch", {}, run_git_checkout, nil, nil},
+	{"git delete-branch", "", "<name>", "Delete a branch", {
+		{"force", "f", "", "Also when it is not merged"},
+	}, run_git_delete_branch, nil, nil},
+	{"git commit", "", "<snapshot-id>", "Make a git commit from a snapshot", {
+		{"message", "m", "message", "Commit message"},
+		{"branch", "b", "name", "Create a new branch for the commit"},
+		{"include-untracked", "u", "", "Also files git does not track yet"},
+		{"push", "p", "", "Push the commit"},
+	}, run_git_commit, nil, nil},
+	{"git auto-commit", "", "<operation>", "Take a snapshot before a git operation", {
+		{"description", "d", "text", "Snapshot description"},
+		{"include-untracked", "u", "", "Only recorded in the notes"},
+	}, run_git_auto_commit, nil, nil},
+	{"git compare", "", "<snapshot-id> <commit-hash>", "Compare a snapshot with a commit", {
+		{"files", "f", "", "Also count lines and list the files by kind of change"},
+	}, run_git_compare, nil, nil},
+	{"git changes", "", "", "List files that differ from the last commit", {}, run_git_changes, nil, nil},
+	{"git log", "", "", "List the last commits", {
+		{"limit", "l", "number", "How many (default 10)"},
+	}, run_git_log, nil, nil},
+	{"git install-hooks", "", "", "Take a snapshot before every rebase, merge and push", {}, run_install_hooks, nil, nil},
+	{"git uninstall-hooks", "", "", "Remove what install-hooks added", {}, run_uninstall_hooks, nil, nil},
+}
+
 need_repository :: proc(call: ^Call) -> Error {
 	_, err := repository_prefix(call.workspace)
 	return err

@@ -86,7 +86,10 @@ get_path :: proc(value: Json_Value, key: string) -> (found: Json_Value, ok: bool
 	found = value
 	rest := key
 	for part in strings.split_iterator(&rest, ".") {
-		found = json_get(found, part) or_return
+		found, ok = json_get(found, part)
+		if !ok {
+			return {}, false
+		}
 	}
 	return found, true
 }
@@ -372,6 +375,20 @@ write_settings_file :: proc(workspace: string, value: Json_Value, old: Stat) -> 
 }
 
 // ---- Commands ----
+
+CONFIG_COMMANDS := []Command {
+	{"config get", "", "[key]", "Show the settings, or one of them", {}, run_config_get, nil, nil},
+	{"config set", "", "<key> <value>", "Change a setting", {}, run_config_set, nil, nil},
+	{"config reset", "", "[key]", "Set everything, or one setting, back to its default", {}, run_config_reset, nil, nil},
+	{"config list", "", "", "List all settings and their defaults", {}, run_config_list, nil, nil},
+	{"config validate", "", "", "Check the settings", {}, run_config_validate, nil, nil},
+	{"config export", "", "<file-path>", "Write the settings to a file, without keys and tokens", {
+		{"format", "f", "format", "json or yaml"},
+	}, run_config_export, nil, nil},
+	{"config import", "", "<file-path>", "Read the settings from a file", {
+		{"merge", "", "", "Keep the settings the file does not have"},
+	}, run_config_import, nil, nil},
+}
 
 run_config_get :: proc(call: ^Call) -> Error {
 	settings := load_settings(call.workspace) or_return

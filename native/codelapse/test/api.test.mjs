@@ -1,0 +1,191 @@
+// The same work through JSON: api, batch, serve and watch.
+
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { createInterface } from 'node:readline';
+import { test } from 'node:test';
+import { workspace } from './engine.mjs';
+
+const call = (w, method, data) =>
+  w.run(['api', method, ...(data ? ['--data', JSON.stringify(data)] : [])]);
+const api = (w, method, data) => {
+  const { code, out } = call(w, method, data);
+  assert.equal(code, 0, JSON.stringify(out));
+  return out.result;
+};
+
+/** A running command: lines in, parsed lines out. */
+function running(t, w, ...args) {
+  const [file, ...first] = w.engine.command;
+  const child = spawn(file, [...first, ...args], { cwd: w.dir });
+  t.after(() => child.kill());
+  const lines = createInterface({ input: child.stdout })[
+    Symbol.asyncIterator
+  ]();
+  return {
+    child,
+    closed: new Promise((resolve) => child.on('close', resolve)),
+    next: async () => JSON.parse((await lines.next()).value),
+  };
+}
+
+test('api: a snapshot from start to end', (t) => {
+  const w = workspace(t);
+  w.write('a.txt', 'one\n');
+  const { snapshot } = api(w, 'takeSnapshot', {
+    description: 'first',
+    // A command line could not say this.
+    tags: ['with, comma', 'b'],
+    isFavorite: true,
+    selectedFiles: [],
+  });
+  assert.deepEqual(snapshot.tags, ['with, comma', 'b']);
+  assert.equal(snapshot.isSelective, false);
+  const { id } = snapshot;
+  const listed = api(w, 'getSnapshots', { filter: { tag: 'b' } });
+  assert.deepEqual(
+    listed.map((s) => s.id),
+    [id],
+  );
+  const range = (from) =>
+    api(w, 'filterSnapshots', { dateRange: { from } }).filteredCount;
+  assert.equal(range(snapshot.timestamp), 1);
+  assert.equal(range(snapshot.timestamp + 1), 0);
+  assert.equal(api(w, 'getSnapshot', id).id, id);
+  const file = { snapshotId: id, filePath: 'a.txt' };
+  assert.equal(api(w, 'getSnapshotFileContent', file), 'one\n');
+  assert.deepEqual(api(w, 'getSnapshotChanges', { id }).modified, []);
+  w.write('a.txt', 'two\n');
+  api(w, 'updateSnapshotMetadata', {
+    id,
+    updates: { isFavorite: false, notes: 'n' },
+  });
+  assert.equal(api(w, 'getSnapshot', { id }).isFavorite, false);
+  api(w, 'restoreSnapshot', { id, options: { createBackupSnapshot: true } });
+  assert.equal(w.read('a.txt'), 'one\n');
+  api(w, 'deleteSnapshot', { id });
+  assert.equal(api(w, 'getStatus').totalSnapshots, 1);
+});
+
+test('api: an empty choice of files restores nothing', (t) => {
+  const w = workspace(t);
+  w.write('a.txt', 'one\n');
+  const id = w.create();
+  w.write('a.txt', 'two\n');
+  call(w, 'restoreSnapshot', { id, selectedFiles: [] });
+  assert.equal(w.read('a.txt'), 'two\n');
+});
+
+test('api: values of every kind reach the settings', (t) => {
+  const w = workspace(t);
+  const set = (key, value) => api(w, 'setConfig', { key, value });
+  set('maxSnapshots', 7);
+  set('git.addCommitInfo', false);
+  set('semanticSearch.provider', 'x');
+  set('autoSnapshot.rules', [
+    { pattern: 'a', intervalMinutes: 1, enabled: true },
+  ]);
+  const saved = JSON.parse(w.read('.vscode/codelapse.json'));
+  assert.equal(saved.maxSnapshots, 7);
+  assert.equal(saved.git.addCommitInfo, false);
+  assert.equal(saved.autoSnapshot.rules[0].pattern, 'a');
+  assert.equal(api(w, 'getConfig', { key: 'maxSnapshots' }).config, 7);
+  const { rule } = api(w, 'updateAutoSnapshotRule', {
+    ruleId: 'a',
+    updates: { enabled: false },
+  });
+  assert.equal(rule.enabled, false);
+});
+
+test('api: what cannot be done says why', (t) => {
+  const w = workspace(t);
+  const error = (method, data) => {
+    const { code, out } = call(w, method, data);
+    assert.equal(code, 1);
+    assert.equal(out.success, false);
+    return out.error;
+  };
+  assert.match(error('noSuchMethod'), /not allowed/);
+  assert.match(error('getSnapshot', {}), /"id"/);
+  assert.match(error('getSnapshot', { id: 'nope' }), /nope/);
+  assert.match(error('enhancedSearch', { query: 'x' }), /VS Code/);
+  assert.match(w.run(['api', 'getStatus', '-d', '{']).out.error, /JSON/);
+});
+
+test('batch: runs all, reports each, and checks before it starts', (t) => {
+  const w = workspace(t);
+  const batch = (value) => {
+    w.write('b.json', JSON.stringify(value));
+    return w.run(['batch', 'b.json']);
+  };
+  const good = { method: 'takeSnapshot', data: { description: 'x' } };
+  const { code, out } = batch({
+    commands: [good, { method: 'getSnapshot', data: { id: 'no' } }, good],
+  });
+  assert.equal(code, 1);
+  assert.deepEqual([out.success, out.total, out.failed], [false, 3, 1]);
+  assert.deepEqual(
+    out.results.map((r) => r.success),
+    [true, false, true],
+  );
+  assert.deepEqual(out.results[0].command, good);
+  assert.equal(batch([good]).code, 0);
+  assert.equal(w.list().length, 3);
+  assert.match(batch([good, { method: 'nope' }]).out.error, /nope/);
+  assert.match(batch([good, 5]).out.error, /index 1/);
+  assert.match(batch({}).out.error, /array/);
+  assert.equal(w.list().length, 3);
+});
+
+test('serve: answers in order and ends with its input', async (t) => {
+  const w = workspace(t);
+  w.write('ü.txt', 'ü\n');
+  const s = running(t, w, 'serve');
+  const ask = (id, method, data) => {
+    s.child.stdin.write(`${JSON.stringify({ id, method, data })}\n`);
+    return s.next();
+  };
+  const first = await ask(1, 'takeSnapshot', { description: 'é "q" \n' });
+  assert.equal(first.id, 1);
+  assert.equal(first.result.snapshot.description, 'é "q" \n');
+  // Another process works on the same store in between.
+  w.create('from outside');
+  assert.equal((await ask('b', 'getSnapshots')).result.length, 2);
+  assert.equal((await ask(3, 'nope')).success, false);
+  s.child.stdin.write('rubbish\n');
+  assert.deepEqual((await s.next()).id, null);
+  const big = await ask(5, 'getSnapshot', { id: 'x'.repeat(300_000) });
+  assert.equal(big.success, false);
+  for (let i = 0; i < 300; i++) {
+    const { result } = await ask(i, 'getSnapshotFileContent', {
+      snapshotId: first.result.snapshot.id,
+      filePath: 'ü.txt',
+    });
+    assert.equal(result, 'ü\n');
+  }
+  s.child.stdin.end('{"id":9,"method":"getStatus"}');
+  assert.equal((await s.next()).id, 9);
+  assert.equal(await s.closed, 0);
+});
+
+test('watch: tells what came, changed and went', async (t) => {
+  const w = workspace(t);
+  const old = w.create('old');
+  const s = running(t, w, 'watch');
+  await new Promise((resolve) => setTimeout(resolve, 600));
+  w.write('a.txt', 'a');
+  const id = w.create('new');
+  const data = async () => {
+    const line = await s.next();
+    assert.equal(line.type, 'event');
+    assert.equal(line.event.type, 'snapshots');
+    return line.event.data;
+  };
+  const came = await data();
+  assert.deepEqual([came.created, came.current], [[id], id]);
+  w.ok('snapshot', 'edit', id, '--notes', 'n');
+  assert.deepEqual((await data()).edited, [id]);
+  w.ok('snapshot', 'delete', old);
+  assert.deepEqual((await data()).deleted, [old]);
+  assert.equal(w.run(['watch', '--events', 'x']).code, 1);
+});

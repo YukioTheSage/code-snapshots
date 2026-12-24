@@ -372,21 +372,60 @@ same_kind :: proc(a, b: Kind, imported: bool) -> bool {
 	return a == b || (imported && (a == .File || a == .Exec) && (b == .File || b == .Exec))
 }
 
-// Reads every stored byte and checks it.
-verify_store :: proc(store: ^Store) -> (problems: [dynamic]string) {
-	append(&problems, ..store.damaged[:])
-	for snapshot in store.snapshots {
-		files, err := flatten_tree(store, snapshot.root)
+Broken_File :: struct {
+	snapshot: string,
+	// Empty when a folder cannot be read.
+	path:     string,
+	reason:   string,
+	missing:  bool,
+}
+
+broken_text :: proc(file: Broken_File) -> string {
+	if file.path == "" {
+		return fmt.aprintf("%s: %s", file.snapshot, file.reason)
+	}
+	return fmt.aprintf("%s: %s: %s", file.snapshot, file.path, file.reason)
+}
+
+// Reads all content of these snapshots and checks it. What several of them
+// share is read once.
+check_snapshots :: proc(store: ^Store, snapshots: []Snapshot) -> (broken: [dynamic]Broken_File) {
+	trees := make([]File_Map, len(snapshots))
+	place: map[Hash]int
+	hashes: [dynamic]Hash
+	for snapshot, i in snapshots {
+		err: Error
+		trees[i], err = flatten_tree(store, snapshot.root)
 		if err != nil {
-			append(&problems, fmt.aprintf("%s: %s", snapshot.id, err.(string)))
-			continue
+			append(&broken, Broken_File{snapshot = snapshot.id, reason = err.(string)})
 		}
-		for path, entry in files {
-			data, get_err := get_object(store, entry.hash)
-			if get_err != nil {
-				append(&problems, fmt.aprintf("%s: %s: %s", snapshot.id, path, get_err.(string)))
+		for _, entry in trees[i] {
+			if entry.hash not_in place {
+				place[entry.hash] = len(hashes)
+				append(&hashes, entry.hash)
 			}
-			delete(data)
+		}
+	}
+	Work :: struct {
+		store:   ^Store,
+		hashes:  []Hash,
+		reasons: []string,
+	}
+	work := Work{store, hashes[:], make([]string, len(hashes))}
+	run_parallel(len(hashes), &work, proc(work: ^Work, i: int) {
+		data, err := get_object(work.store, work.hashes[i])
+		if err != nil {
+			work.reasons[i] = err.(string)
+		}
+		delete(data)
+	})
+	for snapshot, i in snapshots {
+		for path in sorted_paths(trees[i]) {
+			hash := trees[i][path].hash
+			if reason := work.reasons[place[hash]]; reason != "" {
+				_, found := find_object(store, hash)
+				append(&broken, Broken_File{snapshot.id, path, reason, !found})
+			}
 		}
 	}
 	return

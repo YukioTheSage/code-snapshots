@@ -2,6 +2,7 @@ package codelapse
 
 import "core:fmt"
 import "core:os"
+import "core:slice"
 import "core:strconv"
 import "core:strings"
 import "core:time"
@@ -41,6 +42,10 @@ Command :: struct {
 	description: string,
 	options:     []Option,
 	run:         proc(call: ^Call) -> Error,
+	// For the commands the extension answers.
+	ask:         ^Ask,
+	// Printed when it fails.
+	suggestions: []string,
 }
 
 // One parsed command line. The answer is written to `reply`, which already
@@ -49,10 +54,22 @@ Call :: struct {
 	command:   ^Command,
 	args:      [dynamic]string,
 	flags:     map[string]string,
+	// Where the command was run.
+	folder:    string,
 	workspace: string,
 	config:    Config,
+	// Why the settings cannot be used, for the commands that report on them.
+	config_error: Error,
 	store:     ^Store,
 	reply:     Json,
+	// The command ran, but part of what it was asked did not work.
+	failed:    bool,
+	// The command has printed its answer itself.
+	printed:   bool,
+	from_api:  bool,
+	suggestions: []string,
+	// Lists given through the API, where a name may hold a comma.
+	lists:     map[string][]string,
 }
 
 GLOBAL_OPTIONS := []Option {
@@ -73,8 +90,19 @@ EDIT_OPTIONS := []Option {
 	{"no-favorite", "", "", "Remove the favorite mark"},
 }
 
-COMMANDS := []Command {
-	{"status", "", "", "Show the workspace and its snapshots", {}, run_status},
+MAIN_COMMANDS := []Command {
+	{"status", "", "", "Show the workspace and its snapshots", {}, run_status, nil, nil},
+	{"api", "", "<method>", "Call one method of the API with JSON", {
+		{"data", "d", "json", "What to give the method"},
+	}, run_api, nil, nil},
+	{"batch", "", "<file>", "Run a list of API calls from a JSON file", {}, run_batch, nil, nil},
+	{"serve", "", "", "Answer API calls on standard input, one JSON object a line", {}, run_serve, nil, nil},
+	{"watch", "", "", "Print a line whenever snapshots are added or removed", {
+		{"events", "", "events", "Only \"snapshots\" at the moment"},
+	}, run_watch, nil, nil},
+}
+
+SNAPSHOT_COMMANDS := []Command {
 	{"snapshot create", "new", "[description]", "Create a new snapshot", {
 		{"tags", "t", "tags", "Comma-separated tags"},
 		{"notes", "n", "notes", "Snapshot notes"},
@@ -82,82 +110,66 @@ COMMANDS := []Command {
 		{"favorite", "f", "", "Mark as favorite"},
 		{"selective", "s", "", "Save only the files named with --files"},
 		{"files", "", "files", "Comma-separated files or folders"},
-	}, run_create},
+	}, run_create, nil, nil},
 	{"snapshot list", "ls", "", "List all snapshots", {
 		{"tags", "t", "tags", "Only snapshots with all these tags"},
 		{"favorites", "f", "", "Only favorites"},
 		{"limit", "l", "number", "Show at most this many, newest kept"},
-		{"since", "", "date", "Only since a date (2026-01-31, or 1h, 2d, 1w)"},
+		{"since", "", "date", "Only since a date (2026-01-31, today, 1h, 2d, 1w)"},
 		{"until", "", "date", "Only up to a date"},
 		{"search", "", "text", "Only with this in the description, notes or tags"},
 		{"file", "", "file", "Only snapshots that hold this file or folder"},
-	}, run_list},
+	}, run_list, nil, nil},
 	{"snapshot show", "", "<id>", "Show a snapshot and its files", {
 		{"files", "", "", "Also list what changed since the snapshot before it"},
 		{"content", "", "file", "Also show one file"},
-	}, run_show},
+	}, run_show, nil, nil},
 	{"snapshot restore", "", "<id>", "Restore a snapshot", {
 		{"backup", "", "", "Always take a backup snapshot first"},
 		{"files", "", "files", "Only these comma-separated files or folders"},
 		{"yes", "y", "", "Accepted for older scripts; there is no question to skip"},
-	}, run_restore},
+	}, run_restore, nil, nil},
 	{"snapshot delete", "rm", "<id>", "Delete a snapshot", {
 		{"yes", "y", "", "Accepted for older scripts; there is no question to skip"},
 		{"force", "", "", "Accepted for older scripts; snapshots no longer depend on each other"},
-	}, run_delete},
+	}, run_delete, nil, nil},
 	{"snapshot compare", "diff", "<id1> <id2>", "Compare two snapshots", {
 		{"files", "", "", "Leave out the line-by-line differences"},
-	}, run_compare},
-	{"snapshot navigate", "nav", "<direction>", "Move to the previous or next snapshot, without changing files", {}, run_navigate},
-	{"snapshot edit", "", "<id>", "Change a snapshot's description, tags or notes", EDIT_OPTIONS, run_edit},
-	{"files list", "", "<snapshotId>", "List the files in a snapshot", {
-		{"changed-only", "", "", "Only files that changed since the snapshot before it"},
-	}, run_files_list},
-	{"files show", "", "<snapshotId> <filePath>", "Show one file from a snapshot", {}, run_files_show},
-	{"git info", "", "", "Show the branch, commit and remote", {}, run_git_info},
-	{"git branches", "", "", "List the branches", {}, run_git_branches},
-	{"git branch", "", "<name>", "Create a branch", {
-		{"checkout", "c", "", "Also switch to it"},
-	}, run_git_branch},
-	{"git checkout", "", "<name>", "Switch to a branch", {}, run_git_checkout},
-	{"git delete-branch", "", "<name>", "Delete a branch", {
-		{"force", "f", "", "Also when it is not merged"},
-	}, run_git_delete_branch},
-	{"git commit", "", "<snapshot-id>", "Make a git commit from a snapshot", {
-		{"message", "m", "message", "Commit message"},
-		{"branch", "b", "name", "Create a new branch for the commit"},
-		{"include-untracked", "u", "", "Also files git does not track yet"},
-		{"push", "p", "", "Push the commit"},
-	}, run_git_commit},
-	{"git auto-commit", "", "<operation>", "Take a snapshot before a git operation", {
-		{"description", "d", "text", "Snapshot description"},
-		{"include-untracked", "u", "", "Only recorded in the notes"},
-	}, run_git_auto_commit},
-	{"git compare", "", "<snapshot-id> <commit-hash>", "Compare a snapshot with a commit", {
-		{"files", "f", "", "Also count lines and list the files by kind of change"},
-	}, run_git_compare},
-	{"git changes", "", "", "List files that differ from the last commit", {}, run_git_changes},
-	{"git log", "", "", "List the last commits", {
-		{"limit", "l", "number", "How many (default 10)"},
-	}, run_git_log},
-	{"config get", "", "[key]", "Show the settings, or one of them", {}, run_config_get},
-	{"config set", "", "<key> <value>", "Change a setting", {}, run_config_set},
-	{"config reset", "", "[key]", "Set everything, or one setting, back to its default", {}, run_config_reset},
-	{"config list", "", "", "List all settings and their defaults", {}, run_config_list},
-	{"config validate", "", "", "Check the settings", {}, run_config_validate},
-	{"config export", "", "<file-path>", "Write the settings to a file, without keys and tokens", {
-		{"format", "f", "format", "json or yaml"},
-	}, run_config_export},
-	{"config import", "", "<file-path>", "Read the settings from a file", {
-		{"merge", "", "", "Keep the settings the file does not have"},
-	}, run_config_import},
-	{"store stats", "", "", "Show how many snapshots there are and the space they use", {}, run_stats},
-	{"store verify", "", "", "Check every stored byte", {}, run_verify},
-	{"store cleanup", "", "", "Free space no snapshot uses", {}, run_cleanup},
+	}, run_compare, nil, nil},
+	{"snapshot navigate", "nav", "<direction>", "Move to the previous or next snapshot, without changing files", {}, run_navigate, nil, nil},
+	{"snapshot edit", "", "<id>", "Change a snapshot's description, tags or notes", EDIT_OPTIONS, run_edit, nil, nil},
 }
 
-// In the Node CLI today, not here yet.
-LATER_COMMANDS := []string{"search", "batch", "utility", "tag", "filter", "workspace", "auto"}
+STORE_COMMANDS := []Command {
+	{"store stats", "", "", "Show how many snapshots there are and the space they use", {}, run_stats, nil, nil},
+	{"store verify", "", "", "Check every stored byte", {}, run_verify, nil, nil},
+	{"store cleanup", "", "", "Free space no snapshot uses", {}, run_cleanup, nil, nil},
+}
+
+Group :: struct {
+	name:        string,
+	alias:       string,
+	description: string,
+	commands:    []Command,
+}
+
+GROUPS := []Group {
+	{"", "", "", MAIN_COMMANDS},
+	{"snapshot", "snap", "Save, restore, compare and manage snapshots", SNAPSHOT_COMMANDS},
+	{"files", "", "Look at, compare, restore and export single files", FILE_COMMANDS},
+	{"filter", "f", "Find snapshots and edit their details", FILTER_COMMANDS},
+	{"git", "g", "Work with git", GIT_COMMANDS},
+	{"rules", "r", "Rules for automatic snapshots", RULE_COMMANDS},
+	{"config", "cfg", "Settings", CONFIG_COMMANDS},
+	{"workspace", "ws", "The workspace and what is open in the editor", WORKSPACE_COMMANDS},
+	{"utility", "util", "Check or export a snapshot", UTILITY_COMMANDS},
+	{"diagnostics", "diag", "Health checks and logs", DIAGNOSTICS_COMMANDS},
+	{"store", "", "The folder all snapshots are kept in", STORE_COMMANDS},
+	{"search", "", "Search in snapshots (needs VS Code)", SEARCH_COMMANDS},
+	{"search-enhanced", "se", "Search in snapshots, with more detail (needs VS Code)", ENHANCED_SEARCH_COMMANDS},
+	{"analyze", "an", "Analyse code (needs VS Code)", ANALYZE_COMMANDS},
+	{"chunk", "ch", "Split code into parts (needs VS Code)", CHUNK_COMMANDS},
+}
 
 main :: proc() {
 	load_crash_settings()
@@ -171,27 +183,46 @@ run :: proc(args: []string) -> int {
 	if early {
 		return 0 if ok else 1
 	}
-	json_begin(&call.reply, '{')
-	json_field(&call.reply, "success", true)
 	err := prepare(call)
 	if err == nil {
-		err = call.command.run(call)
+		err = execute(call)
 	}
-	close_store(call.store)
 	if options.verbose {
 		warn("%s took %.1f ms", call.command.name, time.duration_milliseconds(time.tick_since(started)))
 	}
 	if err != nil {
+		suggestions := call.suggestions if call.suggestions != nil else call.command.suggestions
 		call.reply = {}
 		json_begin(&call.reply, '{')
 		json_field(&call.reply, "success", false)
 		json_field(&call.reply, "error", err.(string))
+		if len(suggestions) > 0 {
+			json_field(&call.reply, "suggestions", suggestions)
+		}
+		json_end(&call.reply, '}')
 	}
-	json_end(&call.reply, '}')
-	if !options.silent && !print_out(strings.to_string(call.reply.out)) {
+	if !options.silent && !(call.printed && err == nil) && !print_out(strings.to_string(call.reply.out)) {
 		return 1
 	}
-	return 0 if err == nil else 1
+	return 0 if err == nil && !call.failed else 1
+}
+
+REPLY_START :: `{"success":true`
+
+// Runs the command and leaves its whole answer in call.reply.
+execute :: proc(call: ^Call) -> Error {
+	json_begin(&call.reply, '{')
+	json_field(&call.reply, "success", true)
+	defer close_store(call.store)
+	call.command.run(call) or_return
+	json_end(&call.reply, '}')
+	if call.failed {
+		text := strings.to_string(call.reply.out)
+		call.reply.out = strings.builder_make()
+		strings.write_string(&call.reply.out, `{"success":false`)
+		strings.write_string(&call.reply.out, text[len(REPLY_START):])
+	}
+	return nil
 }
 
 print_out :: proc(text: string) -> bool {
@@ -236,15 +267,13 @@ parse_args :: proc(args: []string) -> (call: ^Call, early, ok: bool) {
 			}
 			continue
 		}
-		append(&words, "snapshot" if arg == "snap" && len(words) == 0 else "git" if arg == "g" && len(words) == 0 else arg)
+		if len(words) == 0 && arg == "help" {
+			print_help(args[i + 1:], find_command(args[i + 1:]) if i + 1 < len(args) else nil)
+			return nil, true, true
+		}
+		append(&words, arg)
 		call.command = find_command(words[:])
-		if call.command == nil && (len(words) == 2 || !is_group(words[0])) {
-			for later in LATER_COMMANDS {
-				if words[0] == later {
-					usage_error("'%s' is not part of the Odin program yet", later)
-					return nil, true, false
-				}
-			}
+		if call.command == nil && (len(words) == 2 || find_group(words[0]) == nil) {
 			usage_error("unknown command '%s'", words[len(words) - 1])
 			return nil, true, false
 		}
@@ -333,25 +362,34 @@ parse_args :: proc(args: []string) -> (call: ^Call, early, ok: bool) {
 }
 
 find_command :: proc(words: []string) -> ^Command {
-	for &command in COMMANDS {
-		parts := strings.fields(command.name)
-		if len(parts) != len(words) || parts[0] != words[0] {
+	name, group := words[0], ""
+	if len(words) >= 2 {
+		found := find_group(words[0])
+		if found == nil {
+			return nil
+		}
+		name, group = words[1], found.name
+	}
+	for own in GROUPS {
+		if own.name != group {
 			continue
 		}
-		if len(words) == 1 || parts[1] == words[1] || (command.alias != "" && command.alias == words[1]) {
-			return &command
+		for &command in own.commands {
+			if command.name[strings.index_byte(command.name, ' ') + 1:] == name || (command.alias != "" && command.alias == name) {
+				return &command
+			}
 		}
 	}
 	return nil
 }
 
-is_group :: proc(word: string) -> bool {
-	for command in COMMANDS {
-		if strings.has_prefix(command.name, strings.concatenate({word, " "})) {
-			return true
+find_group :: proc(word: string) -> ^Group {
+	for &group in GROUPS {
+		if group.name != "" && (group.name == word || group.alias == word) {
+			return &group
 		}
 	}
-	return false
+	return nil
 }
 
 find_option :: proc(command: ^Command, given: string) -> (Option, bool) {
@@ -362,7 +400,7 @@ find_option :: proc(command: ^Command, given: string) -> (Option, bool) {
 		return option.short != "" && given[1:] == option.short
 	}
 	if command != nil {
-		for option in command.options {
+		for option in options_of(command) {
 			if matches(option, given) {
 				return option, true
 			}
@@ -386,15 +424,24 @@ print_help :: proc(words: []string, only: ^Command) {
 	}
 	if only != nil {
 		fmt.sbprintf(&out, "Usage: codelapse %s %s\n\n%s\n", only.name, only.args, only.description)
-		if len(only.options) > 0 {
+		if own := options_of(only); len(own) > 0 {
 			fmt.sbprintf(&out, "\nOptions:\n")
-			write_options(&out, only.options)
+			write_options(&out, own)
 		}
 	} else {
-		fmt.sbprintf(&out, "Usage: codelapse <command> [options]\n\nCommands:\n")
-		for command in COMMANDS {
-			if len(words) == 0 || strings.has_prefix(command.name, words[0]) {
-				fmt.sbprintf(&out, "  %-36s %s\n", strings.trim_space(strings.concatenate({command.name, " ", command.args})), command.description)
+		group := find_group(words[0]) if len(words) > 0 else &GROUPS[0]
+		if group == nil {
+			group = &GROUPS[0]
+		}
+		fmt.sbprintf(&out, "Usage: codelapse %s<command> [options]\n\nCommands:\n", strings.concatenate({group.name, " "}) if group.name != "" else "")
+		for command in group.commands {
+			fmt.sbprintf(&out, "  %-36s %s\n", strings.trim_space(strings.concatenate({command.name, " ", command.args})), command.description)
+		}
+		if group.name == "" {
+			fmt.sbprintf(&out, "\nGroups, each with its own --help:\n")
+			for other in GROUPS[1:] {
+				names := other.name if other.alias == "" else fmt.aprintf("%s, %s", other.name, other.alias)
+				fmt.sbprintf(&out, "  %-36s %s\n", names, other.description)
 			}
 		}
 	}
@@ -435,11 +482,25 @@ prepare :: proc(call: ^Call) -> Error {
 	if strings.trim_right(cwd, "/") == "" || strings.has_suffix(cwd, ":") || strings.has_suffix(cwd, ":/") {
 		return "Refusing to use the top of the drive as the workspace. Run this inside a project folder."
 	}
+	call.folder = cwd
 	call.workspace = find_workspace(cwd)
-	if !strings.has_prefix(call.command.name, "config ") {
-		call.config = load_config(call.workspace) or_return
+	return read_config(call)
+}
+
+read_config :: proc(call: ^Call) -> Error {
+	name := call.command.name
+	if strings.has_prefix(name, "config ") || name == "api" || name == "batch" || name == "serve" {
+		return nil
 	}
-	return nil
+	call.config, call.config_error = load_config(call.workspace)
+	if strings.has_prefix(name, "diagnostics ") {
+		// These report what is wrong.
+		if call.config.location == "" {
+			call.config.location = ".snapshots"
+		}
+		return nil
+	}
+	return call.config_error
 }
 
 // ---- Commands ----
@@ -461,8 +522,27 @@ split_list :: proc(text: string) -> []string {
 	return items[:]
 }
 
+// A list from the command line or the API.
+list_flag :: proc(call: ^Call, name: string) -> []string {
+	return call.lists[name] or_else split_list(call.flags[name])
+}
+
+// How many, or 0 when nothing was said.
+number_flag :: proc(call: ^Call, name: string, least := 1) -> (number: int, err: Error) {
+	text, given := call.flags[name]
+	if !given {
+		return
+	}
+	ok: bool
+	number, ok = strconv.parse_int(text, 10)
+	if !ok || number < least {
+		return 0, errorf("Invalid %s %q. Use a number of at least %d.", name, text, least)
+	}
+	return
+}
+
 chosen_files :: proc(call: ^Call) -> (files: []string, err: Error) {
-	list := split_list(call.flags["files"])
+	list := list_flag(call, "files")
 	for &item in list {
 		path, ok := workspace_path(call.workspace, item)
 		if !ok {
@@ -506,7 +586,7 @@ run_create :: proc(call: ^Call) -> Error {
 	description := call.args[0] if len(call.args) > 0 && call.args[0] != "" else "CLI snapshot"
 	snapshot := create_snapshot(call.store, call.config, {
 		description = description,
-		tags = split_list(call.flags["tags"]),
+		tags = list_flag(call, "tags"),
 		notes = call.flags["notes"],
 		task_reference = call.flags["task-ref"],
 		is_favorite = "favorite" in call.flags,
@@ -520,18 +600,8 @@ run_create :: proc(call: ^Call) -> Error {
 }
 
 run_list :: proc(call: ^Call) -> Error {
-	since: i64
-	if text, given := call.flags["since"]; given {
-		since = parse_since(text) or_return
-	}
-	until := max(i64)
-	if text, given := call.flags["until"]; given {
-		until = parse_since(text) or_return
-		if len(text) == 10 && text[4] == '-' {
-			// A day counts to its end.
-			until += 24 * 3_600_000 - 1
-		}
-	}
+	since := parse_date(call.flags["since"]) or_return if "since" in call.flags else 0
+	until := parse_date(call.flags["until"], true) or_return if "until" in call.flags else max(i64)
 	search := strings.to_lower(call.flags["search"])
 	file := ""
 	if typed, given := call.flags["file"]; given {
@@ -541,40 +611,17 @@ run_list :: proc(call: ^Call) -> Error {
 			return errorf("%s is not inside the workspace", typed)
 		}
 	}
-	limit := 0
-	if text, given := call.flags["limit"]; given {
-		ok: bool
-		limit, ok = strconv.parse_int(text, 10)
-		if !ok || limit < 1 {
-			return errorf("Invalid limit %q. Use a number of at least 1.", text)
-		}
-	}
-	tags := split_list(call.flags["tags"])
+	limit := number_flag(call, "limit") or_return
+	tags := list_flag(call, "tags")
 	open(call, .Read) or_return
-	kept := make([dynamic]Snapshot)
-	outer: for snapshot in call.store.snapshots {
-		if snapshot.timestamp < since || snapshot.timestamp > until || ("favorites" in call.flags && !snapshot.is_favorite) {
-			continue
-		}
-		for tag in tags {
-			found := false
-			for own in snapshot.tags {
-				found ||= own == tag
-			}
-			if !found {
-				continue outer
-			}
-		}
-		if search != "" && !mentions(snapshot, search) {
-			continue
-		}
-		if file != "" {
-			if _, found := find_entry(call.store, snapshot.root, file); !found {
-				continue
-			}
-		}
-		append(&kept, snapshot)
-	}
+	kept := matching_snapshots(call.store, {
+		tags      = tags,
+		favorites = "favorites" in call.flags,
+		since     = since,
+		until     = until,
+		search    = search,
+		files     = {file} if file != "" else nil,
+	})
 	first := max(0, len(kept) - limit) if limit > 0 else 0
 	json_begin(&call.reply, '[', "snapshots")
 	for snapshot in kept[first:] {
@@ -583,6 +630,45 @@ run_list :: proc(call: ^Call) -> Error {
 	json_end(&call.reply, ']')
 	json_field(&call.reply, "total", i64(len(kept) - first))
 	return nil
+}
+
+Snapshot_Filter :: struct {
+	tags:      []string,
+	favorites: bool,
+	since:     i64,
+	until:     i64,
+	// In lower case.
+	search:    string,
+	// One of these is enough.
+	files:     []string,
+	branch:    string,
+}
+
+matching_snapshots :: proc(store: ^Store, filter: Snapshot_Filter) -> []Snapshot {
+	kept := make([dynamic]Snapshot)
+	outer: for snapshot in store.snapshots {
+		if snapshot.timestamp < filter.since || snapshot.timestamp > filter.until || (filter.favorites && !snapshot.is_favorite) {
+			continue
+		}
+		for tag in filter.tags {
+			if !slice.contains(snapshot.tags, tag) {
+				continue outer
+			}
+		}
+		if (filter.search != "" && !mentions(snapshot, filter.search)) || (filter.branch != "" && snapshot.git_branch != filter.branch) {
+			continue
+		}
+		holds := len(filter.files) == 0
+		for file in filter.files {
+			if !holds {
+				_, holds = find_entry(store, snapshot.root, file)
+			}
+		}
+		if holds {
+			append(&kept, snapshot)
+		}
+	}
+	return kept[:]
 }
 
 mentions :: proc(snapshot: Snapshot, search: string) -> bool {
@@ -595,37 +681,6 @@ mentions :: proc(snapshot: Snapshot, search: string) -> bool {
 		}
 	}
 	return false
-}
-
-parse_since :: proc(text: string) -> (ms: i64, err: Error) {
-	bad := errorf("Invalid date format: %s. Use ISO string or relative format like \"1h\", \"2d\", \"1w\"", text)
-	if len(text) > 1 {
-		if amount, ok := strconv.parse_i64_of_base(text[:len(text) - 1], 10); ok && amount >= 0 {
-			hours: i64
-			switch text[len(text) - 1] {
-			case 'h':
-				hours = 1
-			case 'd':
-				hours = 24
-			case 'w':
-				hours = 24 * 7
-			}
-			if hours > 0 {
-				return time.to_unix_nanoseconds(time.now()) / 1_000_000 - amount * hours * 3_600_000, nil
-			}
-		}
-	}
-	full := text
-	if len(text) == 10 {
-		full = strings.concatenate({text, "T00:00:00Z"})
-	} else if len(text) == 19 {
-		full = strings.concatenate({text, "Z"})
-	}
-	moment, used := time.iso8601_to_time_utc(full)
-	if used == 0 || used != len(full) {
-		return 0, bad
-	}
-	return time.to_unix_nanoseconds(moment) / 1_000_000, nil
 }
 
 // The full snapshot before this one, for "what changed" answers.
@@ -644,17 +699,22 @@ changes_since_before :: proc(store: ^Store, snapshot: ^Snapshot) -> (result: Com
 	return
 }
 
+json_changes :: proc(j: ^Json, store: ^Store, snapshot: ^Snapshot) -> Error {
+	changes := changes_since_before(store, snapshot) or_return
+	json_begin(j, '{', "changes")
+	json_field(j, "added", changes.added[:])
+	json_field(j, "modified", changes.modified[:])
+	json_field(j, "deleted", changes.deleted[:])
+	json_end(j, '}')
+	return nil
+}
+
 run_show :: proc(call: ^Call) -> Error {
 	open(call, .Read) or_return
 	snapshot := find_snapshot(call.store, call.args[0]) or_return
 	json_snapshot_with_files(&call.reply, "snapshot", call.store, snapshot^) or_return
 	if "files" in call.flags {
-		changes := changes_since_before(call.store, snapshot) or_return
-		json_begin(&call.reply, '{', "changes")
-		json_field(&call.reply, "added", changes.added[:])
-		json_field(&call.reply, "modified", changes.modified[:])
-		json_field(&call.reply, "deleted", changes.deleted[:])
-		json_end(&call.reply, '}')
+		json_changes(&call.reply, call.store, snapshot) or_return
 	}
 	if path, given := call.flags["content"]; given {
 		data := read_file_in(call, snapshot, path) or_return
@@ -778,7 +838,7 @@ run_edit :: proc(call: ^Call) -> Error {
 		case "description":
 			snapshot.description = value
 		case "tags":
-			snapshot.tags = split_list(value)
+			snapshot.tags = list_flag(call, "tags")
 		case "notes":
 			snapshot.notes = value
 		case "task-ref":
@@ -795,70 +855,13 @@ run_edit :: proc(call: ^Call) -> Error {
 	return nil
 }
 
-run_files_list :: proc(call: ^Call) -> Error {
-	open(call, .Read) or_return
-	snapshot := find_snapshot(call.store, call.args[0]) or_return
-	changes := changes_since_before(call.store, snapshot) or_return
-	status: map[string]string
-	for path in changes.added {
-		status[path] = "added"
-	}
-	for path in changes.modified {
-		status[path] = "modified"
-	}
-	j := &call.reply
-	json_field(j, "snapshotId", call.args[0])
-	json_begin(j, '[', "files")
-	for path in sorted_paths(changes.to) {
-		state := status[path] or_else "unchanged"
-		if "changed-only" in call.flags && state == "unchanged" {
-			continue
-		}
-		json_file(j, "", path, changes.to[path].size, snapshot.timestamp, state)
-	}
-	json_end(j, ']')
-	json_field(j, "totalFiles", i64(len(changes.to)))
-	json_field(j, "changedFiles", i64(len(status)))
-	return nil
-}
-
-json_file :: proc(j: ^Json, name, path: string, size, modified: i64, status: string) {
-	json_begin(j, '{', name)
-	json_field(j, "path", path)
-	json_field(j, "size", size)
-	json_field(j, "modified", modified)
-	json_field(j, "status", status)
-	json_end(j, '}')
-}
-
-run_files_show :: proc(call: ^Call) -> Error {
-	open(call, .Read) or_return
-	snapshot := find_snapshot(call.store, call.args[0]) or_return
-	data := read_file_in(call, snapshot, call.args[1]) or_return
-	changes := changes_since_before(call.store, snapshot) or_return
-	path, _ := workspace_path(call.workspace, call.args[1])
-	status := "unchanged"
-	for added in changes.added {
-		if added == path {
-			status = "added"
-		}
-	}
-	for modified in changes.modified {
-		if modified == path {
-			status = "modified"
-		}
-	}
-	j := &call.reply
-	json_field(j, "snapshotId", call.args[0])
-	json_field(j, "filePath", call.args[1])
-	json_file(j, "file", path, i64(len(data)), snapshot.timestamp, status)
-	json_content(j, "content", data)
-	return nil
-}
-
 run_verify :: proc(call: ^Call) -> Error {
 	open(call, .Read) or_return
-	problems := verify_store(call.store)
+	problems := make([dynamic]string)
+	append(&problems, ..call.store.damaged[:])
+	for file in check_snapshots(call.store, call.store.snapshots[:]) {
+		append(&problems, broken_text(file))
+	}
 	if len(problems) > 0 {
 		return errorf("%d problems found:\n%s", len(problems), strings.join(problems[:], "\n"))
 	}

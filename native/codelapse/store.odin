@@ -224,6 +224,9 @@ close_store :: proc(store: ^Store) {
 		return
 	}
 	discard_writer(store)
+	delete(store.writer.entries)
+	delete(store.writer.known)
+	store.writer = {}
 	for pack in store.packs {
 		os.close(pack.file)
 	}

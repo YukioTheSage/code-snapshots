@@ -4,12 +4,8 @@ One program that holds both the snapshot engine and the command line. It
 replaces `codelapse-core` and the Node CLI step by step, and needs nothing
 installed next to it.
 
-Done so far: everything `codelapse-core` does. That is saving, restoring,
-comparing and managing snapshots, reading the snapshots older versions made,
-settings, and the git features. `search`, `batch`, `utility`, `tag`, `filter`,
-`workspace`, `auto`, `git install-hooks` and some `files` commands are part of
-the Node CLI only so far. The extension and the published CLI do not use this
-program yet.
+It has every command of the Node CLI. The extension and the published CLI do
+not use this program yet.
 
 ## Build
 
@@ -33,16 +29,19 @@ odin build . -define:CODELAPSE_TEST=true -out:codelapse-test
 CODELAPSE_TEST_BIN=codelapse-test node --test test/*.test.mjs
 ```
 
-| File                | Checks                                                            |
-| ------------------- | ----------------------------------------------------------------- |
-| `keep.test.mjs`     | What scripts rely on in today's CLI                               |
-| `correct.test.mjs`  | The problems found in today's core                                |
-| `ignore.test.mjs`   | Ignore rules, against git itself                                  |
-| `crash.test.mjs`    | Stopping, or failing, at any moment of a restore, save or cleanup |
-| `parallel.test.mjs` | Several commands at once                                          |
-| `legacy.test.mjs`   | Reading snapshots made by older versions                          |
-| `settings.test.mjs` | The `config` commands                                             |
-| `git.test.mjs`      | The `git` commands                                                |
+| File                 | Checks                                                            |
+| -------------------- | ----------------------------------------------------------------- |
+| `keep.test.mjs`      | What scripts rely on in today's CLI                               |
+| `correct.test.mjs`   | The problems found in today's core                                |
+| `ignore.test.mjs`    | Ignore rules, against git itself                                  |
+| `crash.test.mjs`     | Stopping, or failing, at any moment of a restore, save or cleanup |
+| `parallel.test.mjs`  | Several commands at once                                          |
+| `legacy.test.mjs`    | Reading snapshots made by older versions                          |
+| `settings.test.mjs`  | The `config` commands                                             |
+| `git.test.mjs`       | The `git` commands                                                |
+| `commands.test.mjs`  | Single files, filters, rules, checks, exports, git hooks and help |
+| `api.test.mjs`       | `api`, `batch`, `serve` and `watch`                               |
+| `extension.test.mjs` | What is passed on to the extension, with a stand-in for it        |
 
 With `CODELAPSE_CLI=path/to/cli.js`, `keep` also runs on today's CLI, which must
 pass, and `correct` too, where it must fail. `legacy` then also makes random
@@ -100,6 +99,15 @@ changes the files like a restore and removes the journal once the commit is
 made, so a hook that refuses, or a crash, leaves the files, the index and the
 branch as they were.
 
+**API** (`api.odin`). `api`, `batch` and `serve` run the same code as the
+commands: a table says which command answers a method, and where in the JSON its
+arguments are. `serve` stays running and answers one line of JSON with another,
+which saves starting a program each time. Each request has its own memory.
+
+**Extension** (`extension.odin`, `extension_commands.odin`, `channel_*.odin`).
+Search, analysis and chunks need VS Code. Those commands are tables as well:
+which option goes where in the question, and what is shown of the answer.
+
 **Locks**. Commands that write have the store to themselves. Commands that only
 read can run together.
 
@@ -118,10 +126,23 @@ if another old snapshot has it, and reports the others.
 A restore with `--files`, or of a selective snapshot, only writes the files it
 names and removes nothing.
 
+## Different from the Node CLI
+
+- Lists of snapshots, and `takeSnapshot`, do not hold the files. They used to
+  show how each file was stored, which was often a difference to another
+  snapshot. `getSnapshot`, `listSnapshotFiles` and `getSnapshotFile` have them.
+- `getSnapshot` with an unknown id is an error, not `null`.
+- `files list` counts and shows added files as changed. Sizes and line counts
+  are those of the file, not of the stored difference.
+- `utility validate`, `utility export` and `watch` no longer need VS Code.
+  `watch` tells about snapshots only.
+- `rules remove` with an unknown rule is an error.
+- There is no `nodeVersion` in the system information.
+
 ## Not tested yet
 
 - Power cuts. The order of writes is meant to survive one, but the tests only
   stop the program.
-- Windows, for reading older snapshots, settings and git. Saving and restoring
-  passed there before these were added.
+- Windows, for everything but saving and restoring, which passed there before the
+  rest was added.
 - macOS. The code compiles for it, but has only run on Linux and Windows.
