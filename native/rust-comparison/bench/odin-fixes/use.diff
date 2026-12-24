@@ -1,0 +1,48 @@
+--- /home/user/odin/native/codelapse/store.odin	2026-12-24 03:46:52.726769732 +0000
++++ /home/user/odin-ld/store.odin	2026-12-24 04:07:37.272068136 +0000
+@@ -1,7 +1,6 @@
+ package codelapse
+ 
+ import "base:runtime"
+-import "core:compress/deflate"
+ import "core:crypto/sha2"
+ import "core:fmt"
+ import "core:hash/xxhash"
+@@ -391,7 +390,7 @@
+ 	good := read_exactly(pack.file, stored, i64(entry.offset))
+ 	if good && entry.codec == .Deflate {
+ 		raw := make([dynamic]u8, 0, int(entry.raw), allocator)
+-		good = deflate.decompress_raw(&raw, stored, int(entry.raw), allocator = allocator) == nil
++		good = ld_unpack(&raw, stored, int(entry.raw)) == nil
+ 		delete(stored, allocator)
+ 		data = raw[:]
+ 	}
+@@ -422,7 +421,7 @@
+ 	packed: [dynamic]u8
+ 	packed.allocator = context.allocator
+ 	defer delete(packed)
+-	if pack && worth_packing(data) && deflate.compress_raw(&packed, data, .Fastest) == nil && len(packed) < len(data) {
++	if pack && worth_packing(data) && ld_pack(&packed, data) == nil && len(packed) < len(data) {
+ 		codec = .Deflate
+ 		stored = packed[:]
+ 	}
+@@ -444,7 +443,7 @@
+ 	packed.allocator = context.allocator
+ 	defer delete(packed)
+ 	middle := len(data) / 2
+-	return deflate.compress_raw(&packed, data[middle:middle + SAMPLE], .Fastest) == nil && len(packed) < SAMPLE * 95 / 100
++	return ld_pack(&packed, data[middle:middle + SAMPLE]) == nil && len(packed) < SAMPLE * 95 / 100
+ }
+ 
+ write_stored :: proc(store: ^Store, hash: Hash, stored: []u8, raw_size: int, codec: Codec) {
+--- /home/user/odin/native/codelapse/restore.odin	2026-12-24 04:07:37.173946655 +0000
++++ /home/user/odin-ld/restore.odin	2026-12-24 04:18:23.239881060 +0000
+@@ -175,7 +175,7 @@
+ 		folders  = r.folders[:],
+ 		head     = head,
+ 	}
+-	data, _ := json.marshal(journal)
++	data := journal_json(journal)
+ 	path := store_path(r.store, "restore.journal")
+ 	if fs_err := write_file_safely(path, data, store_path(r.store, "tmp")); fs_err != .None {
+ 		return {}, errorf("Nothing was changed. The restore could not be prepared: %s", fs_error_text(fs_err))
