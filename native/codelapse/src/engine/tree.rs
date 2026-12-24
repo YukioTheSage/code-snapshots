@@ -1,0 +1,241 @@
+//! Folder listings: the names, kinds and hashes of what is in a folder. They
+//! are stored like any other content, so two equal folders have the same hash.
+
+use super::objects::{Hash, NO_HASH};
+use super::store::Store;
+use crate::path::{is_git_name, is_valid_name, join};
+use crate::util::hex;
+use anyhow::{Context, Result};
+use compact_str::CompactString;
+use hashbrown::HashSet;
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+#[repr(u8)]
+pub enum Kind {
+    #[default]
+    None,
+    File,
+    Exec,
+    Link,
+    Dir,
+}
+
+impl Kind {
+    pub fn from_u8(value: u8) -> Option<Kind> {
+        Some(match value {
+            0 => Kind::None,
+            1 => Kind::File,
+            2 => Kind::Exec,
+            3 => Kind::Link,
+            4 => Kind::Dir,
+            _ => return None,
+        })
+    }
+
+    /// A file that is not a link.
+    pub fn is_regular(self) -> bool {
+        matches!(self, Kind::File | Kind::Exec)
+    }
+
+    /// Whether two files are of the same kind. In an old snapshot a program
+    /// looks like any other file.
+    pub fn same(self, other: Kind, imported: bool) -> bool {
+        self == other || (imported && self.is_regular() && other.is_regular())
+    }
+}
+
+impl Serialize for Kind {
+    fn serialize<S: Serializer>(&self, out: S) -> std::result::Result<S::Ok, S::Error> {
+        out.serialize_u8(*self as u8)
+    }
+}
+
+impl<'de> Deserialize<'de> for Kind {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> std::result::Result<Kind, D::Error> {
+        Kind::from_u8(u8::deserialize(from)?)
+            .ok_or_else(|| serde::de::Error::custom("unknown kind of file"))
+    }
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub struct TreeEntry {
+    pub name: CompactString,
+    pub kind: Kind,
+    pub hash: Hash,
+    pub size: i64,
+}
+
+/// All files under a folder by path, in order.
+pub type FileMap = BTreeMap<String, TreeEntry>;
+
+pub fn encode(entries: &[TreeEntry]) -> Vec<u8> {
+    let mut data = Vec::with_capacity(entries.len() * 64);
+    for entry in entries {
+        data.push(entry.kind as u8);
+        data.extend_from_slice(&(entry.name.len() as u16).to_le_bytes());
+        data.extend_from_slice(&entry.size.to_le_bytes());
+        data.extend_from_slice(&entry.hash);
+        data.extend_from_slice(entry.name.as_bytes());
+    }
+    data
+}
+
+/// Names are checked again here, so a tampered store cannot make a restore
+/// write outside the workspace.
+fn decode(mut data: &[u8]) -> Option<Vec<TreeEntry>> {
+    const HEAD: usize = 1 + 2 + 8 + 32;
+    let mut list: Vec<TreeEntry> = Vec::with_capacity(data.len() / 60 + 1);
+    while !data.is_empty() {
+        let (head, rest) = data.split_first_chunk::<HEAD>()?;
+        let length = usize::from(u16::from_le_bytes([head[1], head[2]]));
+        let (name, rest) = rest.split_at_checked(length)?;
+        let name = std::str::from_utf8(name).ok()?;
+        data = rest;
+        let kind = Kind::from_u8(head[0]).filter(|kind| *kind != Kind::None)?;
+        let in_order = list.last().is_none_or(|last| last.name.as_str() < name);
+        if !is_valid_name(name) || is_git_name(name) || !in_order {
+            return None;
+        }
+        list.push(TreeEntry {
+            name: name.into(),
+            kind,
+            size: i64::from_le_bytes(head[3..11].try_into().ok()?),
+            hash: head[11..].try_into().ok()?,
+        });
+    }
+    Some(list)
+}
+
+impl Store {
+    pub fn read_tree(&self, hash: &Hash) -> Result<Vec<TreeEntry>> {
+        decode(&self.objects.get(hash)?)
+            .with_context(|| format!("Stored folder {} is damaged", hex(&hash[..6])))
+    }
+
+    /// The file or folder at path, or nothing if there is none or the way to
+    /// it cannot be read.
+    pub fn find_entry(&self, root: &Hash, path: &str) -> Option<TreeEntry> {
+        let mut found = TreeEntry {
+            name: CompactString::default(),
+            kind: Kind::Dir,
+            hash: *root,
+            size: 0,
+        };
+        for part in path.split('/') {
+            if found.kind != Kind::Dir {
+                return None;
+            }
+            let mut entries = self.read_tree(&found.hash).ok()?;
+            let i = entries.binary_search_by(|entry| entry.name.as_str().cmp(part));
+            found = entries.swap_remove(i.ok()?);
+        }
+        Some(found)
+    }
+
+    /// Like find_entry, for files only.
+    pub fn find_file(&self, root: &Hash, path: &str) -> Option<TreeEntry> {
+        self.find_entry(root, path)
+            .filter(|entry| entry.kind != Kind::Dir)
+    }
+
+    pub fn flatten(&self, root: &Hash) -> Result<FileMap> {
+        let mut files = FileMap::new();
+        self.each_file(root, "", &mut |path, entry| {
+            files.insert(path, entry);
+        })?;
+        Ok(files)
+    }
+
+    /// Calls each(path, entry) for every file under a folder.
+    pub fn each_file(
+        &self,
+        root: &Hash,
+        base: &str,
+        each: &mut impl FnMut(String, TreeEntry),
+    ) -> Result<()> {
+        for entry in self.read_tree(root)? {
+            let path = join(base, &entry.name);
+            if entry.kind == Kind::Dir {
+                self.each_file(&entry.hash, &path, each)?;
+            } else {
+                each(path, entry);
+            }
+        }
+        Ok(())
+    }
+
+    /// Everything that some snapshot uses.
+    pub fn reachable(&self) -> Result<HashSet<Hash>> {
+        fn mark(store: &Store, hash: Hash, live: &mut HashSet<Hash>) -> Result<()> {
+            if !live.insert(hash) {
+                return Ok(());
+            }
+            for entry in store.read_tree(&hash)? {
+                if entry.kind == Kind::Dir {
+                    mark(store, entry.hash, live)?;
+                } else {
+                    live.insert(entry.hash);
+                }
+            }
+            Ok(())
+        }
+        let mut live = HashSet::new();
+        for snapshot in self.snapshots() {
+            mark(self, snapshot.root, &mut live)?;
+        }
+        Ok(live)
+    }
+}
+
+impl Default for TreeEntry {
+    fn default() -> TreeEntry {
+        TreeEntry {
+            name: CompactString::default(),
+            kind: Kind::None,
+            hash: NO_HASH,
+            size: 0,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn entry(name: &str, kind: Kind) -> TreeEntry {
+        TreeEntry {
+            name: name.into(),
+            kind,
+            hash: [7; 32],
+            size: 9,
+        }
+    }
+
+    #[test]
+    fn a_listing_comes_back_as_it_was() {
+        let list = [
+            entry("a", Kind::File),
+            entry("b", Kind::Dir),
+            entry("ü", Kind::Link),
+        ];
+        assert_eq!(decode(&encode(&list)).unwrap(), list);
+    }
+
+    #[test]
+    fn a_tampered_listing_is_refused() {
+        for name in ["..", ".", "", "a/b", ".git", ".GIT", "a\0"] {
+            assert_eq!(
+                decode(&encode(&[entry(name, Kind::File)])),
+                None,
+                "{name:?}"
+            );
+        }
+        let twice = [entry("a", Kind::File), entry("a", Kind::File)];
+        assert_eq!(decode(&encode(&twice)), None);
+        assert_eq!(decode(&encode(&[entry("a", Kind::None)])), None);
+        let good = encode(&[entry("name", Kind::File)]);
+        assert_eq!(decode(&good[..good.len() - 1]), None);
+    }
+}

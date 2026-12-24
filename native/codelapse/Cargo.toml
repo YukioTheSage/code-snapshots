@@ -1,0 +1,66 @@
+[package]
+name = "codelapse"
+description = "Saves, restores and compares snapshots of a project folder"
+version = "3.0.0-dev"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+publish = false
+
+[features]
+# Lets the crash tests stop the program, or make a write fail, at a chosen
+# moment. Never part of a build that is given to anybody.
+crash-test = []
+
+[dependencies]
+anyhow = "1"
+base64 = "0.23"
+bytemuck = { version = "1", features = ["derive"] }
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+compact_str = "0.9"
+crc32fast = "1.5"
+getrandom = "0.4"
+hashbrown = "0.17"
+libdeflater = "1.27"
+memchr = "2.8"
+mimalloc = "3"
+rayon = "1.12"
+serde = { version = "1", features = ["derive"] }
+# Settings are written back with their keys in the same order and their numbers
+# spelled the same way.
+serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
+sha1 = "0.11"
+sha2 = "0.11"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+  "Wdk_Storage_FileSystem",
+  "Win32_Foundation",
+  "Win32_Security",
+  "Win32_Storage_FileSystem",
+  "Win32_System_IO",
+  "Win32_System_Pipes",
+] }
+
+[lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+undocumented_unsafe_blocks = "deny"
+too_many_arguments = "allow"
+
+[profile.release]
+lto = "fat"
+codegen-units = 1
+# A program that has lost its way must not go on changing files. The journal
+# undoes a restore that ends like this.
+panic = "abort"
+strip = "symbols"
+
+[profile.dev.package."*"]
+opt-level = 2

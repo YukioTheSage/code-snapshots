@@ -1,0 +1,156 @@
+//! Saves the workspace as a snapshot.
+
+use super::scan::{Options, Scan, scan};
+use super::snapshot::Current;
+use super::{Config, Snapshot, Store};
+use crate::git;
+use crate::util::{drop_later, now_ms, random_hex, warn};
+use anyhow::{Result, bail};
+
+/// What the user, or the command, says about a new snapshot.
+#[derive(Default, Clone)]
+pub struct Details {
+    pub description: String,
+    pub tags: Vec<String>,
+    pub notes: String,
+    pub task_reference: String,
+    pub is_favorite: bool,
+    /// Save only selected_files.
+    pub is_selective: bool,
+    pub selected_files: Vec<String>,
+}
+
+pub fn create(store: &mut Store, config: &Config, details: Details) -> Result<Snapshot> {
+    let (snapshot, scan) = prepare(store, config, details, &[])?;
+    finish(store, config, snapshot, scan, "")
+}
+
+/// Makes no snapshot when the newest ones already hold all of this.
+pub fn create_if_changed(
+    store: &mut Store,
+    config: &Config,
+    details: Details,
+) -> Result<Option<Snapshot>> {
+    let (snapshot, scan) = prepare(store, config, details, &[])?;
+    if is_saved_already(store, &snapshot) {
+        make_none(store, scan);
+        return Ok(None);
+    }
+    finish(store, config, snapshot, scan, "").map(Some)
+}
+
+/// Saves everything before a restore, with the ignored files in extra that it
+/// is about to replace. Returns the ID of the snapshot that has it all, which
+/// can be an earlier one. The cleanup does not remove the one named protect.
+pub fn back_up(
+    store: &mut Store,
+    config: &Config,
+    details: Details,
+    extra: &[String],
+    protect: &str,
+) -> Result<String> {
+    let (snapshot, scan) = prepare(store, config, details, extra)?;
+    let last = store.last_full_snapshot();
+    if let Some(last) = last.filter(|last| last.root == snapshot.root) {
+        let id = last.id.clone();
+        make_none(store, scan);
+        return Ok(id);
+    }
+    Ok(finish(store, config, snapshot, scan, protect)?.id)
+}
+
+fn make_none(store: &mut Store, scan: Scan) {
+    store.objects.discard();
+    scan.save_manifest(store);
+    drop_later(scan);
+}
+
+/// Puts the content in the store and fills in the record.
+fn prepare(
+    store: &Store,
+    config: &Config,
+    details: Details,
+    extra: &[String],
+) -> Result<(Snapshot, Scan)> {
+    if details.is_selective && details.selected_files.is_empty() {
+        bail!("A selective snapshot needs at least one file. Name them with --files a.txt,b.txt");
+    }
+    let only = details.is_selective.then_some(&details.selected_files[..]);
+    let save = true;
+    let scan = scan(store, config, Options { save, only, extra })?;
+    if details.is_selective && scan.file_count == 0 {
+        let first = scan
+            .skipped
+            .first()
+            .map_or("nothing there", |skipped| &skipped.path);
+        bail!("None of the selected files could be saved: {first}");
+    }
+    let now = now_ms();
+    let (git_branch, git_commit_hash) = if config.add_commit_info {
+        git::read_head(&store.workspace)
+    } else {
+        Default::default()
+    };
+    let snapshot = Snapshot {
+        id: format!("snapshot-{now}-{}", random_hex::<4>()),
+        sequence: store.next_sequence(),
+        timestamp: now,
+        description: details.description,
+        git_branch,
+        git_commit_hash,
+        tags: details.tags,
+        notes: details.notes,
+        task_reference: details.task_reference,
+        is_favorite: details.is_favorite,
+        is_selective: details.is_selective,
+        selected_files: details.selected_files,
+        root: scan.root.hash,
+        file_count: scan.file_count,
+        total_bytes: scan.total_bytes,
+        skipped: scan.skipped.clone(),
+        ..Snapshot::default()
+    };
+    Ok((snapshot, scan))
+}
+
+/// Makes the snapshot permanent.
+fn finish(
+    store: &mut Store,
+    config: &Config,
+    snapshot: Snapshot,
+    scan: Scan,
+    protect: &str,
+) -> Result<Snapshot> {
+    store.objects.finish()?;
+    store.save_record(snapshot.clone())?;
+
+    // The snapshot is safe from here on, so what follows can only warn.
+    if let Err(err) = store.set_current(Current::from(&snapshot)) {
+        warn(format!("Warning: {err:#}"));
+    }
+    scan.save_manifest(store);
+    drop_later(scan);
+    if let Err(err) = store.prune(config, &snapshot.id, protect) {
+        warn(format!(
+            "Warning: old snapshots were not cleaned up: {err:#}"
+        ));
+    }
+    Ok(snapshot)
+}
+
+/// A selection is compared with the newest snapshot that covers each file.
+fn is_saved_already(store: &Store, snapshot: &Snapshot) -> bool {
+    if !snapshot.is_selective {
+        let last = store.last_full_snapshot();
+        return last.is_some_and(|last| last.root == snapshot.root);
+    }
+    snapshot.selected_files.iter().all(|path| {
+        let mut newest_first = store.snapshots().iter().rev();
+        let Some(other) = newest_first.find(|other| other.covers(path)) else {
+            return false;
+        };
+        let old = store.find_entry(&other.root, path);
+        let new = store.find_entry(&snapshot.root, path);
+        old == new
+    })
+}

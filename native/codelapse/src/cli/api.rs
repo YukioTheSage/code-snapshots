@@ -1,0 +1,503 @@
+//! The same work as the commands, asked for with JSON: once ("api"), as a list
+//! ("batch"), or line by line ("serve"). A table says which command answers a
+//! method, and where its arguments and options are in the data.
+
+use super::ask::error_text;
+use super::call::{Call, Given, Reply, Session};
+use super::command::Command;
+use super::commands::filter::run_filter;
+use super::commands::find_command;
+use super::commands::snapshots::run_preview;
+use super::extension;
+use super::show;
+use crate::diff::as_text;
+use crate::engine::Access;
+use crate::engine::compare::changes;
+use crate::json::{self, get_path};
+use crate::path;
+use anyhow::{Context, Result, anyhow, bail};
+use serde_json::{Value, json};
+
+struct Method {
+    name: &'static str,
+    work: Work,
+    /// The one part of the answer to give back, or empty for all of it.
+    pick: &'static str,
+    fields: &'static [Field],
+}
+
+enum Work {
+    /// Two words that name a command.
+    Named(&'static str),
+    /// One that only the API has.
+    Own(&'static Command),
+    Extension,
+}
+
+impl Method {
+    const fn new(name: &'static str, command: &'static str) -> Method {
+        Method::of(name, Work::Named(command))
+    }
+
+    const fn own(name: &'static str, command: &'static Command) -> Method {
+        Method::of(name, Work::Own(command))
+    }
+
+    const fn of_extension(name: &'static str) -> Method {
+        Method::of(name, Work::Extension)
+    }
+
+    const fn of(name: &'static str, work: Work) -> Method {
+        Method {
+            name,
+            work,
+            pick: "",
+            fields: &[],
+        }
+    }
+
+    const fn pick(self, pick: &'static str) -> Method {
+        Method { pick, ..self }
+    }
+
+    const fn fields(self, fields: &'static [Field]) -> Method {
+        Method { fields, ..self }
+    }
+}
+
+/// Something in the data that a command wants.
+struct Field {
+    /// Where to look, first match first: "id|options.id".
+    from: &'static str,
+    to: Target,
+}
+
+enum Target {
+    Arg {
+        index: usize,
+        need: Need,
+    },
+    Option {
+        name: &'static str,
+        all_when_empty: bool,
+    },
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Need {
+    Nothing,
+    Anything,
+    Text,
+}
+
+const fn arg(index: usize, from: &'static str) -> Field {
+    let need = Need::Text;
+    Field {
+        from,
+        to: Target::Arg { index, need },
+    }
+}
+
+const fn optional_arg(index: usize, from: &'static str) -> Field {
+    let need = Need::Nothing;
+    Field {
+        from,
+        to: Target::Arg { index, need },
+    }
+}
+
+const fn option(name: &'static str, from: &'static str) -> Field {
+    let all_when_empty = false;
+    Field {
+        from,
+        to: Target::Option {
+            name,
+            all_when_empty,
+        },
+    }
+}
+
+impl Field {
+    const fn may_be_blank(self) -> Field {
+        match self.to {
+            Target::Arg { index, .. } => Field {
+                from: self.from,
+                to: Target::Arg {
+                    index,
+                    need: Need::Anything,
+                },
+            },
+            Target::Option { .. } => self,
+        }
+    }
+
+    /// An empty list of files means all of them. A restore does not have this,
+    /// because it would then overwrite the workspace.
+    const fn all_when_empty(self) -> Field {
+        match self.to {
+            Target::Option { name, .. } => Field {
+                from: self.from,
+                to: Target::Option {
+                    name,
+                    all_when_empty: true,
+                },
+            },
+            Target::Arg { .. } => self,
+        }
+    }
+
+    /// What to call it in an error.
+    fn name(&self) -> &'static str {
+        let first = self.from.split('|').next().unwrap_or(self.from);
+        first.rsplit('.').next().unwrap_or(first)
+    }
+
+    fn find<'a>(&self, data: &'a Value) -> Option<&'a Value> {
+        if !data.is_object() {
+            // A few methods also take the bare id.
+            return matches!(self.to, Target::Arg { index: 0, .. }).then_some(data);
+        }
+        let found = self.from.split('|').filter_map(|path| get_path(data, path));
+        found.into_iter().find(|value| !value.is_null())
+    }
+}
+
+const SNAPSHOT_ID: Field = arg(0, "id|snapshotId");
+const RULE_ID: Field = arg(0, "ruleId|id|pattern");
+
+static METHODS: &[Method] = &[
+    Method::new("addAutoSnapshotRule", "rules add").fields(&[arg(0, "rule.pattern|pattern"), arg(1, "rule.intervalMinutes|intervalMinutes|rule.interval|interval"), option("description", "rule.description|description"), option("tags", "rule.tags|tags"), option("enabled", "rule.enabled|enabled")]),
+    Method::of_extension("analyzeChunk"),
+    Method::of_extension("analyzeFile"),
+    Method::of_extension("analyzeQuality"),
+    Method::new("autoSnapshotBeforeGitOperation", "git auto-commit").fields(&[arg(0, "operation"), option("description", "description"), option("include-untracked", "includeUntracked")]),
+    Method::of_extension("batchAnalyze"),
+    Method::of_extension("batchSearch"),
+    Method::of_extension("chunkSnapshot"),
+    Method::new("clearLogs", "diagnostics clear-logs").fields(&[option("older-than", "olderThan"), option("level", "level")]),
+    Method::new("compareSnapshotFile", "files compare").fields(&[arg(0, "snapshotId1|id1"), arg(1, "snapshotId2|id2"), arg(2, "filePath"), option("context", "contextLines|options.contextLines"), option("ignore-whitespace", "ignoreWhitespace|options.ignoreWhitespace")]),
+    Method::new("compareSnapshots", "snapshot compare").pick("comparison").fields(&[arg(0, "snapshotId1|id1"), arg(1, "snapshotId2|id2")]),
+    Method::new("compareSnapshotWithGitCommit", "git compare").fields(&[arg(0, "snapshotId|id"), arg(1, "commitHash"), option("files", "includeFileList")]),
+    Method::new("createBranch", "git branch").fields(&[arg(0, "name"), option("checkout", "checkout")]),
+    Method::new("createGitCommitFromSnapshot", "git commit").fields(&[arg(0, "snapshotId|id"), option("message", "commitMessage"), option("branch", "createBranch"), option("include-untracked", "includeUntracked")]),
+    Method::new("deleteBranch", "git delete-branch").fields(&[arg(0, "name"), option("force", "force")]),
+    Method::new("deleteSnapshot", "snapshot delete").fields(&[SNAPSHOT_ID]),
+    Method::new("editSnapshotNotes", "filter edit-notes").fields(&[SNAPSHOT_ID, optional_arg(1, "notes")]),
+    Method::new("editSnapshotTags", "filter edit-tags").fields(&[SNAPSHOT_ID, option("tags", "tags")]),
+    Method::new("editTaskReference", "filter edit-task").fields(&[SNAPSHOT_ID, optional_arg(1, "taskReference")]),
+    Method::of_extension("enhancedChunkFile"),
+    Method::of_extension("enhancedSearch"),
+    Method::new("exportConfig", "config export").fields(&[arg(0, "filePath"), option("format", "format")]),
+    Method::new("exportSnapshot", "utility export").pick("export").fields(&[SNAPSHOT_ID, option("format", "format"), option("output", "outputPath")]),
+    Method::new("exportSnapshotFile", "files export").fields(&[arg(0, "snapshotId|id"), arg(1, "filePath"), arg(2, "outputPath"), option("format", "format"), option("metadata", "includeMetadata")]),
+    Method::own("filterSnapshots", &FILTER).fields(&[option("tags", "filter.tags|filter.tag|tags|tag"), option("favorites", "filter.favorites|filter.favorite|filter.isFavorite|favorites|favorite|isFavorite"), option("since", "filter.dateRange.from|filter.dateRange.start|filter.startDate|filter.since|dateRange.from|dateRange.start|startDate|since"), option("until", "filter.dateRange.to|filter.dateRange.end|filter.endDate|filter.until|dateRange.to|dateRange.end|endDate|until"), option("search", "filter.searchText|filter.search|searchText|search"), option("files", "filter.files|filter.filePath|filter.file|files|filePath|file").all_when_empty(), option("branch", "filter.gitBranch|filter.branch|gitBranch|branch"), option("limit", "filter.limit|limit"), option("offset", "filter.offset|offset")]),
+    Method::new("getAutoSnapshotRules", "rules list"),
+    Method::of_extension("getChunkContext"),
+    Method::of_extension("getChunkDependencies"),
+    Method::of_extension("getChunkMetadata"),
+    Method::new("getConfig", "config get").fields(&[optional_arg(0, "key")]),
+    Method::new("getConfigSchema", "config list"),
+    Method::of_extension("getCurrentState"),
+    Method::new("getFileHistory", "files history").fields(&[arg(0, "filePath"), option("limit", "limit"), option("since", "since"), option("content", "includeContent"), option("sort-order", "sortOrder")]),
+    Method::new("getGitBranchInfo", "git info"),
+    Method::new("getLogs", "diagnostics logs").fields(&[option("lines", "lines"), option("level", "level"), option("since", "since")]),
+    Method::new("getPerformanceMetrics", "diagnostics performance").fields(&[option("history", "includeHistory"), option("time-range", "timeRange")]),
+    Method::new("getSnapshot", "snapshot show").pick("snapshot").fields(&[SNAPSHOT_ID]),
+    Method::own("getSnapshotChanges", &CHANGES).pick("changes").fields(&[SNAPSHOT_ID]),
+    Method::new("getSnapshotFile", "files show").fields(&[arg(0, "snapshotId|id"), arg(1, "filePath"), option("content", "includeContent")]),
+    Method::own("getSnapshotFileContent", &FILE_TEXT).pick("content").fields(&[arg(0, "snapshotId|id"), arg(1, "filePath")]),
+    Method::new("getSnapshots", "snapshot list").pick("snapshots").fields(&[option("tags", "filter.tags|filter.tag|tags|tag"), option("favorites", "filter.favorites|filter.favorite|filter.isFavorite|favorites|favorite|isFavorite"), option("since", "filter.dateRange.start|filter.dateRange.from|filter.startDate|filter.since|dateRange.start|dateRange.from|startDate|since"), option("until", "filter.dateRange.end|filter.dateRange.to|filter.endDate|filter.until|dateRange.end|dateRange.to|endDate|until"), option("search", "filter.search|filter.searchText|search|searchText"), option("file", "filter.filePath|filter.file|filePath|file"), option("limit", "filter.limit|limit")]),
+    Method::new("getStatus", "status"),
+    Method::new("getStoreStats", "store stats"),
+    Method::new("getSystemInfo", "diagnostics system"),
+    Method::new("getWorkspaceInfo", "workspace info").pick("workspace"),
+    Method::new("healthCheck", "diagnostics health"),
+    Method::new("importConfig", "config import").fields(&[arg(0, "filePath"), option("merge", "merge")]),
+    Method::of_extension("indexSnapshots"),
+    Method::new("listBranches", "git branches"),
+    Method::of_extension("listChunks"),
+    Method::new("listSnapshotFiles", "files list").fields(&[arg(0, "snapshotId|id"), option("changed-only", "changedOnly"), option("content", "includeContent"), option("pattern", "pattern"), option("sort-by", "sortBy"), option("sort-order", "sortOrder")]),
+    Method::new("navigateSnapshot", "snapshot navigate").pick("navigation").fields(&[arg(0, "direction")]),
+    Method::own("previewRestore", &PREVIEW).fields(&[SNAPSHOT_ID, option("files", "selectedFiles|files")]),
+    Method::new("removeAutoSnapshotRule", "rules remove").fields(&[RULE_ID]),
+    Method::new("resetConfig", "config reset").fields(&[optional_arg(0, "key")]),
+    Method::new("restoreSnapshot", "snapshot restore").fields(&[SNAPSHOT_ID, option("backup", "options.backup|options.createBackupSnapshot|backup|createBackupSnapshot"), option("files", "options.selectedFiles|options.files|selectedFiles|files")]),
+    Method::new("restoreSnapshotFile", "files restore").fields(&[arg(0, "snapshotId|id"), arg(1, "filePath"), option("to", "targetPath"), option("backup", "createBackup")]),
+    Method::new("runDiagnostics", "diagnostics run").fields(&[option("system", "includeSystemInfo"), option("snapshots", "checkSnapshots"), option("git", "checkGit"), option("config", "checkConfiguration")]),
+    Method::of_extension("searchSnapshots"),
+    Method::new("setConfig", "config set").fields(&[arg(0, "key"), arg(1, "value").may_be_blank()]),
+    Method::own("streamLogs", &STREAM_LOGS),
+    Method::new("switchBranch", "git checkout").fields(&[arg(0, "name")]),
+    Method::new("takeSnapshot", "snapshot create").fields(&[optional_arg(0, "description"), option("tags", "tags"), option("notes", "notes"), option("task-ref", "taskReference"), option("favorite", "isFavorite"), option("selective", "isSelective"), option("files", "selectedFiles").all_when_empty(), option("if-changed", "skipUnchanged")]),
+    Method::new("testAutoSnapshotRule", "rules test").fields(&[arg(0, "pattern"), option("paths", "samplePaths"), option("path", "testPath|path")]),
+    Method::new("toggleAutoSnapshotRule", "rules toggle").fields(&[RULE_ID, option("enabled", "enabled")]),
+    Method::new("toggleFavoriteStatus", "filter favorite").fields(&[SNAPSHOT_ID, option("favorite", "isFavorite")]),
+    Method::new("updateAutoSnapshotRule", "rules update").fields(&[RULE_ID, option("pattern", "updates.pattern|pattern"), option("interval", "updates.intervalMinutes|intervalMinutes"), option("description", "updates.description|description"), option("tags", "updates.tags|tags"), option("enabled", "updates.enabled|enabled")]),
+    Method::new("updateSnapshotMetadata", "snapshot edit").fields(&[SNAPSHOT_ID, option("description", "updates.description|metadata.description|description"), option("tags", "updates.tags|metadata.tags|tags"), option("notes", "updates.notes|metadata.notes|notes"), option("task-ref", "updates.taskReference|metadata.taskReference|taskReference"), option("favorite", "updates.isFavorite|metadata.isFavorite|isFavorite")]),
+    Method::new("validateConfig", "config validate"),
+    Method::new("validateSnapshot", "utility validate").pick("validation").fields(&[SNAPSHOT_ID]),
+];
+
+fn find_method(name: &str) -> Result<&'static Method> {
+    if name.is_empty() {
+        bail!("API method must be a non-empty string");
+    }
+    let found = METHODS.iter().find(|method| method.name == name);
+    found.with_context(|| {
+        format!(
+            "API method \"{name}\" is not allowed. Use \"codelapse config list\" or documentation to find supported API methods."
+        )
+    })
+}
+
+/// Turns the data into what the command line would have given.
+fn fill_call(call: &mut Call, method: &Method, data: &Value) -> Result<()> {
+    for field in method.fields {
+        let value = field.find(data);
+        match field.to {
+            Target::Arg { index, need } => {
+                let is_blank =
+                    |value: &Value| value.as_str().is_some_and(|text| text.trim().is_empty());
+                let is_missing = match need {
+                    Need::Nothing => false,
+                    Need::Anything => value.is_none(),
+                    Need::Text => value.is_none_or(is_blank),
+                };
+                if is_missing {
+                    bail!(
+                        "Missing or invalid \"{}\": expected a non-empty string.",
+                        field.name()
+                    );
+                }
+                if call.args.len() <= index {
+                    call.args.resize(index + 1, String::new());
+                }
+                call.args[index] = value.map(json::as_text).unwrap_or_default();
+            }
+            Target::Option {
+                name,
+                all_when_empty,
+            } => {
+                let given = match value {
+                    None => continue,
+                    Some(Value::Array(items)) if items.is_empty() && all_when_empty => continue,
+                    Some(Value::Bool(false)) => {
+                        call.options.insert(format!("no-{name}"), Given::default());
+                        continue;
+                    }
+                    Some(Value::Bool(true)) => Given::default(),
+                    Some(Value::Array(items)) => read_list(name, items)?,
+                    Some(value) => Given {
+                        text: json::as_text(value),
+                        list: None,
+                    },
+                };
+                call.options.insert(name.into(), given);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn read_list(name: &str, items: &[Value]) -> Result<Given> {
+    let texts: Option<Vec<_>> = items
+        .iter()
+        .map(|item| item.as_str().map(str::to_owned))
+        .collect();
+    let texts = texts.with_context(|| format!("Invalid \"{name}\": expected a list of texts."))?;
+    Ok(Given {
+        text: texts.join(","),
+        list: Some(texts),
+    })
+}
+
+pub struct Outcome {
+    pub result: Value,
+    /// It was tried, and the result tells what went wrong.
+    pub failed: bool,
+}
+
+/// Does one thing.
+pub fn call_method(session: &Session, name: &str, data: &Value) -> Result<Outcome> {
+    let method = find_method(name)?;
+    let command = match method.work {
+        Work::Named(name) => find_command(&name.split(' ').collect::<Vec<_>>()),
+        Work::Own(command) => Some(command),
+        Work::Extension => None,
+    };
+    let Some(command) = command else {
+        let result = extension::ask(session, name, data.clone())?;
+        return Ok(Outcome {
+            failed: result.get("success") == Some(&Value::Bool(false)),
+            result,
+        });
+    };
+    let mut call = Call::new(command, session);
+    call.from_api = true;
+    fill_call(&mut call, method, data)?;
+    let mut reply = (command.run)(&call)?;
+    let result = match method.pick {
+        "" => Value::Object(reply.fields),
+        name => reply.fields.remove(name).unwrap_or_default(),
+    };
+    Ok(Outcome {
+        result,
+        failed: reply.failed,
+    })
+}
+
+// ---- Methods without a command ----
+
+static FILTER: Command = Command::new("filterSnapshots", "", "", run_filter);
+static PREVIEW: Command = Command::new("previewRestore", "", "", run_preview);
+static CHANGES: Command = Command::new("getSnapshotChanges", "", "", run_changes);
+static FILE_TEXT: Command = Command::new("getSnapshotFileContent", "", "", run_file_text);
+static STREAM_LOGS: Command = Command::new("streamLogs", "", "", run_stream_logs);
+
+fn run_changes(call: &Call) -> Result<Reply> {
+    let store = call.open(Access::Read)?;
+    let snapshot = store.find_snapshot(call.arg(0))?;
+    Ok(Reply::new().with("changes", show::changes(changes(&store, snapshot)?)))
+}
+
+/// Null when it is not there, or not text. getSnapshotFile returns any file.
+fn run_file_text(call: &Call) -> Result<Reply> {
+    let store = call.open(Access::Read)?;
+    let snapshot = store.find_snapshot(call.arg(0))?;
+    let entry = path::inside(call.workspace(), call.arg(1))
+        .and_then(|path| store.find_file(&snapshot.root, &path));
+    let data = entry
+        .map(|entry| store.objects.get(&entry.hash))
+        .transpose()?;
+    Ok(Reply::new().with("content", data.as_deref().and_then(as_text)))
+}
+
+fn run_stream_logs(_: &Call) -> Result<Reply> {
+    bail!("One answer cannot hold a stream. Use \"codelapse diagnostics logs --follow\".")
+}
+
+// ---- Commands ----
+
+pub fn run_api(call: &Call) -> Result<Reply> {
+    let data = match call.text("data") {
+        None | Some("") => json!({}),
+        Some(text) => json::parse(text).map_err(|err| anyhow!("What --data gives is {err}"))?,
+    };
+    let outcome = call_method(call.session, call.arg(0), &data)?;
+    Ok(Reply::new().with("result", outcome.result))
+}
+
+pub fn run_batch(call: &Call) -> Result<Reply> {
+    let typed = call.arg(0);
+    let mut file = json::read_file(&call.session.typed_path(typed), typed)?;
+    if let Some(inner) = file.as_object_mut() {
+        file = inner.remove("commands").unwrap_or_default();
+    }
+    let Value::Array(commands) = file else {
+        bail!(
+            r#"Batch file must contain an array of command objects, either as a top-level array [{{ "method": "name", "data": {{ ... }} }}] or wrapped as {{ "commands": [{{ "method": "name", "data": {{ ... }} }}] }}"#
+        );
+    };
+    // Nothing runs when one of them cannot.
+    for (i, command) in commands.iter().enumerate() {
+        check_batch_command(i, command)?;
+    }
+    let mut failures = 0;
+    let mut results = Vec::with_capacity(commands.len());
+    for command in &commands {
+        let result = run_batch_command(call.session, command);
+        failures += usize::from(!json::is_true(&result, "success"));
+        results.push(result);
+    }
+    let mut reply = Reply::new()
+        .with("total", commands.len())
+        .with("failed", failures)
+        .with("results", results);
+    if failures > 0 {
+        reply.fail();
+    }
+    Ok(reply)
+}
+
+fn check_batch_command(index: usize, command: &Value) -> Result<()> {
+    if !command.is_object() {
+        bail!("Batch command at index {index} must be an object");
+    }
+    let method = json::text(command, "method");
+    if method.trim().is_empty() {
+        bail!("Batch command at index {index} must include a non-empty \"method\" string");
+    }
+    find_method(method)?;
+    if command.get("data").is_some_and(|data| !data.is_object()) {
+        bail!("Batch command at index {index} has invalid \"data\": expected an object");
+    }
+    Ok(())
+}
+
+fn run_batch_command(session: &Session, command: &Value) -> Value {
+    let method = json::text(command, "method");
+    let data = command.get("data");
+    let mut shown = json!({ "method": method });
+    if let Some(data) = data {
+        shown["data"] = data.clone();
+    }
+    match call_method(session, method, data.unwrap_or(&json!({}))) {
+        Err(err) => json!({ "command": shown, "success": false, "error": format!("{err:#}") }),
+        Ok(Outcome {
+            result,
+            failed: false,
+        }) => {
+            json!({ "command": shown, "success": true, "result": result })
+        }
+        Ok(Outcome {
+            result,
+            failed: true,
+        }) => {
+            let reason = failure_text(&result);
+            json!({ "command": shown, "success": false, "result": result, "error": reason })
+        }
+    }
+}
+
+fn failure_text(result: &Value) -> String {
+    let text = error_text(result);
+    if !text.is_empty() {
+        return text.to_owned();
+    }
+    let number = |names: [&str; 2]| {
+        let mut found = names.into_iter().filter_map(|name| result.get(name));
+        found.find(|value| value.is_number())
+    };
+    let failed = number(["failedOperations", "failedQueries"]);
+    let total = number(["totalOperations", "totalQueries"]);
+    match (failed, total) {
+        (Some(failed), Some(total)) => format!("{failed} of {total} item(s) failed"),
+        _ => "command failed".into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_method_has_its_command() {
+        for method in METHODS {
+            let Work::Named(name) = method.work else {
+                continue;
+            };
+            let command = find_command(&name.split(' ').collect::<Vec<_>>());
+            let command = command.unwrap_or_else(|| panic!("{}: {name}", method.name));
+            for field in method.fields {
+                if let Target::Arg { index, .. } = field.to {
+                    assert!(
+                        index < command.arg_count(),
+                        "{}: {}",
+                        method.name,
+                        field.from
+                    );
+                }
+            }
+        }
+    }
+}

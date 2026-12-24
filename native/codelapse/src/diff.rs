@@ -1,0 +1,344 @@
+//! Differences between two texts, line by line.
+
+use std::borrow::Cow;
+use std::fmt::Write;
+use std::ops::Range;
+
+/// Unchanged lines around a change in a unified diff.
+const CONTEXT: usize = 4;
+/// Past this many changed lines the middle is shown as replaced as a whole.
+const MAX_STEPS: usize = 2000;
+
+/// The text in data, unless it holds something else.
+pub fn as_text(data: &[u8]) -> Option<&str> {
+    let text = std::str::from_utf8(data).ok()?;
+    (!text.contains('\0')).then_some(text)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Edit {
+    Same,
+    Delete,
+    Insert,
+}
+
+pub struct LineDiff<'a> {
+    old: Vec<Line<'a>>,
+    new: Vec<Line<'a>>,
+    pub edits: Vec<Edit>,
+}
+
+#[derive(PartialEq)]
+struct Line<'a> {
+    text: Cow<'a, str>,
+    /// The last line can lack its line break. It then differs from one that
+    /// has it.
+    is_open: bool,
+}
+
+fn split(text: &str) -> Vec<Line<'_>> {
+    text.split_inclusive('\n')
+        .map(|line| {
+            let text = line.strip_suffix('\n');
+            Line {
+                is_open: text.is_none(),
+                text: text.unwrap_or(line).into(),
+            }
+        })
+        .collect()
+}
+
+/// The same lines with every run of spaces as one, and no matter how they end.
+fn squeeze(lines: &[Line]) -> Vec<Line<'static>> {
+    let squeeze = |line: &Line| Line {
+        text: line
+            .text
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ")
+            .into(),
+        is_open: false,
+    };
+    lines.iter().map(squeeze).collect()
+}
+
+/// How many lines were added and removed.
+pub fn count(old: &str, new: &str) -> (usize, usize) {
+    let diff = LineDiff::new(old, new, false);
+    (diff.count(Edit::Insert), diff.count(Edit::Delete))
+}
+
+/// Changes that are close together, with the lines around them. Lines count
+/// from 0.
+pub struct Hunk {
+    pub edits: Range<usize>,
+    pub old: Range<usize>,
+    pub new: Range<usize>,
+}
+
+impl Hunk {
+    /// Line numbers as diff prints them: from 1, or the line before an empty
+    /// side.
+    pub fn starts(&self) -> (usize, usize) {
+        let start = |side: &Range<usize>| side.start + usize::from(!side.is_empty());
+        (start(&self.old), start(&self.new))
+    }
+
+    pub fn header(&self) -> String {
+        let (old, new) = self.starts();
+        format!("@@ -{old},{} +{new},{} @@", self.old.len(), self.new.len())
+    }
+}
+
+impl<'a> LineDiff<'a> {
+    pub fn new(old: &'a str, new: &'a str, ignore_whitespace: bool) -> LineDiff<'a> {
+        let (old, new) = (split(old), split(new));
+        let edits = if ignore_whitespace {
+            compare(&squeeze(&old), &squeeze(&new))
+        } else {
+            compare(&old, &new)
+        };
+        LineDiff { old, new, edits }
+    }
+
+    pub fn count(&self, kind: Edit) -> usize {
+        self.edits.iter().filter(|edit| **edit == kind).count()
+    }
+
+    /// The changes, with this many unchanged lines around them.
+    pub fn hunks(&self, around: usize) -> Vec<Hunk> {
+        let mut hunks = Vec::new();
+        // Where the next hunk can begin.
+        let (mut at, mut old, mut new) = (0, 0, 0);
+        while let Some(skip) = self.edits[at..].iter().position(|edit| *edit != Edit::Same) {
+            let first = at + skip;
+            let lead = skip.min(around);
+            // A hunk ends at a run of unchanged lines too long to bridge.
+            let (mut end, mut same) = (first, 0);
+            for (i, edit) in self.edits.iter().enumerate().skip(first) {
+                if *edit != Edit::Same {
+                    (end, same) = (i + 1, 0);
+                    continue;
+                }
+                same += 1;
+                if same > around * 2 {
+                    break;
+                }
+            }
+            let edits = first - lead..self.edits.len().min(end + around);
+            let count = |kind| {
+                self.edits[edits.clone()]
+                    .iter()
+                    .filter(|edit| **edit != kind)
+                    .count()
+            };
+            let (old_start, new_start) = (old + skip - lead, new + skip - lead);
+            old = old_start + count(Edit::Insert);
+            new = new_start + count(Edit::Delete);
+            at = edits.end;
+            hunks.push(Hunk {
+                edits,
+                old: old_start..old,
+                new: new_start..new,
+            });
+        }
+        hunks
+    }
+
+    /// Calls each(edit, line, is_open) for the lines of a hunk.
+    pub fn lines(&self, hunk: &Hunk, mut each: impl FnMut(Edit, &str, bool)) {
+        let (mut old, mut new) = (hunk.old.start, hunk.new.start);
+        for &edit in &self.edits[hunk.edits.clone()] {
+            let line = if edit == Edit::Delete {
+                &self.old[old]
+            } else {
+                &self.new[new]
+            };
+            old += usize::from(edit != Edit::Insert);
+            new += usize::from(edit != Edit::Delete);
+            each(edit, &line.text, line.is_open);
+        }
+    }
+}
+
+/// In the layout of today's CLI.
+pub fn unified(path: &str, old: &str, new: &str) -> String {
+    let diff = LineDiff::new(old, new, false);
+    let mut out = format!(
+        "Index: {path}\n===================================================================\n--- {path}\n+++ {path}\n"
+    );
+    for hunk in diff.hunks(CONTEXT) {
+        let _ = writeln!(out, "{}", hunk.header());
+        diff.lines(&hunk, |edit, text, is_open| {
+            out.push(match edit {
+                Edit::Same => ' ',
+                Edit::Delete => '-',
+                Edit::Insert => '+',
+            });
+            out.push_str(text);
+            out.push('\n');
+            if is_open {
+                out.push_str("\\ No newline at end of file\n");
+            }
+        });
+    }
+    out
+}
+
+/// Myers' algorithm on what is left after the common start and end.
+fn compare(a: &[Line], b: &[Line]) -> Vec<Edit> {
+    let start = a.iter().zip(b).take_while(|(a, b)| a == b).count();
+    let (a, b) = (&a[start..], &b[start..]);
+    let tail = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
+    let (a, b) = (&a[..a.len() - tail], &b[..b.len() - tail]);
+
+    let mut edits = vec![Edit::Same; start];
+    match shortest_path(a, b) {
+        Some(middle) => edits.extend(middle),
+        None => {
+            edits.resize(edits.len() + a.len(), Edit::Delete);
+            edits.resize(edits.len() + b.len(), Edit::Insert);
+        }
+    }
+    edits.resize(edits.len() + tail, Edit::Same);
+    edits
+}
+
+/// Nothing if it takes too many steps.
+fn shortest_path(a: &[Line], b: &[Line]) -> Option<Vec<Edit>> {
+    let limit = (a.len() + b.len()).min(MAX_STEPS);
+    // How far each diagonal k = x - y has come, at place(k), and the same after
+    // every step.
+    let place = |k: isize| (limit as isize + 1 + k) as usize;
+    let mut reach = vec![0; 2 * limit + 3];
+    let mut trace: Vec<Vec<usize>> = Vec::new();
+    let mut solved = None;
+    'search: for d in 0..=limit as isize {
+        for k in (-d..=d).step_by(2) {
+            let (left, right) = (reach[place(k - 1)], reach[place(k + 1)]);
+            let mut x = if k == -d || (k != d && left < right) {
+                right
+            } else {
+                left + 1
+            };
+            let mut y = (x as isize - k) as usize;
+            while x < a.len() && y < b.len() && a[x] == b[y] {
+                (x, y) = (x + 1, y + 1);
+            }
+            reach[place(k)] = x;
+            if x >= a.len() && y >= b.len() {
+                solved = Some(d);
+                break 'search;
+            }
+        }
+        trace.push(reach[place(-d)..=place(d)].to_vec());
+    }
+
+    // Back from the end to the start.
+    let mut edits = Vec::new();
+    let (mut x, mut y) = (a.len(), b.len());
+    for d in (1..=solved?).rev() {
+        let before = &trace[d as usize - 1];
+        let reached = |k: isize| usize::try_from(k + d - 1).ok().and_then(|i| before.get(i));
+        let k = x as isize - y as isize;
+        let is_insert = k == -d || (k != d && reached(k - 1) < reached(k + 1));
+        let from_k = if is_insert { k + 1 } else { k - 1 };
+        let from_x = *reached(from_k).expect("the way here started somewhere");
+        let same = x - from_x - usize::from(!is_insert);
+        edits.resize(edits.len() + same, Edit::Same);
+        edits.push(if is_insert {
+            Edit::Insert
+        } else {
+            Edit::Delete
+        });
+        x = from_x;
+        y = (from_x as isize - from_k) as usize;
+    }
+    edits.resize(edits.len() + x, Edit::Same);
+    edits.reverse();
+    Some(edits)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Follows the edits and returns what they turn old into.
+    fn apply(old: &str, new: &str) -> String {
+        let diff = LineDiff::new(old, new, false);
+        let mut out = String::new();
+        let (mut x, mut y) = (0, 0);
+        for edit in &diff.edits {
+            let line = match edit {
+                Edit::Delete => {
+                    x += 1;
+                    continue;
+                }
+                Edit::Same => {
+                    x += 1;
+                    y += 1;
+                    &diff.old[x - 1]
+                }
+                Edit::Insert => {
+                    y += 1;
+                    &diff.new[y - 1]
+                }
+            };
+            out.push_str(&line.text);
+            if !line.is_open {
+                out.push('\n');
+            }
+        }
+        assert_eq!((x, y), (diff.old.len(), diff.new.len()));
+        out
+    }
+
+    #[test]
+    fn edits_lead_from_the_old_text_to_the_new_one() {
+        let texts = [
+            "",
+            "a\n",
+            "a",
+            "a\nb\nc\n",
+            "b\na\nc",
+            "\n\n",
+            "x\ny\na\nb\nq\nc\nz\n",
+            "a\nb\nc",
+        ];
+        for old in texts {
+            for new in texts {
+                assert_eq!(apply(old, new), new, "{old:?}");
+            }
+        }
+        let long = |step: usize| {
+            (0..9000)
+                .map(|i| format!("{}\n", i * step))
+                .collect::<String>()
+        };
+        assert_eq!(apply(&long(1), &long(3)), long(3));
+    }
+
+    #[test]
+    fn a_unified_diff_has_the_known_layout() {
+        let old: String = (1..=30).map(|i| format!("{i}\n")).collect();
+        let new = old.replace("\n5\n", "\nfive\n").replace("30\n", "30");
+        let diff = unified("f", &old, &new);
+        let lines: Vec<_> = diff.lines().collect();
+        assert_eq!(lines[4], "@@ -1,9 +1,9 @@");
+        assert_eq!(lines[14], " 9");
+        assert_eq!(lines[15], "@@ -26,5 +26,5 @@");
+        assert_eq!(lines[20..], ["-30", "+30", "\\ No newline at end of file"]);
+        assert!(unified("f", "", "a\n").contains("@@ -0,0 +1,1 @@"));
+    }
+
+    #[test]
+    fn spaces_can_be_ignored() {
+        let diff = LineDiff::new("a  b\nc\n", "a b\n c", true);
+        assert_eq!(diff.edits, [Edit::Same, Edit::Same]);
+    }
+}
