@@ -92,4 +92,4 @@ names and removes nothing.
 
 - Power cuts. The order of writes is meant to survive one, but the tests only
   stop the program.
-- Windows and macOS. The code compiles for both and has only run on Linux.
+- macOS. The code compiles for it, but has only run on Linux and Windows.
