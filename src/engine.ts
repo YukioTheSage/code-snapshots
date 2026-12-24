@@ -47,6 +47,18 @@ export function findProgram(
   return found;
 }
 
+/** Unpacking an extension can lose the permission to run the program. */
+export function makeRunnable(program: string): void {
+  if (process.platform === 'win32') {
+    return;
+  }
+  try {
+    chmodSync(program, 0o755);
+  } catch (error) {
+    log(`Engine: could not mark ${program} as a program: ${error}`);
+  }
+}
+
 /**
  * Runs the program once and keeps it, with one line of JSON per question and
  * per answer. It starts with the first question, and again after it stopped.
@@ -96,14 +108,7 @@ export class ProgramEngine implements Engine {
 
   private start(): ChildProcessWithoutNullStreams {
     const program = this.program();
-    if (process.platform !== 'win32') {
-      try {
-        // Unpacking an extension can lose the permission to run it.
-        chmodSync(program, 0o755);
-      } catch (error) {
-        log(`Engine: could not mark ${program} as a program: ${error}`);
-      }
-    }
+    makeRunnable(program);
     const child = spawn(
       program,
       [

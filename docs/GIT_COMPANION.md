@@ -122,10 +122,10 @@ snapshot before the operation runs. The extension exposes the same commands as
 
 ```sh
 codelapse git install-hooks
-✓ pre-rebase: installed
-✓ pre-merge-commit: installed
-✓ pre-push: installed
 ```
+
+The command for VS Code needs nothing installed. The hooks start the program
+that installed them, and an update of the extension points them to its new one.
 
 - The snapshot is tagged `['auto', 'git']` and described as "Snapshot before git
   rebase" (or merge, or push), so it sorts into the Auto Snapshots view.

@@ -3,9 +3,8 @@
  *
  * Every defect this class of test exists to prevent was found in this repository:
  * CI ran `format -- --check` (which REWRITES files and exits 0, so the gate could
- * never fail), it ran no Jest step at all, and the CLI's test files were
- * type-checked by nothing. A workflow is a document like any other, and nothing
- * else in the suite reads it — so deleting a gate, or pointing one at a script
+ * never fail), and it ran no Jest step at all. A workflow is a document like any
+ * other, and nothing else in the suite reads it — so deleting a gate, or pointing one at a script
  * that does not exist, would go unnoticed until the failure it was supposed to
  * catch reached a release.
  */
@@ -43,24 +42,12 @@ const packages: PackageSpec[] = [
     name: 'extension',
     dir: repoRoot,
     required: [
-      'check-types',
       'lint',
       'format:check',
       // The gate that could not fail: `format -- --check` is `prettier --write`
       // plus `--check`, which rewrites and exits 0.
+      // This one also checks the types.
       'compile',
-    ],
-  },
-  {
-    name: 'cli',
-    dir: path.join(repoRoot, 'cli'),
-    required: [
-      'check-types',
-      'check-types:test',
-      'lint',
-      'format:check',
-      'test:ci',
-      'build',
     ],
   },
 ];
@@ -68,7 +55,7 @@ const packages: PackageSpec[] = [
 describe('CI workflow gates', () => {
   const workflow = readWorkflow();
 
-  it('runs the gates for both packages', () => {
+  it('runs the gates of the extension', () => {
     for (const spec of packages) {
       const scripts = scriptsOf(path.join(spec.dir, 'package.json'));
       for (const script of spec.required) {
@@ -82,7 +69,6 @@ describe('CI workflow gates', () => {
   it('runs the test suite', () => {
     // The extension job has no script for it and invokes jest directly.
     expect(workflow).toMatch(/npx jest --runInBand/);
-    expect(workflow).toContain('npm run test:ci');
   });
 
   it('never uses a gate that rewrites the files it is checking', () => {
@@ -103,21 +89,16 @@ describe('CI workflow gates', () => {
     }
   });
 
-  it('type-checks the CLI test files the build config excludes', () => {
-    const cliTsconfig = fs.readFileSync(
-      path.join(repoRoot, 'cli', 'tsconfig.json'),
-      'utf8',
-    );
-    const testTsconfig = JSON.parse(
-      fs
-        .readFileSync(path.join(repoRoot, 'cli', 'tsconfig.test.json'), 'utf8')
-        .replace(/^\s*\/\/.*$/gm, ''),
-    ) as { include?: string[]; exclude?: string[] };
-
-    // The exclusion is deliberate: tests must not be emitted to dist/. That is
-    // exactly why they need their own config and their own CI step.
-    expect(cliTsconfig).toContain('**/*.test.ts');
-    expect(workflow).toContain('npm run check-types:test');
-    expect(testTsconfig.exclude ?? []).not.toContain('**/*.test.ts');
+  it('checks and tests the program and its npm package', () => {
+    for (const step of [
+      'cargo fmt --check',
+      'cargo clippy --locked --all-targets -- -D warnings',
+      'cargo test --locked',
+      'node --test test/*.test.mjs',
+      'npm test',
+      'git diff --exit-code cli/HELP.md cli/API.md',
+    ]) {
+      expect(workflow).toContain(step);
+    }
   });
 });

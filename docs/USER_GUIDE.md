@@ -54,9 +54,9 @@ CodeLapse provides three types of snapshots to match your workflow:
 - **Selective Snapshot**: Choose specific files to include, perfect for focused changes
 
 **Key Benefits:**
-- Differential storage saves disk space by only storing changes
+- The same content is stored only once, and compressed
 - Uses `.gitignore` exclusions unless a `.snapshotignore` exists; see [File Exclusion](#file-exclusion)
-- Automatic exclusion of binary files and common build directories
+- Common build directories are left out
 
 ### Navigation & Restoration
 Move through your development history with ease:
@@ -578,22 +578,22 @@ See the [Git Companion Guide](GIT_COMPANION.md) for detailed workflows.
 ### How Snapshots Work
 
 - Captures workspace state (or selected files for selective snapshots).
-- Uses **differential storage**: only changes between snapshots are stored for text files, saving space.
+- Stores each content only once, compressed, so a snapshot takes about the space of what changed.
 - Maintains a simple linear history for easy navigation.
 - Uses `.snapshotignore` patterns when that file exists; otherwise uses `.gitignore` patterns. Built-in exclusions still apply.
 
 ### Snapshot Storage
 
 - Stored in `.snapshots/` directory in your workspace root (path configurable).
-- Includes an `index.json` and individual folders for each snapshot (`snapshot-<timestamp>-<random>/snapshot.json`).
-- Uses efficient diffs and base references. Context metadata (tags, etc.) is stored in `snapshot.json`.
+- Everything is in `.snapshots/store`. Do not edit it by hand; `codelapse store verify` checks it.
+- Snapshots of older versions (`index.json` and `snapshot-…` folders) are moved into the store when it is first used. The old folders are not changed, so you can go back to an older version.
 
 ### File Exclusion
 
 CodeLapse automatically excludes:
 
 - The `.snapshots/` directory itself.
-- Binary files (images, executables, archives, etc., based on common extensions).
+- Files over 100 MB (`maxFileBytes` in `.vscode/codelapse.json`). A snapshot reports what it left out.
 - Files matched by `.snapshotignore` patterns if that file exists, or `.gitignore` patterns otherwise. The two sets are not combined.
 - Common directories like `node_modules/`, `.git/`, `venv/`, `.venv/`.
 
@@ -790,12 +790,15 @@ If CodeLapse causes VS Code instability:
 
 ## Command Line Interface (CLI)
 
-CodeLapse provides a powerful CLI tool (`codelapse-cli`) that brings snapshot management to your terminal.
+`codelapse` does the same work from a terminal or a script. In the terminals of
+VS Code it works at once, because the extension brings the program with it. For
+other terminals, run `npm install -g codelapse-cli`.
 
 ### Key Features
-- **Standalone Mode**: Run independently without VS Code (perfect for CI/CD, servers, and headless environments).
-- **IPC Mode**: Connect to the running VS Code extension for AI features and visual management.
-- **Automation**: Scriptable JSON output and batch operations.
+- Works without VS Code, for example in CI or on a server. Only search, analysis
+  and chunks need the extension to be running.
+- Uses the same snapshots as the extension.
+- Answers in JSON, runs lists of calls and never asks a question.
 
 For detailed installation and usage instructions, see the [CLI Guide](../cli/README.md).
 

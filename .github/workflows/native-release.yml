@@ -54,25 +54,25 @@ jobs:
           # Runs on any Linux, and on a Windows without the Visual C++ files.
           RUSTFLAGS: ${{ !startsWith(matrix.system, 'darwin') && '-C target-feature=+crt-static' || '' }}
         run: |
-          export CODELAPSE_VERSION=$(node -p "require('../npm/version.json').version")
+          export CODELAPSE_VERSION=$(node -p "require('../../cli/package.json').version")
           cargo build --locked --release --target ${{ matrix.target }}
       - name: Test
         working-directory: native/codelapse
         run: CODELAPSE_BIN="$PROGRAM" node --test test/*.test.mjs
       - name: Pack
         run: |
-          node native/npm/pack.mjs program ${{ matrix.system }} "$PROGRAM"
+          node cli/pack.mjs ${{ matrix.system }} "$PROGRAM"
           mkdir direct
-          cp native/npm/out/codelapse-cli-${{ matrix.system }}/codelapse* direct/
-          tar -czf native/npm/out/codelapse-${{ matrix.system }}.tar.gz -C direct .
+          cp cli/out/codelapse-cli-${{ matrix.system }}/codelapse* direct/
+          tar -czf cli/out/codelapse-${{ matrix.system }}.tar.gz -C direct .
           npm ci
           node native/vsix/pack.mjs ${{ matrix.system }} "$PROGRAM"
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.system }}
           path: |
-            native/npm/out/*.tgz
-            native/npm/out/*.tar.gz
+            cli/out/*.tgz
+            cli/out/*.tar.gz
             native/vsix/out/*.vsix
 
   launcher:
@@ -82,8 +82,8 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - run: node native/npm/pack.mjs launcher
+      - run: mkdir cli/out && npm pack ./cli --pack-destination cli/out
       - uses: actions/upload-artifact@v4
         with:
           name: launcher
-          path: native/npm/out/*.tgz
+          path: cli/out/*.tgz

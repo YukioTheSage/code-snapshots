@@ -85,7 +85,11 @@ pub static COMMANDS: &[Command] = &[
         "",
         "Take a snapshot before every rebase, merge and push",
         run_install,
-    ),
+    )
+    .options(&[Opt::flag(
+        "upgrade",
+        "Only renew the hooks that are installed, after CodeLapse moved",
+    )]),
     Command::new(
         "git uninstall-hooks",
         "",

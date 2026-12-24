@@ -13,7 +13,7 @@ use super::show;
 use crate::diff::as_text;
 use crate::engine::Access;
 use crate::engine::compare::changes;
-use crate::json::{self, get_path};
+use crate::json::{self, Object, get_path};
 use crate::path;
 use anyhow::{Context, Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -62,6 +62,22 @@ impl Method {
 
     const fn fields(self, fields: &'static [Field]) -> Method {
         Method { fields, ..self }
+    }
+
+    /// For `api --list`.
+    fn describe(&self) -> Value {
+        let mut about = Object::new();
+        about.insert("name".into(), self.name.into());
+        match self.work {
+            Work::Named(command) => about.insert("command".into(), command.into()),
+            Work::Extension => about.insert("needsExtension".into(), true.into()),
+            Work::Own(_) => None,
+        };
+        if !matches!(self.work, Work::Extension) {
+            let data: Value = self.fields.iter().map(Field::describe).collect();
+            about.insert("data".into(), data);
+        }
+        about.into()
     }
 }
 
@@ -118,6 +134,14 @@ const fn option(name: &'static str, from: &'static str) -> Field {
 }
 
 impl Field {
+    /// The simplest of the names it can have, and if it can be left out.
+    fn describe(&self) -> Value {
+        let names = self.from.split('|');
+        let name = names.min_by_key(|name| name.matches('.').count());
+        let required = matches!(self.to, Target::Arg { need, .. } if need != Need::Nothing);
+        json!({ "name": name, "required": required })
+    }
+
     const fn may_be_blank(self) -> Field {
         match self.to {
             Target::Arg { index, .. } => Field {
@@ -214,6 +238,7 @@ static METHODS: &[Method] = &[
     Method::new("healthCheck", "diagnostics health"),
     Method::new("importConfig", "config import").fields(&[arg(0, "filePath"), option("merge", "merge")]),
     Method::of_extension("indexSnapshots"),
+    Method::new("installGitHooks", "git install-hooks").fields(&[option("upgrade", "upgrade")]),
     Method::new("listBranches", "git branches"),
     Method::of_extension("listChunks"),
     Method::new("listSnapshotFiles", "files list").fields(&[arg(0, "snapshotId|id"), option("changed-only", "changedOnly"), option("content", "includeContent"), option("pattern", "pattern"), option("sort-by", "sortBy"), option("sort-order", "sortOrder")]),
@@ -232,6 +257,7 @@ static METHODS: &[Method] = &[
     Method::new("testAutoSnapshotRule", "rules test").fields(&[arg(0, "pattern"), option("paths", "samplePaths"), option("path", "testPath|path")]),
     Method::new("toggleAutoSnapshotRule", "rules toggle").fields(&[RULE_ID, option("enabled", "enabled")]),
     Method::new("toggleFavoriteStatus", "filter favorite").fields(&[SNAPSHOT_ID, option("favorite", "isFavorite")]),
+    Method::new("uninstallGitHooks", "git uninstall-hooks"),
     Method::new("updateAutoSnapshotRule", "rules update").fields(&[RULE_ID, option("pattern", "updates.pattern|pattern"), option("interval", "updates.intervalMinutes|intervalMinutes"), option("description", "updates.description|description"), option("tags", "updates.tags|tags"), option("enabled", "updates.enabled|enabled")]),
     Method::new("updateSnapshotMetadata", "snapshot edit").fields(&[SNAPSHOT_ID, option("description", "updates.description|metadata.description|description"), option("tags", "updates.tags|metadata.tags|tags"), option("notes", "updates.notes|metadata.notes|notes"), option("task-ref", "updates.taskReference|metadata.taskReference|taskReference"), option("favorite", "updates.isFavorite|metadata.isFavorite|isFavorite")]),
     Method::new("validateConfig", "config validate"),
@@ -245,7 +271,7 @@ fn find_method(name: &str) -> Result<&'static Method> {
     let found = METHODS.iter().find(|method| method.name == name);
     found.with_context(|| {
         format!(
-            "API method \"{name}\" is not allowed. Use \"codelapse config list\" or documentation to find supported API methods."
+            "API method \"{name}\" is not allowed. \"codelapse api --list\" shows the ones there are."
         )
     })
 }
@@ -379,6 +405,10 @@ fn run_stream_logs(_: &Call) -> Result<Reply> {
 // ---- Commands ----
 
 pub fn run_api(call: &Call) -> Result<Reply> {
+    if call.has("list") {
+        let methods: Value = METHODS.iter().map(Method::describe).collect();
+        return Ok(Reply::new().with("methods", methods));
+    }
     let data = match call.text("data") {
         None | Some("") => json!({}),
         Some(text) => json::parse(text).map_err(|err| anyhow!("What --data gives is {err}"))?,

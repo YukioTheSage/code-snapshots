@@ -119,14 +119,8 @@ codelapse --version
 1. **Check File Exclusions**:
    - Review `.gitignore` patterns
    - Check `.snapshotignore` for snapshot-specific exclusions
-   - Verify file extensions aren't in binary exclusion list
 
-2. **Binary File Handling**:
-   - CodeLapse excludes binary files by default
-   - Common excluded extensions: `.exe`, `.dll`, `.so`, `.dylib`, `.zip`, `.tar`, `.gz`
-   - Images: `.jpg`, `.png`, `.gif`, `.bmp`, `.svg`
-
-3. **Large File Limits**:
+2. **Large File Limits**:
    - Files over certain size may be skipped
    - Check logs for "file too large" messages
 
@@ -205,7 +199,7 @@ codelapse --version
 3. **Storage Location**:
    - Verify `.snapshots` directory exists in workspace root
    - Check if custom snapshot location is configured correctly
-   - Ensure `index.json` file exists and is readable
+   - Run `codelapse store stats` to see how many snapshots there are
 
 4. **View Expansion**:
    - Expand collapsed time groups (Today, Yesterday, etc.)
@@ -299,15 +293,28 @@ codelapse --version
    - Update Node.js if needed
    - Verify npm is working: `npm --version`
 
-#### Problem: "Failed to connect to CodeLapse extension"
-**Symptoms**: A command that needs the running extension fails with a connection error. Many snapshot commands also work in standalone mode.
+#### Problem: "The package codelapse-cli-... is missing"
+**Symptoms**: `codelapse` is found, but says that a package is missing
+
+**Solution**: npm was told to leave out optional packages, and the program is in
+one. Install again with `npm install -g codelapse-cli --include=optional`.
+
+#### Problem: The extension cannot find its program
+**Symptoms**: Every snapshot command in VS Code fails and names the CodeLapse program
+
+**Solution**: The package of another system was installed. Install the extension
+from the Marketplace, which picks the right one, or take the `.vsix` for your
+system from the release.
+
+#### Problem: "This needs VS Code"
+**Symptoms**: A command that needs the running extension fails with "This needs VS Code".
 
 **Solutions**:
 1. **Extension Status**:
    - Ensure VS Code is running
    - Verify CodeLapse extension is installed and enabled
    - Open a workspace folder in VS Code
-   - If the command supports standalone mode, try `--mode standalone`. Semantic search and other extension-only features still require a connection.
+   - Only `search`, `search-enhanced`, `analyze`, `chunk`, `workspace state` and `workspace files` need this. All other commands work without VS Code.
 
 2. **Connection Diagnostics**:
    ```bash
@@ -315,7 +322,7 @@ codelapse --version
    codelapse status --verbose
    
    # Extended timeout test
-   codelapse status --timeout 15000 --json
+   codelapse diagnostics run
    
    # Check workspace info
    codelapse workspace info --json
@@ -334,7 +341,7 @@ codelapse --version
 ### Command Execution Issues
 
 #### Problem: Commands hang or timeout
-**Symptoms**: CLI commands don't complete, timeout after 5 seconds
+**Symptoms**: A command waits, or says that another one is using the store
 
 **Solutions**:
 1. **Increase Timeout**:
@@ -365,9 +372,8 @@ codelapse --version
 
 **Solutions**:
 1. **Proper Flag Usage**:
-   The empty output comes from the flags themselves: `--silent` suppresses the
-   payload as well, so combining it with `--json` prints nothing for most
-   commands and `jq` then fails on the empty input.
+   `--silent` prints nothing at all, also together with `--json`, and `jq` then
+   fails on the empty input.
    ```bash
    # Use --json alone for automation
    codelapse snapshot list --json
@@ -629,9 +635,7 @@ If security concerns outweigh benefits, completely disable semantic search:
    ```
 
 2. **Manual Verification**:
-   - Check `.snapshots/index.json` for valid JSON
-   - Verify individual snapshot directories exist
-   - Look for incomplete or corrupted snapshot files
+   - `codelapse store verify` checks every stored byte and names what is damaged
 
 3. **Recovery Options**:
    - Restore from backup if available
@@ -656,7 +660,6 @@ If security concerns outweigh benefits, completely disable semantic search:
 2. **Cleanup Strategies**:
    - Reduce `maxSnapshots` setting
    - Delete old snapshots manually
-   - Clean up large binary files from snapshots
    - Move workspace to drive with more space
 
 3. **Storage Optimization**:
@@ -745,9 +748,9 @@ expected, because Git runs no hook for an operation that creates no commit.
 
 2. **Headless Operation**:
    - Use `--json` alone: `--silent` suppresses the JSON payload too, so
-     combining the two prints nothing for most commands. Reach for `--silent`
+     combining the two prints nothing. Reach for `--silent`
      only when the exit code is the whole result
-   - Avoid interactive prompts
+   - No command asks a question
    - Handle timeouts appropriately
 
 3. **Permission Issues**:
@@ -790,8 +793,7 @@ expected, because Git runs no hook for an operation that creates no commit.
    ```bash
    # Analyze snapshot storage
    du -sh .snapshots/
-   find .snapshots/ -name "*.json" | wc -l
-   ls -la .snapshots/index.json
+   codelapse store stats
    ```
 
 ### CLI Diagnostics
@@ -965,14 +967,11 @@ If snapshots are corrupted or lost:
 
 2. **Recovery Attempts**:
    ```bash
-   # Check for backup files
-   find .snapshots/ -name "*.backup" -o -name "*.bak"
-   
-   # Verify index integrity
-   jq . .snapshots/index.json
-   
-   # List all snapshot directories
-   ls -la .snapshots/snapshot-*/
+   # Check every stored byte
+   codelapse store verify
+
+   # List all snapshots, backups included
+   codelapse snapshot list
    ```
 
 3. **Alternative Recovery**:

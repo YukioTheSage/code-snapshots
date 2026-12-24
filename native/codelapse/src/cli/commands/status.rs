@@ -18,11 +18,14 @@ pub static COMMANDS: &[Command] = &[
     ),
     Command::new(
         "api",
-        "<method>",
+        "[method]",
         "Call one method of the API with JSON",
         run_api,
     )
-    .options(&[Opt::value("data", "json", "What to give the method").short("d")]),
+    .options(&[
+        Opt::value("data", "json", "What to give the method").short("d"),
+        Opt::flag("list", "Show all methods and the data they take"),
+    ]),
     Command::new(
         "batch",
         "<file>",

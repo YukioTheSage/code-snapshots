@@ -41,8 +41,8 @@ security-reports/*.csv
 .superpowers/
 # What cargo builds.
 native/codelapse/target/
-# Packages made by native/npm/pack.mjs.
-native/npm/out/
+# Packages made by cli/pack.mjs.
+cli/out/
 # Packages made by native/vsix/pack.mjs, and the program while it makes them.
 native/vsix/out/
 /bin/

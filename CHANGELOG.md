@@ -13,6 +13,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   in place of two separate engines. It keeps snapshots in `.snapshots/store` and
   moves older ones in by itself, without changing the old folders.
 - The extension comes in one package per system, with the program inside.
+- `codelapse-cli` 3.0.0 only starts that program. npm installs the one for your
+  system with it. Commands, options and answers are the same as in 2.x.
+- **Snapshots: Install Git Hooks** no longer needs `codelapse-cli`. After an
+  update of the extension, the hooks it made start the new program.
+
+### Added
+
+- `codelapse` works in the terminals of VS Code without installing it.
+- `codelapse api --list` shows every method and the data it takes.
+- `codelapse serve` answers many calls without starting again, and
+  `codelapse git install-hooks --upgrade` only renews hooks that are there.
+
+### Removed
+
+- `codelapse-core`, the old engine, and the old Node command line. They stay on
+  npm as they are.
 
 ### Fixed
 

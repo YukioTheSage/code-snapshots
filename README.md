@@ -2,7 +2,7 @@
 
 CodeLapse saves local snapshots of your project so you can compare work, recover a file, or return to an earlier state. It fits between ordinary saves and Git commits: use snapshots for personal checkpoints and Git for versioned, shareable history.
 
-CodeLapse has a VS Code extension and a command-line tool. Basic snapshots work without an account or network connection. Semantic search is optional and uses external services.
+CodeLapse has a VS Code extension and a command-line tool. Both run the same small program, so they save and restore in the same way. Basic snapshots work without an account or network connection. Semantic search is optional and uses external services.
 
 [![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/YukioTheSage.vscode-snapshots)](https://marketplace.visualstudio.com/items?itemName=YukioTheSage.vscode-snapshots)
 [![Downloads](https://img.shields.io/visual-studio-marketplace/d/YukioTheSage.vscode-snapshots)](https://marketplace.visualstudio.com/items?itemName=YukioTheSage.vscode-snapshots)
@@ -13,9 +13,9 @@ CodeLapse has a VS Code extension and a command-line tool. Basic snapshots work 
 | Interface             | Best for                                                                                      | What you need                                                                              |
 | --------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
 | **VS Code extension** | Creating and browsing snapshots in the editor, comparing files, and restoring through prompts | VS Code 1.85.0 or later and an open workspace folder                                       |
-| **CLI**               | Snapshots in a terminal, scripts, or CI                                                       | Node.js 18.15.0 or later and a project folder; VS Code is optional for standalone commands |
+| **CLI**               | Snapshots in a terminal, scripts, or CI                                                       | Node.js 18.15.0 or later to install it with npm, and a project folder; VS Code is optional  |
 
-The extension and CLI can work with the same snapshot store. Some CLI features, including semantic search, analysis, chunking, and live events, need the running extension. See the [CLI mode table](cli/API.md#mode-availability) before using those commands in automation.
+The extension and CLI can work with the same snapshot store. Some CLI features, including semantic search, analysis, and chunking, need the running extension. See the [CLI mode table](cli/API.md#mode-availability) before using those commands in automation.
 
 ## Requirements
 
@@ -60,7 +60,7 @@ codelapse snapshot create "Before refactoring login" --json
 codelapse snapshot list --json
 ```
 
-The status result includes `mode`: `standalone` means the CLI is using the local snapshot store; `ipc` means it is connected to the VS Code extension. A successful standalone status does not prove that the extension is running.
+In the terminals of VS Code, `codelapse` works without installing it: the extension brings the program with it.
 
 Use an actual ID from `snapshot list` for commands that take a snapshot ID:
 
@@ -112,7 +112,7 @@ The `vscode-snapshots.semanticSearch.enabled` setting is `true` by default, whil
 ## Storage, exclusions, and privacy
 
 - Snapshots are stored in `.snapshots/` inside the workspace by default. You can change the location with `vscode-snapshots.snapshotLocation`.
-- Snapshot contents come from saved files. Binary and oversized files are not stored as restorable content.
+- Snapshot contents come from saved files, binary ones included. Files over 100 MB are left out and reported; `maxFileBytes` in `.vscode/codelapse.json` changes that limit.
 - Default exclusions include the snapshot store, `.git`, `node_modules`, and Python virtual environments. If a `.snapshotignore` file exists, its patterns take the place of `.gitignore` patterns for snapshots; otherwise CodeLapse reads `.gitignore`.
 - Basic snapshot operations are local. Semantic indexing and search use Gemini and Pinecone. API keys are held in VS Code SecretStorage.
 - When the extension starts, it writes `.vscode/codelapse-connection.json` for CLI communication. That file contains a session token. Keep it out of version control and treat a committed copy as a leaked credential.
@@ -131,12 +131,12 @@ Set these through VS Code Settings or the **Settings** view in the Snapshots sid
 | `vscode-snapshots.semanticSearch.enabled`   | `true`       | Make experimental semantic search available                |
 | `vscode-snapshots.semanticSearch.autoIndex` | `false`      | Automatically index snapshots for semantic search          |
 
-The [User Guide](docs/USER_GUIDE.md#settings-reference) covers the remaining settings and the [Standalone Mode Guide](STANDALONE_MODE.md) explains CLI configuration.
+The [User Guide](docs/USER_GUIDE.md#settings-reference) covers the remaining settings and the [CLI Guide](cli/README.md#settings) explains CLI configuration.
 
 ## Troubleshooting
 
 - **No snapshots appear:** Check that a workspace folder is open, clear active filters, and inspect your ignore patterns.
-- **A file is missing from a snapshot:** Save it, check `.snapshotignore` or `.gitignore`, and confirm that it is a supported text file.
+- **A file is missing from a snapshot:** Save it, check `.snapshotignore` or `.gitignore`, and confirm that it is not over the size limit.
 - **A restore did not produce the expected workspace:** Read any skipped-file or unsaved-editor warning. Compare the snapshot with the workspace and locate the protective snapshot if you need the prior saved state.
 - **A CLI command needs the extension:** Open the project in VS Code and check the [mode table](cli/API.md#mode-availability).
 

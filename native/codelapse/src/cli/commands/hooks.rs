@@ -93,6 +93,7 @@ fn describe(hook: &Hook, action: &str) -> Value {
 
 pub fn run_install(call: &Call) -> Result<Reply> {
     let folder = hooks_folder(call)?;
+    let only_upgrade = call.has("upgrade");
     let program = std::env::current_exe().context("Cannot tell where this program is")?;
     let program = program
         .to_str()
@@ -102,6 +103,9 @@ pub fn run_install(call: &Call) -> Result<Reply> {
     // Everything is checked before anything is changed.
     for hook in &HOOKS {
         let place = Place::new(&folder, hook);
+        if only_upgrade && !place.is_ours() {
+            continue;
+        }
         let Place { path, original } = &place;
         if fs::exists(original) && !fs::exists(path) {
             bail!("Refusing to install hooks: {path} is missing but {original} is there");
@@ -116,6 +120,10 @@ pub fn run_install(call: &Call) -> Result<Reply> {
     let mut results = Vec::new();
     for hook in &HOOKS {
         let place = Place::new(&folder, hook);
+        if only_upgrade && !place.is_ours() {
+            results.push(describe(hook, "unchanged"));
+            continue;
+        }
         let action = if !fs::exists(&place.path) {
             "installed"
         } else if place.is_ours() {

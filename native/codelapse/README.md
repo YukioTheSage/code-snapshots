@@ -5,8 +5,8 @@ replaces `codelapse-core` and the Node CLI, and needs nothing installed next to
 it.
 
 It has every command of the Node CLI. The extension in this repository runs it
-too. Neither is published yet: `native/npm` makes the npm packages and
-`native/vsix` those of the extension.
+too. Neither is published yet: `cli` holds the npm package and `native/vsix`
+makes those of the extension.
 
 ## Build
 
@@ -36,8 +36,8 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 
 | File                 | Checks                                                            |
 | -------------------- | ----------------------------------------------------------------- |
-| `keep.test.mjs`      | What scripts rely on in today's CLI                               |
-| `correct.test.mjs`   | The problems found in today's core                                |
+| `keep.test.mjs`      | What scripts rely on in the Node CLI                              |
+| `correct.test.mjs`   | The problems found in the old core                                |
 | `ignore.test.mjs`    | Ignore rules, against git itself                                  |
 | `crash.test.mjs`     | Stopping, or failing, at any moment of a restore, save or cleanup |
 | `parallel.test.mjs`  | Several commands at once                                          |
@@ -48,9 +48,10 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `api.test.mjs`       | `api`, `batch`, `serve` and `watch`                               |
 | `extension.test.mjs` | What is passed on to the extension, with a stand-in for it        |
 
-With `CODELAPSE_CLI=path/to/cli.js`, `keep` also runs on today's CLI, which must
+The Node CLI is still on npm (`npm install codelapse-cli@2.1.0`). With
+`CODELAPSE_CLI=path/to/its/dist/cli.js`, `keep` also runs on it, which must
 pass, and `correct` too, where it must fail. `legacy` then also makes random
-histories with today's core and reads them back, and `settings` and `git`
+histories with the old core and reads them back, and `settings` and `git`
 compare the answers of both programs. Tests about files that cannot be
 read are skipped for root.
 
@@ -104,7 +105,7 @@ snapshots of an older version next to the store, it moves them in. Every record
 is read once, in order. The files of the snapshots it builds on are known by
 hash by then, so an unchanged file is a lookup and a difference is applied once.
 The old folders are not changed, so an older version can still use them, and
-what it adds later is moved in as well. Today's core reads some of its own
+what it adds later is moved in as well. The old core reads some of its own
 differences back wrong, mostly at the end of a file without a line break, and
 makes the next one from that. The import follows this and stores what the file
 really held. What cannot be read is reported with the snapshot.

@@ -321,8 +321,12 @@ test('git hooks take snapshots and leave other hooks alone', (t) => {
   const own = '#!/bin/sh\necho ran >> own.log\n';
   w.write('.git/hooks/pre-merge-commit', own);
   fs.chmodSync(w.path('.git/hooks/pre-merge-commit'), 0o755);
-  w.ok('git', 'install-hooks');
-  w.ok('git', 'install-hooks');
+  const actions = (...more) =>
+    w.ok('git', 'install-hooks', ...more).results.map((x) => x.action);
+  assert.deepEqual(actions('--upgrade'), Array(3).fill('unchanged'));
+  assert.equal(w.read('.git/hooks/pre-merge-commit'), own);
+  assert.deepEqual(actions(), ['installed', 'chained', 'installed']);
+  assert.deepEqual(actions('--upgrade'), Array(3).fill('upgraded'));
   git('checkout', '-qb', 'side');
   w.write('side.txt', 's');
   git('add', 'side.txt');

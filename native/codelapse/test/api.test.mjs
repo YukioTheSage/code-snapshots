@@ -192,6 +192,25 @@ test('api: what cannot be done says why', (t) => {
   assert.match(w.run(['api', 'getStatus', '-d', '{']).out.error, /JSON/);
 });
 
+test('api: lists its methods', (t) => {
+  const w = workspace(t);
+  const { methods } = w.ok('api', '--list');
+  const find = (name) => methods.find((method) => method.name === name);
+  assert.deepEqual(find('compareSnapshots'), {
+    name: 'compareSnapshots',
+    command: 'snapshot compare',
+    data: [
+      { name: 'snapshotId1', required: true },
+      { name: 'snapshotId2', required: true },
+    ],
+  });
+  assert.deepEqual(find('searchSnapshots'), {
+    name: 'searchSnapshots',
+    needsExtension: true,
+  });
+  assert.equal(w.run(['api']).code, 1);
+});
+
 test('batch: runs all, reports each, and checks before it starts', (t) => {
   const w = workspace(t);
   const batch = (value) => {

@@ -20,7 +20,8 @@ pub fn text(words: &[String], command: Option<&Command>) -> String {
 }
 
 fn write_command(out: &mut String, command: &Command) -> std::fmt::Result {
-    writeln!(out, "Usage: codelapse {} {}\n", command.name, command.args)?;
+    let usage = format!("{} {}", command.name, command.args);
+    writeln!(out, "Usage: codelapse {}\n", usage.trim_end())?;
     writeln!(out, "{}", command.description)?;
     let options = options_of(command);
     if !options.is_empty() {

@@ -14,6 +14,8 @@ import { SnapshotContentProvider } from './snapshotContentProvider'; // Import t
 import { registerCommands, CommandDependencies } from './commands'; // Import the new command registration function and interface
 import { ChangeNotifier } from './changeNotifier'; // Import the new notifier class
 import { GitExtension, API as GitAPI } from './types/git.d'; // Import Git API types
+import { renewGitHooks } from './gitHooks';
+import { addCommandToTerminals } from './terminalCommand';
 import { getProgramSettings, getUxSettings } from './config';
 import { CredentialsManager } from './services/credentialsManager';
 import { SemanticSearchService } from './services/semanticSearchService';
@@ -234,6 +236,8 @@ export async function activate(context: vscode.ExtensionContext) {
 
     // Register all commands using the new function
     registerCommands(dependencies);
+    addCommandToTerminals(context);
+    void renewGitHooks(dependencies);
 
     // Expose the API for external use
     const api = {

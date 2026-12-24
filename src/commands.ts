@@ -1,7 +1,6 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 import * as fs from 'fs';
-import { spawnSync } from 'child_process';
 import {
   SnapshotManager,
   TakeSnapshotOutcome,
@@ -22,6 +21,7 @@ import { throwIfCancelled, isCancellationError } from './utils/cancellation';
 import { ACTIVE_NONE } from './snapshotSelection';
 import { AnimationHelpers } from './utils';
 import { getUxSettings } from './config';
+import { registerGitHooksCommands } from './gitHooks';
 
 // Structure to hold dependencies passed from activate
 export interface CommandDependencies {
@@ -2547,76 +2547,6 @@ function registerCreateGitCommitCommand({
 
   context.subscriptions.push(createCommitCmd);
   log('createGitCommitFromSnapshot command registered successfully');
-}
-
-/**
- * Runs the CLI hook installer in the open workspace.
- *
- * The hook files themselves are written by the CLI: they have to invoke it at
- * git-operation time anyway, so a second implementation here would only be a
- * second thing to keep in step. `shell: true` is what makes `codelapse`
- * resolvable through the PATH shim on Windows.
- */
-function runCodelapseGitHooks(
-  subcommand: string,
-  successMessage: string,
-  failureMessage: string,
-): void {
-  const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-  if (!workspaceRoot) {
-    vscode.window.showErrorMessage(
-      'Open a folder before installing Git hooks.',
-    );
-    return;
-  }
-
-  const result = spawnSync('codelapse', ['git', subcommand], {
-    cwd: workspaceRoot,
-    shell: true,
-    encoding: 'utf8',
-  });
-
-  const stdout = result.stdout?.trim() ?? '';
-  const stderr = result.stderr?.trim() ?? '';
-  if (result.status === 0) {
-    vscode.window.showInformationMessage(stdout || successMessage);
-    return;
-  }
-
-  const detail = stderr || stdout || 'codelapse CLI not found';
-  const hint = /not recognized|not found/i.test(detail)
-    ? ' Install the CLI first: npm install -g codelapse-cli'
-    : '';
-  vscode.window.showErrorMessage(`${failureMessage}: ${detail}${hint}`);
-}
-
-function registerGitHooksCommands({ context }: CommandDependencies): void {
-  log('Registering Git hook commands...');
-
-  const installCmd = vscode.commands.registerCommand(
-    'vscode-snapshots.installGitHooks',
-    () => {
-      runCodelapseGitHooks(
-        'install-hooks',
-        'Git hooks installed.',
-        'Could not install Git hooks',
-      );
-    },
-  );
-
-  const uninstallCmd = vscode.commands.registerCommand(
-    'vscode-snapshots.uninstallGitHooks',
-    () => {
-      runCodelapseGitHooks(
-        'uninstall-hooks',
-        'Git hooks removed.',
-        'Could not remove Git hooks',
-      );
-    },
-  );
-
-  context.subscriptions.push(installCmd, uninstallCmd);
-  log('Git hook commands registered successfully');
 }
 
 // Helper functions for preserving editor state during transitions

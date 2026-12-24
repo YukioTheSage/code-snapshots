@@ -1,4 +1,4 @@
-// What codelapse-core gets wrong today, numbered as in the core review.
+// What codelapse-core got wrong, numbered as in the core review.
 // This program must pass each test, and today's core must still fail it: a
 // test that both pass would not be testing the problem. Those marked onlyNew
 // look into the new store or at a setting today's core does not have.
