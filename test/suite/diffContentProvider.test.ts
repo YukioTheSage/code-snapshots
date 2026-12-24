@@ -24,9 +24,7 @@ const APP_REL = "src/app.ts";
  *
  * The snapshot is created from a change THIS suite makes and asserts. A marker
  * that was already on disk would let these assertions pass against a snapshot
- * that never captured the file at all -- the store's own `index.json` lives
- * inside the scanned tree, so its churn alone is enough to make a snapshot
- * "changed" even when nothing else moved.
+ * that never captured the file at all.
  */
 suite("snapshot-diff content provider", function () {
   this.timeout(60000);

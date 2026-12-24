@@ -303,10 +303,7 @@ suite("Tree views", function () {
   test("auto provider shows an auto-tagged snapshot and hides it from manual", async () => {
     // The `auto` tag makes `takeSnapshot` refuse a no-op snapshot, returning
     // `{created:false, reason:'no-changes'}`. This test must therefore own the
-    // change it depends on. It previously passed only by accident: the
-    // fixture's snapshot store lives inside the scanned tree and is not
-    // excluded, so the store's own index.json changed between snapshots. That
-    // incidental churn disappears the moment the store is ignored properly.
+    // change it depends on.
     appendFixtureChange(`// tree-auto change ${Date.now()}`);
 
     const outcome = await api.takeSnapshot({

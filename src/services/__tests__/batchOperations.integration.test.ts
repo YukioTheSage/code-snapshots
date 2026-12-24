@@ -167,7 +167,7 @@ describe('Batch Operations Integration Tests', () => {
         timestamp: Date.now(),
         description: 'Test snapshot',
         files: {
-          'test.ts': { deleted: false, isBinary: false },
+          'test.ts': { status: 'added' },
         },
       });
 

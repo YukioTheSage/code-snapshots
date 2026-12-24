@@ -154,10 +154,7 @@ export class ChangeNotifier implements vscode.Disposable {
         // Check if enough time has passed for this rule
         if (shouldFireRule(lastSnapshotTime, rule.intervalMinutes, now)) {
           // Find files matching pattern
-          const matchingFiles = await this.findFilesMatchingRule(
-            workspaceRoot,
-            rule.pattern,
-          );
+          const matchingFiles = await this.findFilesMatchingRule(rule.pattern);
 
           if (matchingFiles.length === 0) {
             logVerbose(
@@ -225,43 +222,22 @@ export class ChangeNotifier implements vscode.Disposable {
     }
   }
 
-  private async findFilesMatchingRule(
-    workspaceRoot: string,
-    pattern: string,
-  ): Promise<string[]> {
-    try {
-      // Use vscode API to find files matching the pattern
-      let files: vscode.Uri[];
-
-      // For patterns that look like glob patterns
-      if (
-        pattern.includes('*') ||
-        pattern.includes('?') ||
-        pattern.includes('{')
-      ) {
-        files = await vscode.workspace.findFiles(pattern, '**/node_modules/**');
-      } else {
-        // For exact file paths or directory paths
-        files = await vscode.workspace.findFiles(
-          `**/${pattern}/**`,
-          '**/node_modules/**',
-        );
-
-        // If no files found, try as a direct file path
-        if (files.length === 0) {
-          files = await vscode.workspace.findFiles(
-            `**/${pattern}`,
-            '**/node_modules/**',
-          );
-        }
+  /** The files a rule is about, without the ones that are ignored. */
+  private async findFilesMatchingRule(pattern: string): Promise<string[]> {
+    // A rule can also name a folder or a file.
+    const patterns = /[*?{]/.test(pattern)
+      ? [pattern]
+      : [`**/${pattern}/**`, `**/${pattern}`];
+    for (const candidate of patterns) {
+      const { matches } = await this.snapshotManager.ask<{ matches: string[] }>(
+        'testAutoSnapshotRule',
+        { pattern: candidate },
+      );
+      if (matches.length > 0) {
+        return matches;
       }
-
-      // Convert to relative paths
-      return files.map((file) => path.relative(workspaceRoot, file.fsPath));
-    } catch (error) {
-      log(`Error finding files for pattern ${pattern}: ${error}`);
-      return [];
     }
+    return [];
   }
 
   private updateLastSnapshotTimestamp(): void {
@@ -411,9 +387,14 @@ export class ChangeNotifier implements vscode.Disposable {
             try {
               // Find all files matching this rule's pattern
               const matchingFiles = await this.findFilesMatchingRule(
-                workspaceRoot,
                 rule.pattern,
               );
+              if (matchingFiles.length === 0) {
+                logVerbose(
+                  `Every file matching ${rule.pattern} is ignored, skipping auto-snapshot`,
+                );
+                continue;
+              }
 
               // Take a snapshot with rule information
               const outcome = await this.snapshotManager.takeSnapshot(

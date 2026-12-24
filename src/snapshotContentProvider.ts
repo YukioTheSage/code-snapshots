@@ -54,7 +54,6 @@ export class SnapshotContentProvider
       const content = await this.snapshotManager.getSnapshotFileContentPublic(
         snapshotId,
         relativePath,
-        forIndexing, // Pass the forIndexing flag
       );
 
       if (content === null) {

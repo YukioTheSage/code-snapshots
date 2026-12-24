@@ -1,7 +1,12 @@
 import * as vscode from 'vscode';
 import * as path from 'path';
 
-import { SnapshotManager, Snapshot } from '../snapshotManager';
+import {
+  SnapshotManager,
+  Snapshot,
+  type SnapshotFile,
+  type SnapshotFiles,
+} from '../snapshotManager';
 import { getShowOnlyChangedFiles } from '../config';
 import { log, logVerbose } from '../logger';
 import { pathMatchesPattern } from '../utils';
@@ -396,7 +401,9 @@ export class SnapshotTreeDataProvider
    * @param snapshot The snapshot to check.
    * @returns True if the snapshot matches the file pattern, false otherwise.
    */
-  private snapshotMatchesFilePattern(snapshot: Snapshot): boolean {
+  private async snapshotMatchesFilePattern(
+    snapshot: Snapshot,
+  ): Promise<boolean> {
     const pattern = this.filterFilePattern;
     if (!pattern) {
       return true;
@@ -410,10 +417,16 @@ export class SnapshotTreeDataProvider
     }
 
     // For regular (non-selective) snapshots, check all files tracked in the snapshot
-    // This includes files that might be just references (baseSnapshotId) or deleted markers
-    return Object.keys(snapshot.files).some((filePath) =>
-      this.pathMatchesPattern(filePath, pattern),
-    );
+    // This includes files that went away with it
+    try {
+      const files = await this.snapshotManager.getSnapshotFiles(snapshot.id);
+      return Object.keys(files).some((filePath) =>
+        this.pathMatchesPattern(filePath, pattern),
+      );
+    } catch (error) {
+      log(`Could not read the files of snapshot ${snapshot.id}: ${error}`);
+      return false;
+    }
   }
 
   /**
@@ -441,7 +454,7 @@ export class SnapshotTreeDataProvider
    * @param element The parent element or undefined for the root.
    * @returns A promise resolving to an array of child SnapshotTreeItems.
    */
-  getChildren(element?: SnapshotTreeItem): Thenable<SnapshotTreeItem[]> {
+  async getChildren(element?: SnapshotTreeItem): Promise<SnapshotTreeItem[]> {
     const currentLogPrefix = `(${this.viewName} View)`;
     logVerbose(
       `${currentLogPrefix} getChildren called for element: ${
@@ -453,62 +466,21 @@ export class SnapshotTreeDataProvider
       // --- Get Children of a Snapshot Item (Files) ---
       if (element.contextValue === 'snapshotItem' && element.snapshot) {
         const snapshot = element.snapshot;
-        const allSnapshots = this.snapshotManager.getSnapshots();
-        const currentIndex = allSnapshots.findIndex(
-          (s) => s.id === snapshot.id,
-        );
-        const previousSnapshot =
-          currentIndex > 0 ? allSnapshots[currentIndex - 1] : null;
+        let files: SnapshotFiles;
+        try {
+          files = await this.snapshotManager.getSnapshotFiles(snapshot.id);
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          log(`Could not read the files of ${snapshot.id}: ${message}`);
+          return [createEmptyStateItem('Could not read the files', message)];
+        }
 
-        const allFileEntries = Object.entries(snapshot.files || {});
         const fileItems: SnapshotTreeItem[] = [];
-        const initialFileCount = allFileEntries.length;
-
-        logVerbose(
-          `${currentLogPrefix} Processing ${initialFileCount} file entries for snapshot ${snapshot.id}. showOnlyChangedFiles=${this.showOnlyChangedFiles}`,
-        );
-
-        for (const [relativePath, fileData] of allFileEntries) {
-          let changeType: 'added' | 'modified' | 'deleted' | undefined;
-          let includeItem = false;
-
-          // Determine the change type relative to the previous snapshot
-          const wasDeletedInPrevious =
-            previousSnapshot?.files[relativePath]?.deleted ?? false;
-          const existedInPrevious =
-            previousSnapshot?.files[relativePath] !== undefined &&
-            !wasDeletedInPrevious;
-
-          if (fileData.deleted) {
-            // File is marked deleted in *this* snapshot
-            if (!wasDeletedInPrevious) {
-              // It was deleted *in this specific snapshot*
-              changeType = 'deleted';
-            } else {
-              // It was already deleted before, ignore unless showing all (handled below)
-              changeType = undefined; // Not a change *in this* snapshot
-            }
-          } else if (fileData.diff) {
-            // File was modified in this snapshot
-            changeType = 'modified';
-          } else if (!existedInPrevious) {
-            // File exists now but didn't exist (or was deleted) previously
-            changeType = 'added';
-          } else {
-            // File existed previously and has no diff -> Unchanged
-            changeType = undefined;
-          }
-
-          // Decide whether to include this file in the tree view
-          if (this.showOnlyChangedFiles) {
-            // Include only if it was added, modified, or deleted *in this snapshot*
-            includeItem = changeType !== undefined;
-          } else {
-            // Include if it's NOT marked deleted in this snapshot OR if it was deleted *in this snapshot*
-            includeItem = !fileData.deleted || changeType === 'deleted';
-          }
-
-          if (includeItem) {
+        for (const [relativePath, file] of Object.entries(files)) {
+          const changeType =
+            file.status === 'unchanged' ? undefined : file.status;
+          if (changeType || !this.showOnlyChangedFiles) {
             fileItems.push(
               new SnapshotTreeItem(
                 snapshot,
@@ -518,14 +490,15 @@ export class SnapshotTreeDataProvider
                 undefined, // groupName
                 undefined, // groupSnapshots
                 undefined, // filterInfo
-                changeType, // Pass calculated change type
+                changeType,
+                file,
               ),
             );
           }
         }
 
         logVerbose(
-          `${currentLogPrefix} Included ${fileItems.length} file items (from ${initialFileCount} entries) for snapshot ${snapshot.id}`,
+          `${currentLogPrefix} Showing ${fileItems.length} files of snapshot ${snapshot.id}`,
         );
 
         // Sort files: added, modified, deleted, then alphabetically
@@ -547,7 +520,7 @@ export class SnapshotTreeDataProvider
           );
         });
 
-        return Promise.resolve(fileItems);
+        return fileItems;
       }
 
       // --- Get Children of a Group Item (Snapshots) ---
@@ -569,14 +542,14 @@ export class SnapshotTreeDataProvider
         logVerbose(
           `${currentLogPrefix} Returning ${snapshotItems.length} snapshot children for group ${element.groupName}`,
         );
-        return Promise.resolve(snapshotItems);
+        return snapshotItems;
       }
 
       // --- No Children for File Items or Unknown ---
       logVerbose(
         `${currentLogPrefix} Element is a file or unknown type, returning no children.`,
       );
-      return Promise.resolve([]);
+      return [];
     } else {
       // --- Get Root Elements (Groups) ---
       let snapshots = this.snapshotManager.getSnapshots();
@@ -629,12 +602,17 @@ export class SnapshotTreeDataProvider
           !this.filterFavoritesOnly || snapshot.isFavorite === true;
         if (!matchesFavorite) return false;
 
-        // File pattern filtering
-        const matchesFilePattern = this.snapshotMatchesFilePattern(snapshot);
-        if (!matchesFilePattern) return false;
-
-        return true; // Passed all filters for this provider instance
+        return true;
       });
+      // Last, and only for what is left: this one reads file lists
+      if (this.filterFilePattern) {
+        const matches = await Promise.all(
+          snapshots.map((snapshot) =>
+            this.snapshotMatchesFilePattern(snapshot),
+          ),
+        );
+        snapshots = snapshots.filter((_, index) => matches[index]);
+      }
       logVerbose(
         `${currentLogPrefix} Filtered to ${snapshots.length} snapshots after user filters (from ${countBeforeUserFilters}).`,
       );
@@ -677,26 +655,26 @@ export class SnapshotTreeDataProvider
         // a non-zero value here means the user's filters are what emptied the
         // view -- not that the view has nothing of its own kind to show.
         if (countBeforeUserFilters > 0) {
-          return Promise.resolve([
+          return [
             createEmptyStateItem(
               'No snapshots match the active filters',
               `${this.getActiveFiltersDescription()}. Use "Snapshots: Clear All Filters" to reset.`,
             ),
-          ]);
+          ];
         }
 
         const isAutoView = this.snapshotTypeFilter === SnapshotType.AUTO;
-        return Promise.resolve([
+        return [
           createEmptyStateItem(
             isAutoView ? 'No auto snapshots yet' : 'No snapshots yet',
             isAutoView
               ? 'Auto snapshots come from the autoSnapshotInterval setting and from auto-snapshot rules.'
               : 'Take a snapshot with Ctrl+Alt+S.',
           ),
-        ]);
+        ];
       }
 
-      return Promise.resolve(groupItems);
+      return groupItems;
     }
   }
 }
@@ -731,6 +709,7 @@ export class SnapshotTreeItem extends vscode.TreeItem {
     groupSnapshots?: Snapshot[],
     filterInfo?: string, // Passed for group items to display filter status
     changeType?: 'added' | 'modified' | 'deleted',
+    file?: SnapshotFile,
   ) {
     // --- Variable Declaration ---
     let label: string;
@@ -855,17 +834,9 @@ export class SnapshotTreeItem extends vscode.TreeItem {
       fileTooltip.appendMarkdown(
         `*(Taken: ${new Date(snapshot.timestamp).toLocaleString()})*\n\n`,
       );
-      // Add diff summary if available
-      const diffText = snapshot.files[relativePath]?.diff;
-      if (diffText) {
-        const plusCount = diffText
-          .split('\n')
-          .filter((l) => /^\+[^+]/.test(l)).length;
-        const minusCount = diffText
-          .split('\n')
-          .filter((l) => /^-[^-]/.test(l)).length;
+      if (file?.linesAdded !== undefined && changeType === 'modified') {
         fileTooltip.appendMarkdown(
-          `**Diff:** +${plusCount}/-${minusCount} lines\n\n`,
+          `**Diff:** +${file.linesAdded}/-${file.linesRemoved ?? 0} lines\n\n`,
         );
       }
       // Display change status clearly
@@ -1006,7 +977,7 @@ export class SnapshotTreeItem extends vscode.TreeItem {
       }
       if (unrecoverable.length > 0) {
         snapshotTooltip.appendMarkdown(
-          `\n$(warning) **${unrecoverable.length} file(s) in this snapshot cannot be restored** — their history is incomplete. Affected paths are listed when you restore or compare.\n\n`,
+          `\n$(warning) **${unrecoverable.length} file(s) in this snapshot cannot be restored** — their content is damaged, as the last diagnostics found.\n\n`,
         );
       }
       snapshotTooltip.appendMarkdown(

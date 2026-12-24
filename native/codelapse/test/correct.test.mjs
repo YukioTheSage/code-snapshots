@@ -343,6 +343,23 @@ correct(
   { onlyOdin: true },
 );
 
+correct(
+  16,
+  'how a running VS Code is reached is not saved',
+  (w) => {
+    w.write('a.txt', 'a');
+    w.write('.vscode/settings.json', '{}');
+    w.write('.vscode/codelapse-connection.json', 'old');
+    const id = w.create();
+    w.write('a.txt', 'b');
+    w.write('.vscode/codelapse-connection.json', 'new');
+    w.restore(id);
+    assert.equal(w.read('a.txt'), 'a');
+    assert.equal(w.read('.vscode/codelapse-connection.json'), 'new');
+  },
+  { onlyOdin: true },
+);
+
 correct(17, 'every snapshot after a deletion knows about it', (w) => {
   w.write('a.txt', 'a');
   w.write('b.txt', 'b');

@@ -22,7 +22,7 @@ find_connection_file :: proc(folder: string) -> (value: Json_Value, found: bool)
 	LEVELS :: 5
 	dir := folder
 	for _ in 0 ..< LEVELS {
-		data, _, err := fs_read(join_path(dir, ".vscode/codelapse-connection.json"))
+		data, _, err := fs_read(join_path(dir, CONNECTION_FILE))
 		if err == .None {
 			if parsed, json_err := json_parse(string(data)); json_err == nil && parsed.kind == .Object {
 				return parsed, true

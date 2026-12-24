@@ -407,6 +407,9 @@ read_old_entry :: proc(name: string, value: Json_Value) -> (entry: Old_Entry) {
 			entry.problem = "its path cannot be used on this computer"
 		}
 	}
+	if entry.path == CONNECTION_FILE {
+		entry.problem = "it was only good while that VS Code ran"
+	}
 	deleted, _ := json_get(value, "deleted")
 	entry.deleted = deleted.kind == .True
 	content, _ := json_get(value, "content")

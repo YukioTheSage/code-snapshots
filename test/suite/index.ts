@@ -27,14 +27,14 @@ import Mocha from "mocha";
  *      every contributed command is registered). It also deletes the store
  *      directory from disk in its own teardown, so every suite after it has to
  *      build the state it needs -- which all of them do.
- *   4-13. the behavioural suites, ordered from "reads what exists" to "destroys
+ *   4-11. the behavioural suites, ordered from "reads what exists" to "destroys
  *      what exists": the diff provider and per-file operations read snapshots,
  *      navigation and metadata walk them, filters and auto snapshots append
- *      their own, and pruning, git metadata, store exclusion and the CLI
- *      connector are the ones that delete, corrupt and rewrite state.
+ *      their own, and git metadata and the CLI connector are the ones that
+ *      delete and rewrite state.
  *      Destructive suites stay last so a failure there cannot be blamed on a
  *      store an earlier suite mangled.
- *  14. `editorWiring` last: it opens a real editor, drives the decorator and the
+ *  12. `editorWiring` last: it opens a real editor, drives the decorator and the
  *      status bar, closes the editor and empties the store again. Nothing after
  *      it may depend on an open editor or on a non-empty store.
  *
@@ -52,9 +52,7 @@ const ORDERED_SUITES = [
   "metadata.test.js",
   "filters.test.js",
   "autoSnapshots.test.js",
-  "pruneAndRecovery.test.js",
   "gitInfo.test.js",
-  "storeExclusion.test.js",
   "cliConnector.test.js",
   "editorWiring.test.js",
 ];

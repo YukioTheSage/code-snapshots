@@ -370,10 +370,9 @@ suite("editor wiring", function () {
     manager.getSnapshotFileContentPublic = async function (
       id: string,
       rel: string,
-      forIndexing?: boolean,
     ): Promise<string | null> {
       calls.push({ id, rel });
-      return original.call(manager, id, rel, forIndexing);
+      return original.call(manager, id, rel);
     };
     return {
       calls,

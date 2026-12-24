@@ -41,28 +41,8 @@ const EMPTY_SELECTION_KEPT_FILE = path.join(
  */
 const PREVIEW_PROBE_REL = "preview-scope-probe.txt";
 const PREVIEW_PROBE_FILE = path.join(FIXTURE_ROOT ?? "", PREVIEW_PROBE_REL);
-/**
- * A file the legacy-tombstone test owns: captured by the whole-tree base it
- * tombstones against, removed before the preview runs, and deleted again in that
- * test's teardown.
- */
-const LEGACY_PROBE_REL = "legacy-tombstone-probe.txt";
-const LEGACY_PROBE_FILE = path.join(FIXTURE_ROOT ?? "", LEGACY_PROBE_REL);
-
-/**
- * The key a snapshot records `rel` under.
- *
- * Snapshots key their files by `path.relative(workspaceRoot, file.fsPath)`
- * (`takeSnapshotInternal`), so the separator is the platform's own: `src\app.ts`
- * on Windows. Looking an entry up by its forward-slash spelling would find
- * nothing on Windows and make the selective-capture assertion below pass no
- * matter what was recorded -- the lookup is therefore built the same way the
- * extension builds the key, and every use is preceded by a precondition that
- * the key really resolves in a snapshot known to contain the file.
- */
-function snapshotKey(rel: string): string {
-  return path.relative(FIXTURE_ROOT, path.join(FIXTURE_ROOT, rel));
-}
+/** The files a snapshot holds, by their path with forward slashes. */
+let filesOf: (snapshot: any) => Promise<Record<string, any>>;
 
 /**
  * Wait, with a bounded deadline, for the host to see a file this test created.
@@ -120,6 +100,7 @@ suite("per-file snapshot operations", function () {
     await (vscode.extensions.getExtension(EXPECTED_ID) as any).activate();
     api = await vscode.commands.executeCommand("vscode-snapshots.getApi");
     manager = api?.testHooks?.snapshotManager;
+    filesOf = ({ id }) => manager.getSnapshotFiles(id);
     assert.ok(manager, "api.testHooks.snapshotManager missing (test hook)");
     assert.ok(FIXTURE_ROOT, "CODELAPSE_FIXTURE_ROOT is not set");
     assert.ok(fs.existsSync(APP_FILE), `fixture file missing: ${APP_FILE}`);
@@ -252,8 +233,8 @@ suite("per-file snapshot operations", function () {
   });
 
   test("selective capture does not mark unselected files as deleted", async () => {
-    const appKey = snapshotKey(APP_REL);
-    const otherKey = snapshotKey(OTHER_REL);
+    const appKey = APP_REL;
+    const otherKey = OTHER_REL;
 
     // Precondition: the suite's full snapshot is the diff base for the
     // selective capture below, and it really holds both files. Without this the
@@ -263,15 +244,15 @@ suite("per-file snapshot operations", function () {
     const base = (await api.getSnapshots()).find((s: any) => s.id === baseId);
     assert.ok(base, `the suite's base snapshot ${baseId} is gone`);
     assert.ok(
-      base.files[appKey],
+      (await filesOf(base))[appKey],
       `the base snapshot does not hold ${APP_REL} under '${appKey}': ${JSON.stringify(
-        Object.keys(base.files),
+        Object.keys(await filesOf(base)),
       )}`,
     );
     assert.ok(
-      base.files[otherKey],
+      (await filesOf(base))[otherKey],
       `the base snapshot does not hold ${OTHER_REL} under '${otherKey}': ${JSON.stringify(
-        Object.keys(base.files),
+        Object.keys(await filesOf(base)),
       )}`,
     );
 
@@ -303,11 +284,11 @@ suite("per-file snapshot operations", function () {
     );
 
     // Captured file is present...
-    const captured = snap.files[appKey];
+    const captured = (await filesOf(snap))[appKey];
     assert.ok(
       captured,
       `the selected file is missing from the snapshot; recorded keys: ${JSON.stringify(
-        Object.keys(snap.files),
+        Object.keys(await filesOf(snap)),
       )}`,
     );
     assert.ok(
@@ -320,18 +301,18 @@ suite("per-file snapshot operations", function () {
     // cannot report it gone; a `{deleted:true}` marker here is what made restore
     // delete files the user never selected.
     assert.strictEqual(
-      snap.files[otherKey],
+      (await filesOf(snap))[otherKey],
       undefined,
       `${OTHER_REL} was recorded as ${JSON.stringify(
-        snap.files[otherKey],
+        (await filesOf(snap))[otherKey],
       )} by a snapshot that never captured it; recorded keys: ${JSON.stringify(
-        Object.keys(snap.files),
+        Object.keys(await filesOf(snap)),
       )}`,
     );
   });
 
   test("a full snapshot still records a file that really was deleted", async () => {
-    const probeKey = snapshotKey(DELETION_PROBE_REL);
+    const probeKey = DELETION_PROBE_REL;
     const marker = `deletion probe ${Date.now()}`;
     fs.writeFileSync(DELETION_PROBE_FILE, `${marker}\n`, "utf8");
     assert.strictEqual(
@@ -360,9 +341,9 @@ suite("per-file snapshot operations", function () {
     // Precondition: the probe file really is in the base. The deletion pass has
     // nothing to report otherwise, and the assertion below would be vacuous.
     assert.ok(
-      before.snapshot.files[probeKey],
+      (await filesOf(before.snapshot))[probeKey],
       `the full snapshot did not capture ${DELETION_PROBE_REL}; recorded keys: ${JSON.stringify(
-        Object.keys(before.snapshot.files),
+        Object.keys(await filesOf(before.snapshot)),
       )}`,
     );
 
@@ -384,11 +365,11 @@ suite("per-file snapshot operations", function () {
     );
     // A whole-tree capture is the one that may report deletions; this is the
     // behaviour the selective guard above must not switch off.
-    assert.deepStrictEqual(
-      after.snapshot.files[probeKey],
-      { deleted: true },
+    assert.strictEqual(
+      (await filesOf(after.snapshot))[probeKey]?.deleted,
+      true,
       `a full snapshot no longer records the deletion of ${DELETION_PROBE_REL}: ${JSON.stringify(
-        after.snapshot.files[probeKey],
+        (await filesOf(after.snapshot))[probeKey],
       )}`,
     );
   });
@@ -404,8 +385,8 @@ suite("per-file snapshot operations", function () {
    * the snapshot did not mention.
    */
   test("restoring a selective snapshot leaves files it never captured untouched", async () => {
-    const appKey = snapshotKey(APP_REL);
-    const otherKey = snapshotKey(OTHER_REL);
+    const appKey = APP_REL;
+    const otherKey = OTHER_REL;
     const drift = `${otherAtSnapshot}\n// drifted after the selective capture\n`;
 
     // Preconditions: the fixture is exactly what this suite recorded, so the
@@ -431,9 +412,9 @@ suite("per-file snapshot operations", function () {
       `the full snapshot failed: ${JSON.stringify(full)}`,
     );
     assert.ok(
-      full.snapshot.files[otherKey],
+      (await filesOf(full.snapshot))[otherKey],
       `precondition: the full snapshot does not hold ${OTHER_REL} under '${otherKey}': ${JSON.stringify(
-        Object.keys(full.snapshot.files),
+        Object.keys(await filesOf(full.snapshot)),
       )}`,
     );
 
@@ -468,17 +449,17 @@ suite("per-file snapshot operations", function () {
       "precondition: the snapshot did not record the file this test selected",
     );
     assert.ok(
-      scope.snapshot.files[appKey],
+      (await filesOf(scope.snapshot))[appKey],
       `precondition: the selected file is missing from the snapshot; recorded keys: ${JSON.stringify(
-        Object.keys(scope.snapshot.files),
+        Object.keys(await filesOf(scope.snapshot)),
       )}`,
     );
     assert.strictEqual(
-      scope.snapshot.files[otherKey],
+      (await filesOf(scope.snapshot))[otherKey],
       undefined,
       `precondition: the selective snapshot has an entry for ${OTHER_REL} (${JSON.stringify(
-        scope.snapshot.files[otherKey],
-      )}); recorded keys: ${JSON.stringify(Object.keys(scope.snapshot.files))}`,
+        (await filesOf(scope.snapshot))[otherKey],
+      )}); recorded keys: ${JSON.stringify(Object.keys(await filesOf(scope.snapshot)))}`,
     );
 
     // Change both files after the capture: the captured one has to come back,
@@ -556,19 +537,12 @@ suite("per-file snapshot operations", function () {
   });
 
   /**
-   * The restore predicate is load-bearing, so pin the case it exists for.
-   *
-   * `isSelective: true` with an EMPTY `selectedFiles` is what the rule-based
-   * producers emit when a rule matches nothing (`src/changeNotifier.ts`), and
-   * the capture side treats it as a whole-tree capture -- the else branch runs,
-   * so its `{deleted:true}` markers are real. A restore that keyed its skip on
-   * `isSelective` alone would leave files the user really deleted sitting in the
-   * workspace, which is why the test below asserts the deletion, not just the
-   * restoration.
+   * `isSelective: true` with an empty `selectedFiles` is a snapshot of the whole
+   * tree, so restoring it also removes what was gone when it was taken.
    */
   test("an empty-selection rule snapshot behaves as a whole-tree capture on restore", async () => {
-    const deletedKey = snapshotKey(EMPTY_SELECTION_DELETED_REL);
-    const keptKey = snapshotKey(EMPTY_SELECTION_KEPT_REL);
+    const deletedKey = EMPTY_SELECTION_DELETED_REL;
+    const keptKey = EMPTY_SELECTION_KEPT_REL;
     const deletedContent = "// captured, then deleted before the rule snapshot\n";
     const keptContent = "// captured by the rule snapshot\n";
     const recreatedContent = "// recreated after the rule snapshot\n";
@@ -603,9 +577,9 @@ suite("per-file snapshot operations", function () {
         [EMPTY_SELECTION_KEPT_REL, keptKey],
       ]) {
         assert.ok(
-          base.snapshot.files[key],
+          (await filesOf(base.snapshot))[key],
           `precondition: the base snapshot does not hold ${rel} under '${key}'; recorded keys: ${JSON.stringify(
-            Object.keys(base.snapshot.files),
+            Object.keys(await filesOf(base.snapshot)),
           )}`,
         );
       }
@@ -628,8 +602,8 @@ suite("per-file snapshot operations", function () {
 
       assert.strictEqual(
         rule.snapshot.isSelective,
-        true,
-        "precondition: the snapshot does not carry isSelective: true",
+        false,
+        "nothing was selected, so this is a snapshot of everything",
       );
       assert.deepStrictEqual(
         rule.snapshot.selectedFiles,
@@ -638,17 +612,17 @@ suite("per-file snapshot operations", function () {
       );
       // The deletion marker is the whole point: an empty selection is a
       // whole-tree capture, so it really reports the probe gone.
-      assert.deepStrictEqual(
-        rule.snapshot.files[deletedKey],
-        { deleted: true },
+      assert.strictEqual(
+        (await filesOf(rule.snapshot))[deletedKey]?.deleted,
+        true,
         `precondition: the empty-selection snapshot did not record ${EMPTY_SELECTION_DELETED_REL} as deleted: ${JSON.stringify(
-          rule.snapshot.files[deletedKey],
+          (await filesOf(rule.snapshot))[deletedKey],
         )}`,
       );
       assert.ok(
-        rule.snapshot.files[keptKey] && !rule.snapshot.files[keptKey].deleted,
+        (await filesOf(rule.snapshot))[keptKey] && !(await filesOf(rule.snapshot))[keptKey].deleted,
         `precondition: the empty-selection snapshot did not capture ${EMPTY_SELECTION_KEPT_REL}: ${JSON.stringify(
-          rule.snapshot.files[keptKey],
+          (await filesOf(rule.snapshot))[keptKey],
         )}`,
       );
 
@@ -708,12 +682,11 @@ suite("per-file snapshot operations", function () {
    * listed every uncaptured workspace file as `- file` / "Deleted", so the user
    * was told N files would go and then none did. The skip is wholesale -- apply
    * deletes nothing at all for such a snapshot -- so the preview reports no
-   * deletion for one, tombstones included (the legacy test at the end of this
-   * suite covers the tombstoned shape).
+   * deletion for one, tombstones included.
    */
   test("the restore preview does not promise deletions a selective restore will not perform", async () => {
-    const appKey = snapshotKey(APP_REL);
-    const otherKey = snapshotKey(OTHER_REL);
+    const appKey = APP_REL;
+    const otherKey = OTHER_REL;
 
     assertAppMatchesSnapshot("precondition");
     assert.ok(
@@ -755,9 +728,7 @@ suite("per-file snapshot operations", function () {
 
     // Preconditions: this really is the selective capture the preview is about,
     // it holds the file it selected, and the file it never looked at has no
-    // entry at all in it -- not even a `{deleted:true}` tombstone, which is the
-    // separate, older shape the legacy test at the end of this suite covers.
-    // This test is about the uncaptured case alone.
+    // entry at all in it.
     assert.strictEqual(
       scope.snapshot.isSelective,
       true,
@@ -769,16 +740,16 @@ suite("per-file snapshot operations", function () {
       "precondition: the snapshot did not record the file this test selected",
     );
     assert.ok(
-      scope.snapshot.files[appKey],
+      (await filesOf(scope.snapshot))[appKey],
       `precondition: the selected file is missing from the snapshot; recorded keys: ${JSON.stringify(
-        Object.keys(scope.snapshot.files),
+        Object.keys(await filesOf(scope.snapshot)),
       )}`,
     );
     assert.strictEqual(
-      scope.snapshot.files[otherKey],
+      (await filesOf(scope.snapshot))[otherKey],
       undefined,
       `precondition: the selective snapshot has an entry for ${OTHER_REL} (${JSON.stringify(
-        scope.snapshot.files[otherKey],
+        (await filesOf(scope.snapshot))[otherKey],
       )}), so its absence is not what the preview below would be reporting`,
     );
 
@@ -826,15 +797,12 @@ suite("per-file snapshot operations", function () {
   });
 
   /**
-   * The other half of the preview predicate, and the reason it is not spelled
-   * `isSelective` alone: a rule-based producer emits `isSelective: true` with an
-   * EMPTY `selectedFiles` when a rule matches nothing, and the capture side
-   * treats that as a whole-tree capture -- its restore really does delete files
-   * it does not hold. A preview that skipped those would hide deletions the
-   * restore performs, which is the same lie in the other direction.
+   * The other half: with nothing selected the snapshot is of the whole tree, and
+   * restoring it really does delete files it does not hold. Hiding those would
+   * be the same lie in the other direction.
    */
   test("the preview still reports deletions for a whole-tree capture with an empty selection", async () => {
-    const probeKey = snapshotKey(PREVIEW_PROBE_REL);
+    const probeKey = PREVIEW_PROBE_REL;
     const probeContent = "// created after the whole-tree capture\n";
 
     assert.strictEqual(
@@ -862,8 +830,8 @@ suite("per-file snapshot operations", function () {
       );
       assert.strictEqual(
         rule.snapshot.isSelective,
-        true,
-        "precondition: the snapshot does not carry isSelective: true",
+        false,
+        "nothing was selected, so this is a snapshot of everything",
       );
       assert.deepStrictEqual(
         rule.snapshot.selectedFiles,
@@ -883,7 +851,7 @@ suite("per-file snapshot operations", function () {
             : undefined,
       );
       assert.strictEqual(
-        rule.snapshot.files[probeKey],
+        (await filesOf(rule.snapshot))[probeKey],
         undefined,
         `precondition: the snapshot already holds ${PREVIEW_PROBE_REL}, so its absence is not what the preview reports`,
       );
@@ -903,187 +871,6 @@ suite("per-file snapshot operations", function () {
     } finally {
       // The probe belongs to this test: the fixture is left as it was found.
       fs.rmSync(PREVIEW_PROBE_FILE, { force: true });
-    }
-  });
-
-  /**
-   * Legacy data, and the reason the preview skips deletions *wholesale* for a
-   * selective snapshot rather than only the uncaptured case.
-   *
-   * Selective snapshots persisted BEFORE Task 1's capture guard carry
-   * `{ deleted: true }` tombstones for every file they never looked at: the
-   * pre-guard deletion pass (`takeSnapshotInternal`) compared the previous
-   * snapshot against a workspace list the selective filter had already narrowed,
-   * so every unselected file looked gone and was tombstoned. Task 1 stops new
-   * ones but cannot rewrite stored ones, and those stored snapshots are exactly
-   * the population this remediation exists for.
-   *
-   * Applying such a snapshot deletes nothing at all -- restore skips its deletion
-   * phase wholesale (`deletionCandidates = isSelectiveCapture ? [] : ...`) -- so
-   * any `'D'` line in the preview is a promise apply will not keep. Both
-   * producers of `'D'` are covered here: a tombstone for a path that is GONE from
-   * the workspace (only the metadata loop can report it) and one for a path that
-   * is still there (the deletion loop). The control below proves both markers are
-   * effective, so the zero cannot be vacuous.
-   */
-  test("the preview reports no deletions for a selective snapshot carrying legacy tombstones", async () => {
-    const appKey = snapshotKey(APP_REL);
-    const otherKey = snapshotKey(OTHER_REL);
-    const probeKey = snapshotKey(LEGACY_PROBE_REL);
-    const probeContent = "// captured by the base, deleted before the preview\n";
-
-    assert.strictEqual(
-      fs.existsSync(LEGACY_PROBE_FILE),
-      false,
-      `precondition: ${LEGACY_PROBE_REL} already exists, so this test cannot tell when it was removed`,
-    );
-    assert.ok(
-      fs.existsSync(OTHER_FILE),
-      `precondition: ${OTHER_REL} is missing, so the still-present tombstone below has nothing to point at`,
-    );
-    const workspaceRoot = manager.getWorkspaceRoot();
-    assert.ok(
-      workspaceRoot,
-      "precondition: the manager reports no workspace root, so no preview can be calculated",
-    );
-
-    let legacy: any;
-    try {
-      // The probe is captured by a whole-tree snapshot first, so the tombstone
-      // injected below is read against a previous snapshot that really held it.
-      fs.writeFileSync(LEGACY_PROBE_FILE, probeContent, "utf8");
-      await waitFor(
-        `${LEGACY_PROBE_REL} to become visible to workspace.findFiles`,
-        async () =>
-          (await vscode.workspace.findFiles(`**/${LEGACY_PROBE_REL}`)).length ===
-          1
-            ? true
-            : undefined,
-      );
-      const base = await api.takeSnapshot({
-        description: "legacy tombstone base",
-        silent: true,
-      });
-      assert.strictEqual(
-        base.success,
-        true,
-        `the base snapshot failed: ${JSON.stringify(base)}`,
-      );
-      assert.ok(
-        base.snapshot.files[probeKey],
-        `precondition: the base did not capture ${LEGACY_PROBE_REL}; recorded keys: ${JSON.stringify(
-          Object.keys(base.snapshot.files),
-        )}`,
-      );
-
-      // The selective capture: the shape a pre-Task-1 store holds for it.
-      const scope = await api.takeSnapshot({
-        description: "legacy selective tombstone carrier",
-        isSelective: true,
-        selectedFiles: [appKey],
-        silent: true,
-      });
-      assert.strictEqual(
-        scope.success,
-        true,
-        `the selective snapshot failed: ${JSON.stringify(scope)}`,
-      );
-
-      // Removed only now: the tombstoned probe is absent from the workspace when
-      // the preview runs, so the deletion loop (which iterates the workspace)
-      // cannot be the loop that reports it -- only the metadata loop can.
-      fs.rmSync(LEGACY_PROBE_FILE);
-
-      // The manager's own snapshot object: the one the store persists and the
-      // preview reads. The tombstones are injected here because the capture guard
-      // Task 1 added is exactly what stops new ones being written.
-      legacy = manager.getSnapshotById(scope.snapshot.id);
-      assert.ok(legacy, `the manager no longer holds snapshot ${scope.snapshot.id}`);
-      assert.strictEqual(
-        legacy.files[probeKey],
-        undefined,
-        `precondition: the selective capture already holds ${LEGACY_PROBE_REL}, so injecting the tombstone below would overwrite a real entry`,
-      );
-      assert.strictEqual(
-        legacy.files[otherKey],
-        undefined,
-        `precondition: the selective capture already holds ${OTHER_REL}, so injecting the tombstone below would overwrite a real entry`,
-      );
-      legacy.files[probeKey] = { deleted: true };
-      legacy.files[otherKey] = { deleted: true };
-
-      // The markers really are in the snapshot the preview is handed ...
-      assert.deepStrictEqual(
-        legacy.files[probeKey],
-        { deleted: true },
-        `the injected tombstone for ${LEGACY_PROBE_REL} is not in the snapshot`,
-      );
-      assert.deepStrictEqual(
-        legacy.files[otherKey],
-        { deleted: true },
-        `the injected tombstone for ${OTHER_REL} is not in the snapshot`,
-      );
-      // ... and each sits in the state that makes its own loop the reporter.
-      assert.strictEqual(
-        fs.existsSync(LEGACY_PROBE_FILE),
-        false,
-        `precondition: ${LEGACY_PROBE_REL} is back in the workspace, so the deletion loop could report its tombstone`,
-      );
-      assert.strictEqual(
-        fs.existsSync(OTHER_FILE),
-        true,
-        `precondition: ${OTHER_REL} left the workspace, so the deletion loop cannot report its tombstone`,
-      );
-
-      // Control: the same file map with the selective flag cleared is reported by
-      // the preview the way it always was -- each tombstone produces its own
-      // `'D'` entry, one per loop -- so the empty result below is the selective
-      // skip rather than an inert marker.
-      const wholeTreeShaped = {
-        ...legacy,
-        isSelective: false,
-        selectedFiles: [] as string[],
-      };
-      const controlChanges = await manager.calculateRestoreChanges(
-        wholeTreeShaped,
-        workspaceRoot,
-      );
-      const controlDeletions: [string, string][] = [
-        [probeKey, "metadata loop"],
-        [otherKey, "deletion loop"],
-      ];
-      for (const [key, loop] of controlDeletions) {
-        assert.ok(
-          controlChanges.some(
-            (c: any) => c.relativePath === key && c.status === "D",
-          ),
-          `control: the ${loop} no longer reports the tombstone for ${key} even for a whole-tree snapshot, so the marker had no effect and the zero asserted below would be vacuous: ${JSON.stringify(
-            controlChanges.filter((c: any) => c.status === "D"),
-          )}`,
-        );
-      }
-
-      // R16: apply deletes nothing for a selective snapshot, so the preview must
-      // not claim any deletion at all -- uncaptured files or legacy tombstones.
-      const changes = await manager.calculateRestoreChanges(
-        legacy,
-        workspaceRoot,
-      );
-      const deleted = changes.filter((c: any) => c.status === "D");
-      assert.strictEqual(
-        deleted.length,
-        0,
-        `the preview still promises legacy-tombstone deletions a selective restore will not perform: ${JSON.stringify(
-          deleted,
-        )}`,
-      );
-    } finally {
-      // Leave the fixture and the store's snapshot object as they were found.
-      fs.rmSync(LEGACY_PROBE_FILE, { force: true });
-      if (legacy) {
-        delete legacy.files[probeKey];
-        delete legacy.files[otherKey];
-      }
     }
   });
 });

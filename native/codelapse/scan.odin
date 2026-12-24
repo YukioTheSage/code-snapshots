@@ -144,12 +144,20 @@ scan_folders :: proc(scan: ^Scan, top: ^Folder) {
 	run_tree([]^Folder{top}, scan, threads, scan_folder)
 }
 
-// Git's own data and snapshot stores are never part of a snapshot.
-is_store_folder :: proc(scan: ^Scan, folder, name: string) -> bool {
+// How the command line reaches a running VS Code. It has a key, and is only
+// good for as long as that VS Code runs.
+CONNECTION_FILE :: ".vscode/codelapse-connection.json"
+
+// Git's own data, snapshot stores and the connection file are never part of a
+// snapshot.
+is_never_saved :: proc(scan: ^Scan, folder, name: string) -> bool {
 	if is_git_name(name) || name == ".snapshots" {
 		return true
 	}
 	path := join_path(folder, name, context.temp_allocator)
+	if path == CONNECTION_FILE {
+		return true
+	}
 	location := scan.config.location
 	return strings.equal_fold(path, location) if scan.store.case_insensitive else path == location
 }
@@ -190,7 +198,7 @@ scan_folder :: proc(scan: ^Scan, folder: ^Folder, found: ^[dynamic]^Folder) {
 	at, same := 0, 0
 	reserve(&folder.items, len(entries))
 	for entry in entries {
-		if entry.err == .Not_Found || is_store_folder(scan, folder.path, entry.name) {
+		if entry.err == .Not_Found || is_never_saved(scan, folder.path, entry.name) {
 			continue
 		}
 		is_dir := entry.stat.kind == .Dir
@@ -313,7 +321,7 @@ add_path :: proc(scan: ^Scan, path: string) {
 	parts: for name in strings.split_iterator(&rest, "/") {
 		is_last := rest == ""
 		here := join_path(folder.path, name)
-		if is_store_folder(scan, folder.path, name) {
+		if is_never_saved(scan, folder.path, name) {
 			skip(scan, path, "belongs to git or CodeLapse")
 			return
 		}

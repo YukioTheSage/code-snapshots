@@ -1,5 +1,5 @@
 import * as vscode from 'vscode';
-import { runWithConcurrencyLimit } from 'codelapse-core';
+import { runWithConcurrencyLimit } from '../utils/concurrency';
 import { log, logVerbose } from '../logger';
 import { SnapshotManager, Snapshot } from '../snapshotManager';
 import { CredentialsManager } from './credentialsManager';
@@ -916,8 +916,12 @@ export class SemanticSearchService implements vscode.Disposable {
       throw new Error(`Snapshot ${snapshotId} not found`);
     }
 
-    // Get all files in the snapshot
-    const allFiles = Object.keys(snapshot.files);
+    // Files that went away with this snapshot have nothing to index
+    const allFiles = Object.entries(
+      await this.snapshotManager.getSnapshotFiles(snapshotId),
+    )
+      .filter(([, file]) => !file.deleted)
+      .map(([filePath]) => filePath);
 
     // Gather all chunks
     const allChunks: CodeChunk[] = [];
@@ -934,39 +938,18 @@ export class SemanticSearchService implements vscode.Disposable {
 
     // Process each file
     for (const filePath of allFiles) {
-      const fileData = snapshot.files[filePath];
-
-      // Skip deleted files
-      if (fileData.deleted) {
-        continue;
-      }
-
-      // Skip binary files
-      if (fileData.isBinary) {
-        continue;
-      }
-
       try {
-        // Get file content - pass forIndexing=true to prevent opening in editor
         const content = await this.snapshotManager.getSnapshotFileContentPublic(
           snapshotId,
           filePath,
-          true, // Set forIndexing to true to prevent VS Code from showing the file
         );
 
-        if (content === null) {
-          // `snapshotStorage` answers null for its own error states --
-          // resolution depth or a cycle, a missing base, a failed patch, an
-          // unexpected state -- so a null here is "could not reconstruct", not
-          // "empty". Skipping it would let the upsert's purge run and the
-          // snapshot be marked indexed while one of its files was never
-          // embedded.
-          throw new Error('content could not be reconstructed');
-        }
-
-        if (content === '') {
-          // An empty file is legitimate and has nothing to embed.
-          logVerbose(`No content for ${filePath} in snapshot ${snapshotId}`);
+        if (!content) {
+          // Null means it is not text, such as an image. Content that is
+          // damaged is an error instead, which fails the snapshot below:
+          // skipping it would let the upsert's purge run and the snapshot be
+          // marked indexed while one of its files was never embedded.
+          logVerbose(`No text for ${filePath} in snapshot ${snapshotId}`);
           continue;
         }
 
