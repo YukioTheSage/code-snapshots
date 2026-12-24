@@ -4,9 +4,9 @@
  * Every defect this class of test exists to prevent was found in this repository:
  * CI ran `format -- --check` (which REWRITES files and exits 0, so the gate could
  * never fail), and it ran no Jest step at all. A workflow is a document like any
- * other, and nothing else in the suite reads it — so deleting a gate, or pointing one at a script
- * that does not exist, would go unnoticed until the failure it was supposed to
- * catch reached a release.
+ * other, and nothing else in the suite reads it — so deleting a gate, or pointing
+ * one at a script that does not exist, would go unnoticed until the failure it was
+ * supposed to catch reached a release.
  */
 
 import * as fs from 'fs';

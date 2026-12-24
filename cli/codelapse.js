@@ -24,7 +24,8 @@ try {
 }
 
 // Listens before it starts the program, so that no signal is missed and leaves
-// the program behind. The terminal sends Ctrl+C to both; the program decides when to end.
+// the program behind. The terminal sends Ctrl+C to both; the program decides
+// when to end.
 for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) {
   process.on(signal, () => signal !== 'SIGINT' && child.kill(signal));
 }
