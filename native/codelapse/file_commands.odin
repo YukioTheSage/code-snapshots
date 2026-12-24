@@ -403,7 +403,7 @@ run_files_restore :: proc(call: ^Call) -> Error {
 			date, _ := strings.replace_all(iso_date(now_ms()), ":", "-")
 			date, _ = strings.replace_all(date, ".", "-")
 			backup := strings.concatenate({full, ".backup-", date})
-			if err := fs_create(backup, old, stat.mode, true); err != .None {
+			if err := fs_create(backup, old, stat.mode, .Full); err != .None {
 				return errorf("Cannot keep a copy in %s: %s", backup, fs_error_text(err))
 			}
 			json_field(j, "backupPath", shown_path(backup))

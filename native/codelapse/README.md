@@ -27,6 +27,7 @@ cd native/codelapse
 odin build . -out:codelapse
 odin build . -define:CODELAPSE_TEST=true -out:codelapse-test
 CODELAPSE_TEST_BIN=codelapse-test node --test test/*.test.mjs
+odin test .
 ```
 
 | File                 | Checks                                                            |
@@ -74,6 +75,11 @@ the list of changes is written to `restore.journal`, and files are created and
 overwritten where they are, on several threads. If that fails or is cut short,
 the next command undoes it from the journal and the store, but leaves any file
 that was edited in between.
+
+Restored files are made permanent all at once at the end, just before the
+journal is removed. Until then a power cut is undone like any other stop. On
+Windows, restoring 2,000 edited files was slower when the drive confirmed each
+file on its own, and with more than 8 threads.
 
 This is faster than writing every file elsewhere and moving it into place, but
 for a moment another program can see a file that is only partly written.

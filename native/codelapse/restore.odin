@@ -728,6 +728,10 @@ has_failed :: proc(r: ^Restore) -> bool {
 	return r.err != nil
 }
 
+// Restored files only have to be permanent before restore.journal is removed.
+// Until then a power cut is undone like any other interruption.
+RESTORE_SYNC :: Sync.None when FS_CAN_SYNC_DRIVE else Sync.Batch
+
 // Creates a folder that does not exist and the files directly in it.
 create_folder :: proc(r: ^Restore, folder: New_Folder, found: ^[dynamic]New_Folder) {
 	if has_failed(r) {
@@ -773,7 +777,7 @@ write_new_file :: proc(r: ^Restore, path: string, data: []u8, state: File_State)
 	if state.kind == .Link {
 		err = fs_make_link(full, string(data))
 	} else {
-		err = fs_create(full, data, write_mode(state), !FS_CAN_SYNC_DRIVE)
+		err = fs_create(full, data, write_mode(state), RESTORE_SYNC)
 	}
 	finish_change(r, path, err)
 }
@@ -801,18 +805,24 @@ write_change :: proc(r: ^Restore, i: int) {
 		fail_restore(r, errorf("%s: %s", change.path, get_err.(string)))
 		return
 	}
+	full := join_path(r.store.workspace, change.path, context.temp_allocator)
+	if change.before.kind != .None && change.before.kind == change.after.kind && change.after.kind != .Link {
+		result, err := fs_overwrite(full, data, change.stat, RESTORE_SYNC)
+		switch result {
+		case .Done:
+			finish_change(r, change.path, err)
+			return
+		case .Changed:
+			fail_restore(r, errorf("%s was edited during the restore", change.path))
+			return
+		case .Not_Possible:
+		}
+	}
 	if !unchanged_since(r.store, change) {
 		fail_restore(r, errorf("%s was edited during the restore", change.path))
 		return
 	}
-	full := join_path(r.store.workspace, change.path, context.temp_allocator)
 	if change.before.kind != .None {
-		if change.before.kind == change.after.kind && change.after.kind != .Link {
-			if done, err := fs_overwrite(full, data, !FS_CAN_SYNC_DRIVE); done || err != .None {
-				finish_change(r, change.path, err)
-				return
-			}
-		}
 		if err := fs_remove(full); err != .None {
 			fail_restore(r, errorf("%s could not be replaced: %s", change.path, fs_error_text(err)))
 			return
@@ -841,6 +851,9 @@ sync_changes :: proc(store: ^Store, writes, deletes: []Change, created: []New_Fo
 			return errorf("The restored files could not be made permanent: %s", fs_error_text(err))
 		}
 	}
+	if err := fs_finish_batch(strings.concatenate({store.dir, "/tmp/", random_name()})); err != .None {
+		return errorf("The restored files could not be made permanent: %s", fs_error_text(err))
+	}
 	return nil
 }
 
@@ -858,7 +871,7 @@ place_file :: proc(full, staged: string, state: File_State) -> Fs_Error {
 		}
 		data, _ := fs_read(staged) or_return
 		defer delete(data)
-		fs_write(near, data, write_mode(state), true) or_return
+		fs_write(near, data, write_mode(state), .Full) or_return
 	}
 	err := fs_rename(near, full)
 	if err != .None {
@@ -968,7 +981,7 @@ undo_restore :: proc(store: ^Store, journal: ^Journal) -> Error {
 			err = make_dirs(parent_path(full))
 			if err == .None && change.before.kind != .Link {
 				staged = strings.concatenate({store.dir, "/tmp/", random_name()})
-				err = fs_write(staged, data, write_mode(change.before), true)
+				err = fs_write(staged, data, write_mode(change.before), .Full)
 			}
 			if err == .None {
 				err = place_file(full, staged, change.before)
