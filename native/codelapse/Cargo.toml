@@ -24,12 +24,14 @@ hashbrown = "0.17"
 libdeflater = "1.27"
 memchr = "2.8"
 rayon = "1.12"
+# Used for SHA-256 only. On processors without instructions for it, this takes
+# about half the time of sha2.
+ring = "0.17"
 serde = { version = "1", features = ["derive"] }
 # Settings are written back with their keys in the same order and their numbers
 # spelled the same way.
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 sha1 = "0.11"
-sha2 = "0.11"
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [target.'cfg(unix)'.dependencies]

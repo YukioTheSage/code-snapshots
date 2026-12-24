@@ -10,9 +10,10 @@ use crate::util::{crash_point, hex};
 use anyhow::{Context, Result, anyhow, bail};
 use bytemuck::{Pod, Zeroable};
 use hashbrown::{HashMap, HashSet};
-use sha2::{Digest, Sha256};
+use ring::digest::{SHA256, digest};
 use std::cell::RefCell;
 use std::fs::{File, OpenOptions};
+use std::ops::Range;
 use std::sync::{Mutex, MutexGuard};
 use xxhash_rust::xxh3::xxh3_64;
 
@@ -24,7 +25,9 @@ pub type Hash = [u8; 32];
 pub const NO_HASH: Hash = [0; 32];
 
 pub fn sha256(data: &[u8]) -> Hash {
-    Sha256::digest(data).into()
+    let mut hash = NO_HASH;
+    hash.copy_from_slice(digest(&SHA256, data).as_ref());
+    hash
 }
 
 /// The first part of a hash, for messages.
@@ -136,7 +139,9 @@ struct Pack {
     path: String,
     size: u64,
     file: File,
+    /// In order of their hashes.
     entries: Vec<PackEntry>,
+    groups: Groups,
 }
 
 impl Pack {
@@ -164,18 +169,60 @@ impl Pack {
                     && entry.stored <= tail.table_offset - entry.offset
                     && entry.codec <= DEFLATE
             });
-        good.then_some(Pack {
+        good.then(|| Pack {
             number,
             path,
             size,
             file,
+            groups: Groups::new(&entries),
             entries,
         })
     }
 
     fn find(&self, hash: &Hash) -> Option<&PackEntry> {
-        let found = self.entries.binary_search_by(|entry| entry.hash.cmp(hash));
-        found.ok().map(|i| &self.entries[i])
+        let group = &self.entries[self.groups.range(hash)];
+        group.iter().find(|entry| entry.hash == *hash)
+    }
+}
+
+/// Tells where in a sorted table to look for a hash. Hashes are spread evenly,
+/// so with as many groups as entries there is about one in each. A binary
+/// search takes several times as long, as most of its steps wait for memory.
+struct Groups {
+    /// Where each group starts, and at last where the table ends.
+    starts: Vec<u32>,
+    /// A group is what has the same first bits. This many are not looked at.
+    shift: u32,
+}
+
+impl Groups {
+    fn new(entries: &[PackEntry]) -> Groups {
+        let bits = entries.len().max(2).ilog2();
+        let mut groups = Groups {
+            starts: vec![0; (1 << bits) + 1],
+            shift: u64::BITS - bits,
+        };
+        for (i, entry) in entries.iter().enumerate() {
+            let group = groups.of(&entry.hash);
+            groups.starts[group + 1] = i as u32 + 1;
+        }
+        // An empty group starts and ends where the one before it ends.
+        let mut end = 0;
+        for start in &mut groups.starts {
+            end = end.max(*start);
+            *start = end;
+        }
+        groups
+    }
+
+    fn of(&self, hash: &Hash) -> usize {
+        let first = hash.first_chunk().expect("a hash is longer than this");
+        (u64::from_be_bytes(*first) >> self.shift) as usize
+    }
+
+    fn range(&self, hash: &Hash) -> Range<usize> {
+        let group = self.of(hash);
+        self.starts[group] as usize..self.starts[group + 1] as usize
     }
 }
 
@@ -587,6 +634,29 @@ fn read_content(file: &File, entry: &PackEntry, data: &mut Vec<u8>) -> Result<()
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn every_hash_in_a_pack_is_found() {
+        let dir = std::env::temp_dir().join(fs::temporary_name("codelapse"));
+        for count in [0, 1, 2, 3, 1000] {
+            std::fs::create_dir_all(dir.join("tmp")).unwrap();
+            std::fs::create_dir_all(dir.join("packs")).unwrap();
+            let mut objects = Objects::new(dir.to_str().unwrap());
+            let text = |i: usize| format!("content {i}").into_bytes();
+            let hashes: Vec<_> = (0..count).map(|i| objects.put(&text(i))).collect();
+            objects.finish().unwrap();
+            for (i, hash) in hashes.iter().enumerate() {
+                assert_eq!(objects.get(hash).unwrap(), text(i));
+            }
+            for i in count..count + 1000 {
+                assert!(!objects.is_stored(&sha256(&text(i))));
+            }
+            for hash in [NO_HASH, [255; 32]] {
+                assert!(!objects.is_stored(&hash));
+            }
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
+    }
 
     #[test]
     fn hashes_survive_being_written_as_text() {

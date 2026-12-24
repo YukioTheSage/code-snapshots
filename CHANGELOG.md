@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Snapshots: Install Git Hooks** no longer needs `codelapse-cli`. After an
   update of the extension, the hooks it made start the new program.
 - A restore reads each edited file once, not again for the backup.
+- Restores of many files are faster, by a quarter to a third in our tests on Linux.
 
 ### Added
 

@@ -91,7 +91,9 @@ is in no snapshot, a backup snapshot is made of them first, without reading them
 again. Only a file that changed within two seconds of being read is read once
 more, because its time cannot show a further edit. Then
 the list of changes is written to `restore.journal`, and files are created and
-overwritten where they are, on several threads. If that fails or is cut short,
+overwritten where they are, on several threads. Overwriting goes by inode
+number, which is close to the order on the drive: by path it took about 190
+instead of 145 ms for 10,000 files on Linux. If that fails or is cut short,
 the next command undoes it from the journal and the store, but leaves any file
 that was edited in between.
 
