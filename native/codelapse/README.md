@@ -139,7 +139,7 @@ names and removes nothing.
 ## Different from the Node CLI
 
 - New: `snapshot restore --dry-run` only says what would change, and `snapshot create
-  --if-changed` makes none if nothing did.
+--if-changed` makes none if nothing did.
 - `--backup` names the last snapshot, and makes no new one, if nothing changed
   since.
 - `getSnapshotFileContent` gives `null` for a file that is not text. Damaged
