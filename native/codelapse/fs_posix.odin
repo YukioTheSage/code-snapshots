@@ -18,6 +18,7 @@ foreign libc {
 when ODIN_OS == .Linux {
 	foreign libc {
 		syncfs :: proc(fd: posix.FD) -> c.int ---
+		sync_file_range :: proc(fd: posix.FD, offset, bytes: i64, flags: c.uint) -> c.int ---
 	}
 }
 
@@ -264,11 +265,23 @@ finish_file :: proc(fd: posix.FD, data: []u8, mode: u32, sync: Sync) -> (err: Fs
 }
 
 sync_open_file :: proc(fd: posix.FD, sync: Sync) -> Fs_Error {
+	when ODIN_OS == .Linux {
+		if sync == .Batch {
+			return .None if sync_file_range(fd, 0, 0, 7) == 0 else last_error()
+		}
+	}
 	return .None if posix.fsync(fd) == .OK else last_error()
 }
 
 // Every file of a batch has been synced on its own here.
 fs_finish_batch :: proc(path: string) -> Fs_Error {
+	when ODIN_OS == .Linux {
+		if tune_sync == 1 {
+			fd := posix.open(c_path(parent_path(path)), {.CLOEXEC})
+			defer posix.close(fd)
+			return .None if syncfs(fd) == 0 else last_error()
+		}
+	}
 	return .None
 }
 

@@ -113,7 +113,9 @@ restore_snapshot :: proc(store: ^Store, config: Config, target_id: string, opts:
 	if len(opts.files) > 0 || target.is_selective {
 		select_files(&r, opts.files) or_return
 	} else {
+		lap("start")
 		scan := scan_workspace(store, config, false) or_return
+		lap("scan")
 		compare_folders(&r, scan, scan.root, target.root, "") or_return
 		plan_deletes(&r) or_return
 	}
@@ -601,6 +603,9 @@ unchanged_since :: proc(store: ^Store, change: Change) -> bool {
 }
 
 apply_changes :: proc(r: ^Restore) -> Error {
+	RESTORE_SYNC = Sync(tune_sync) if !FS_CAN_SYNC_DRIVE else .None
+	lap("plan and journal")
+	defer lap("sync")
 	store := r.store
 	// Writing to the drive while files are still being created takes about
 	// half the time of doing it afterwards.
@@ -629,6 +634,7 @@ apply_changes :: proc(r: ^Restore) -> Error {
 	if err != nil {
 		return err
 	}
+	lap("write")
 	return sync_changes(store, r.writes[:], r.deletes[:], r.created[:])
 }
 
@@ -660,10 +666,10 @@ change_files :: proc(r: ^Restore) -> Error {
 	for folder in r.created {
 		make_parent(r, folder.path) or_return
 	}
-	threads := clamp(os.get_processor_core_count() * 2, 2, 8)
+	threads := (tune_threads if tune_threads > 0 else clamp(os.get_processor_core_count() * 2, 2, 8))
 	run_tree(r.created[:], r, threads, create_folder)
 	if r.err == nil {
-		run_parallel(len(r.writes), r, write_change)
+		run_parallel(len(r.writes), r, write_change, 4, tune_threads if tune_threads > 0 else 8)
 	}
 	return r.err
 }
@@ -691,7 +697,7 @@ has_failed :: proc(r: ^Restore) -> bool {
 
 // Restored files only have to be permanent before restore.journal is removed.
 // Until then a power cut is undone like any other interruption.
-RESTORE_SYNC :: Sync.None when FS_CAN_SYNC_DRIVE else Sync.Batch
+RESTORE_SYNC := Sync.None
 
 // Creates a folder that does not exist and the files directly in it.
 create_folder :: proc(r: ^Restore, folder: New_Folder, found: ^[dynamic]New_Folder) {
@@ -768,6 +774,10 @@ write_change :: proc(r: ^Restore, i: int) {
 	}
 	full := join_path(r.store.workspace, change.path, context.temp_allocator)
 	if change.before.kind != .None && change.before.kind == change.after.kind && change.after.kind != .Link {
+		if tune_reopen && !unchanged_since(r.store, change) {
+			fail_restore(r, "edited")
+			return
+		}
 		result, err := fs_overwrite(full, data, change.stat, RESTORE_SYNC)
 		switch result {
 		case .Done:
