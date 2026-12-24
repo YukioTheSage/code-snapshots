@@ -446,3 +446,5 @@ exit_now :: proc(code: int) -> ! {
 	win.TerminateProcess(win.GetCurrentProcess(), u32(code))
 	for {}
 }
+
+survive_closed_pipes :: proc() {}

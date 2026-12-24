@@ -20,14 +20,36 @@ Edit :: enum u8 {
 	Insert,
 }
 
-unified_diff :: proc(path, old, new: string) -> string {
+Line_Diff :: struct {
+	old, new:           []string,
+	// The last line has no line break. It differs from one that has.
+	old_open, new_open: bool,
+	edits:              []Edit,
+}
+
+diff_texts :: proc(old, new: string) -> (diff: Line_Diff) {
 	split :: proc(text: string) -> []string {
 		return strings.split(strings.trim_suffix(text, "\n"), "\n") if text != "" else nil
 	}
-	a, b := split(old), split(new)
-	// The last line differs when only one side ends with a line break.
-	old_open, new_open := old != "" && !strings.has_suffix(old, "\n"), new != "" && !strings.has_suffix(new, "\n")
-	edits := diff_lines(a, b, old_open, new_open)
+	diff.old, diff.new = split(old), split(new)
+	diff.old_open = old != "" && !strings.has_suffix(old, "\n")
+	diff.new_open = new != "" && !strings.has_suffix(new, "\n")
+	diff.edits = diff_lines(diff.old, diff.new, diff.old_open, diff.new_open)
+	return
+}
+
+count_changed_lines :: proc(old, new: string) -> (added, removed: i64) {
+	for edit in diff_texts(old, new).edits {
+		added += i64(edit == .Insert)
+		removed += i64(edit == .Delete)
+	}
+	return
+}
+
+unified_diff :: proc(path, old, new: string) -> string {
+	diff := diff_texts(old, new)
+	a, b, edits := diff.old, diff.new, diff.edits
+	old_open, new_open := diff.old_open, diff.new_open
 
 	out := strings.builder_make()
 	fmt.sbprintf(&out, "Index: %s\n", path)

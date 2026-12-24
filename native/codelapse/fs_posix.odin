@@ -348,3 +348,9 @@ fs_close_lock :: proc(file: Lock_File) {
 exit_now :: proc(code: int) -> ! {
 	posix._exit(c.int(code))
 }
+
+// Writing to a program that has ended gives an error instead of ending this
+// one as well.
+survive_closed_pipes :: proc() {
+	posix.signal(.SIGPIPE, auto_cast posix.SIG_IGN)
+}

@@ -319,6 +319,18 @@ collect_garbage :: proc(store: ^Store) -> Error {
 	return load_packs(store)
 }
 
+covers :: proc(snapshot: ^Snapshot, path: string) -> bool {
+	if !snapshot.is_selective {
+		return true
+	}
+	for selected in snapshot.selected_files {
+		if is_under(path, selected) {
+			return true
+		}
+	}
+	return false
+}
+
 Comparison :: struct {
 	added:     [dynamic]string,
 	deleted:   [dynamic]string,
@@ -330,17 +342,6 @@ Comparison :: struct {
 // A selective snapshot says nothing about files outside its selection, so
 // only the files both sides cover are compared.
 compare_snapshots :: proc(store: ^Store, a, b: ^Snapshot) -> (result: Comparison, err: Error) {
-	covers :: proc(snapshot: ^Snapshot, path: string) -> bool {
-		if !snapshot.is_selective {
-			return true
-		}
-		for selected in snapshot.selected_files {
-			if is_under(path, selected) {
-				return true
-			}
-		}
-		return false
-	}
 	result.from = flatten_tree(store, a.root) or_return
 	result.to = flatten_tree(store, b.root) or_return
 	for path, old in result.from {

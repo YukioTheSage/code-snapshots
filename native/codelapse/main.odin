@@ -111,6 +111,32 @@ COMMANDS := []Command {
 		{"changed-only", "", "", "Only files that changed since the snapshot before it"},
 	}, run_files_list},
 	{"files show", "", "<snapshotId> <filePath>", "Show one file from a snapshot", {}, run_files_show},
+	{"git info", "", "", "Show the branch, commit and remote", {}, run_git_info},
+	{"git branches", "", "", "List the branches", {}, run_git_branches},
+	{"git branch", "", "<name>", "Create a branch", {
+		{"checkout", "c", "", "Also switch to it"},
+	}, run_git_branch},
+	{"git checkout", "", "<name>", "Switch to a branch", {}, run_git_checkout},
+	{"git delete-branch", "", "<name>", "Delete a branch", {
+		{"force", "f", "", "Also when it is not merged"},
+	}, run_git_delete_branch},
+	{"git commit", "", "<snapshot-id>", "Make a git commit from a snapshot", {
+		{"message", "m", "message", "Commit message"},
+		{"branch", "b", "name", "Create a new branch for the commit"},
+		{"include-untracked", "u", "", "Also files git does not track yet"},
+		{"push", "p", "", "Push the commit"},
+	}, run_git_commit},
+	{"git auto-commit", "", "<operation>", "Take a snapshot before a git operation", {
+		{"description", "d", "text", "Snapshot description"},
+		{"include-untracked", "u", "", "Only recorded in the notes"},
+	}, run_git_auto_commit},
+	{"git compare", "", "<snapshot-id> <commit-hash>", "Compare a snapshot with a commit", {
+		{"files", "f", "", "Also count lines and list the files by kind of change"},
+	}, run_git_compare},
+	{"git changes", "", "", "List files that differ from the last commit", {}, run_git_changes},
+	{"git log", "", "", "List the last commits", {
+		{"limit", "l", "number", "How many (default 10)"},
+	}, run_git_log},
 	{"config get", "", "[key]", "Show the settings, or one of them", {}, run_config_get},
 	{"config set", "", "<key> <value>", "Change a setting", {}, run_config_set},
 	{"config reset", "", "[key]", "Set everything, or one setting, back to its default", {}, run_config_reset},
@@ -127,7 +153,7 @@ COMMANDS := []Command {
 }
 
 // In the Node CLI today, not here yet.
-LATER_COMMANDS := []string{"search", "git", "batch", "utility", "tag", "filter", "workspace", "auto"}
+LATER_COMMANDS := []string{"search", "batch", "utility", "tag", "filter", "workspace", "auto"}
 
 main :: proc() {
 	load_crash_settings()
@@ -206,7 +232,7 @@ parse_args :: proc(args: []string) -> (call: ^Call, early, ok: bool) {
 			}
 			continue
 		}
-		append(&words, "snapshot" if arg == "snap" && len(words) == 0 else arg)
+		append(&words, "snapshot" if arg == "snap" && len(words) == 0 else "git" if arg == "g" && len(words) == 0 else arg)
 		call.command = find_command(words[:])
 		if call.command == nil && (len(words) == 2 || !is_group(words[0])) {
 			for later in LATER_COMMANDS {
