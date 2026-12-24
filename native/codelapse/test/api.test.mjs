@@ -17,8 +17,9 @@ const api = (w, method, data) => {
 /** A running command: lines in, parsed lines out. */
 function running(t, w, ...args) {
   const [file, ...first] = w.engine.command;
-  const child = spawn(file, [...first, ...args], { cwd: w.dir });
-  t.after(() => child.kill());
+  const options = { ...w.options({}), timeout: undefined };
+  const child = spawn(file, [...first, ...args], options);
+  w.children.push(child);
   const lines = createInterface({ input: child.stdout })[
     Symbol.asyncIterator
   ]();

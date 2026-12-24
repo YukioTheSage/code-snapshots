@@ -10,6 +10,10 @@ import { today, windows, workspace } from './engine.mjs';
 
 const testBin = process.env.CODELAPSE_TEST_BIN;
 
+// Names that git quotes or reads as patterns. Windows allows fewer of them.
+const PATTERN = windows ? 'new dir/n [1].txt' : 'new dir/n [1]*.txt';
+const QUOTED = windows ? "new 'nämé'.txt" : 'new "name".txt';
+
 const env = {
   GIT_AUTHOR_NAME: 'A',
   GIT_AUTHOR_EMAIL: 'a@example.com',
@@ -60,7 +64,7 @@ const clean = (w) => assert.equal(w.git('status', '--porcelain'), '');
 function changed(w, ...more) {
   w.write('a.txt', 'one\n2\nthree\n');
   w.remove('d/b.txt');
-  w.write('new dir/n [1]*.txt', 'new\n');
+  w.write(PATTERN, 'new\n');
   const id = w.create('my changes', ...more);
   w.git('checkout', '-q', '.');
   w.git('clean', '-fdq');
@@ -126,7 +130,7 @@ check('changes lists every kind with its real name', (w) => {
   w.write('old name.txt', 'a long enough text to be found again\n');
   w.git('add', '-A');
   w.git('commit', '-q', '-m', 'second');
-  w.git('mv', 'old name.txt', 'new "name".txt');
+  w.git('mv', 'old name.txt', QUOTED);
   w.write('a.txt', 'changed');
   w.remove('d/b.txt');
   w.write('ü/ x.txt', '');
@@ -138,7 +142,7 @@ check('changes lists every kind with its real name', (w) => {
       { file: 'a.txt', status: 'modified', staged: false },
       { file: 'd/b.txt', status: 'deleted', staged: false },
       {
-        file: 'new "name".txt',
+        file: QUOTED,
         status: 'renamed',
         from: 'old name.txt',
         staged: true,
@@ -192,7 +196,7 @@ check('commit holds what the snapshot holds', (w) => {
     message: `Snapshot ${id}: my changes`,
     skipped: [
       {
-        path: 'new dir/n [1]*.txt',
+        path: PATTERN,
         reason: 'git does not track this file; use -u to include it',
       },
     ],
@@ -202,14 +206,15 @@ check('commit holds what the snapshot holds', (w) => {
   assert.equal(w.exists('d'), false);
   assert.equal(w.exists('new dir'), false);
   assert.deepEqual(w.list(), [id], 'no backup is needed');
-  assert.match(
-    fails(w, 'git', 'commit', id),
-    /only adds files git has not tracked \(new dir\/n \[1\]\*\.txt\)/,
+  assert.ok(
+    fails(w, 'git', 'commit', id).includes(
+      `only adds files git has not tracked (${PATTERN})`,
+    ),
   );
   w.ok('git', 'commit', id, '-u', '-b', 'side', '-m', '-x "quoted"\n\nbody');
   clean(w);
   assert.equal(w.git('log', '-1', '--format=%B').trim(), '-x "quoted"\n\nbody');
-  assert.equal(w.read('new dir/n [1]*.txt'), 'new\n');
+  assert.equal(w.read(PATTERN), 'new\n');
   assert.equal(w.ok('git', 'info').currentBranch, 'side');
   assert.match(fails(w, 'git', 'commit', id), /there is nothing to commit/);
 });
@@ -251,53 +256,45 @@ check('a snapshot folder git does not ignore is no unsaved work', (w) => {
   assert.equal(w.git('show', '--name-only', '--format=').trim(), 'a.txt');
 });
 
-test(
-  'a commit that fails leaves everything as it was',
-  { skip: windows },
-  (t) => {
-    const w = repository(t);
-    const id = changed(w);
-    const files = w.files();
-    const before = head(w);
-    w.write(
-      '.git/hooks/pre-commit',
-      '#!/bin/sh\necho "lint says no" >&2\nexit 1\n',
-    );
-    fs.chmodSync(w.path('.git/hooks/pre-commit'), 0o755);
-    for (const more of [[], ['-u'], ['-u', '-b', 'side']]) {
-      const error = fails(w, 'git', 'commit', id, ...more);
-      assert.match(error, /Nothing was committed .* lint says no/);
-      clean(w);
-      assert.deepEqual(w.files(), files);
-      assert.equal(head(w), before);
-      assert.deepEqual(w.ok('git', 'branches').branches, ['main']);
-      assert.equal(w.ok('git', 'info').currentBranch, 'main');
-    }
-    w.git('checkout', '-q', '--detach');
-    fails(w, 'git', 'commit', id, '-b', 'side');
-    assert.equal(w.ok('git', 'info').currentBranch, 'HEAD');
+test('a commit that fails leaves everything as it was', (t) => {
+  const w = repository(t);
+  const id = changed(w);
+  const files = w.files();
+  const before = head(w);
+  w.write(
+    '.git/hooks/pre-commit',
+    '#!/bin/sh\necho "lint says no" >&2\nexit 1\n',
+  );
+  fs.chmodSync(w.path('.git/hooks/pre-commit'), 0o755);
+  for (const more of [[], ['-u'], ['-u', '-b', 'side']]) {
+    const error = fails(w, 'git', 'commit', id, ...more);
+    assert.match(error, /Nothing was committed .* lint says no/);
+    clean(w);
+    assert.deepEqual(w.files(), files);
+    assert.equal(head(w), before);
     assert.deepEqual(w.ok('git', 'branches').branches, ['main']);
-    assert.match(fails(w, 'git', 'commit', id, '-b', 'main'), /main/);
-    clean(w);
-  },
-);
+    assert.equal(w.ok('git', 'info').currentBranch, 'main');
+  }
+  w.git('checkout', '-q', '--detach');
+  fails(w, 'git', 'commit', id, '-b', 'side');
+  assert.equal(w.ok('git', 'info').currentBranch, 'HEAD');
+  assert.deepEqual(w.ok('git', 'branches').branches, ['main']);
+  assert.match(fails(w, 'git', 'commit', id, '-b', 'main'), /main/);
+  clean(w);
+});
 
-test(
-  'a hook that takes a snapshot does not wait for the commit',
-  { skip: windows },
-  (t) => {
-    const w = repository(t);
-    const id = changed(w);
-    const [bin] = w.engine.command;
-    w.write(
-      '.git/hooks/pre-commit',
-      `#!/bin/sh\nexec "${bin}" --timeout 500 git auto-commit commit\n`,
-    );
-    fs.chmodSync(w.path('.git/hooks/pre-commit'), 0o755);
-    w.ok('git', 'commit', id);
-    clean(w);
-  },
-);
+test('a hook that takes a snapshot does not wait for the commit', (t) => {
+  const w = repository(t);
+  const id = changed(w);
+  const bin = w.engine.command[0].replaceAll('\\', '/');
+  w.write(
+    '.git/hooks/pre-commit',
+    `#!/bin/sh\nexec "${bin}" --timeout 500 git auto-commit commit\n`,
+  );
+  fs.chmodSync(w.path('.git/hooks/pre-commit'), 0o755);
+  w.ok('git', 'commit', id);
+  clean(w);
+});
 
 check('commit in a new repository and in a folder of a larger one', (w, t) => {
   const fresh = workspace(t);
@@ -350,7 +347,7 @@ check('compare names added, modified and deleted files', (w) => {
     differences: [
       { file: 'a.txt', changeType: 'modified' },
       { file: 'd/b.txt', changeType: 'deleted' },
-      { file: 'new dir/n [1]*.txt', changeType: 'added' },
+      { file: PATTERN, changeType: 'added' },
     ],
   });
   const full = w.ok('git', 'compare', id, head(w).slice(0, 8), '-f');
@@ -362,7 +359,7 @@ check('compare names added, modified and deleted files', (w) => {
   });
   assert.equal(full.differences[1].linesRemoved, 1);
   assert.deepEqual(full.fileChanges, {
-    added: ['new dir/n [1]*.txt'],
+    added: [PATTERN],
     modified: ['a.txt'],
     deleted: ['d/b.txt'],
   });

@@ -60,18 +60,36 @@ export function whileBlocked(full, what, body) {
   }
 }
 
+/** The settings of whoever runs the tests must not change what they see. */
+const cleanEnv = Object.fromEntries(
+  Object.entries(process.env).filter(
+    ([name]) => name !== 'GEMINI_API_KEY' && !name.startsWith('CODELAPSE_'),
+  ),
+);
+
 export function workspace(t, engine = program) {
   const dir = fs.realpathSync(
     fs.mkdtempSync(path.join(os.tmpdir(), 'codelapse-test-')),
   );
-  t.after(() => {
+  const w = new Workspace(dir, engine);
+  t.after(async () => {
+    // Windows does not delete a folder that a program still runs in.
+    await Promise.all(w.children.map(stop));
     if (!windows) {
       spawnSync('chmod', ['-R', 'u+rwX', dir]);
     }
     fs.rmSync(dir, { recursive: true, force: true });
   });
   fs.writeFileSync(path.join(dir, 'package.json'), '{}\n');
-  return new Workspace(dir, engine);
+  return w;
+}
+
+async function stop(child) {
+  if (child.exitCode === null && child.signalCode === null) {
+    const gone = new Promise((resolve) => child.once('exit', resolve));
+    child.kill();
+    await gone;
+  }
 }
 
 class Workspace {
@@ -79,6 +97,8 @@ class Workspace {
     this.dir = dir;
     this.engine = engine;
     this.env = {};
+    /** Programs to stop when the test ends. */
+    this.children = [];
   }
 
   path(rel) {
@@ -139,7 +159,7 @@ class Workspace {
       // Today's core can hang on text with old line endings.
       timeout: 15_000,
       killSignal: 'SIGKILL',
-      env: { ...process.env, ...this.env, ...env },
+      env: { ...cleanEnv, ...this.env, ...env },
     };
   }
 
