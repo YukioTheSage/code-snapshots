@@ -187,7 +187,7 @@ impl Undo<'_> {
         } else {
             let staged = fs::temporary_name(&self.store.tmp_dir());
             fs::write(&staged, data, state.write_mode(), Sync::Full)?;
-            match fs::rename(&staged, full) {
+            match fs::rename(&staged, full, Sync::Full) {
                 Err(fs::Error::CrossDevice) => {
                     let _ = fs::remove(&staged);
                     fs::write(&near, data, state.write_mode(), Sync::Full)?;
@@ -195,7 +195,7 @@ impl Undo<'_> {
                 other => return other,
             }
         }
-        fs::rename(&near, full).inspect_err(|_| {
+        fs::rename(&near, full, Sync::Full).inspect_err(|_| {
             let _ = fs::remove(&near);
         })
     }

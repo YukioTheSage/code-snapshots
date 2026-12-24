@@ -125,7 +125,7 @@ fn finish(
     store.save_record(snapshot.clone())?;
 
     // The snapshot is safe from here on, so what follows can only warn.
-    if let Err(err) = store.set_current(Current::from(&snapshot)) {
+    if let Err(err) = store.set_current_soon(Current::from(&snapshot)) {
         warn(format!("Warning: {err:#}"));
     }
     scan.save_manifest(store);

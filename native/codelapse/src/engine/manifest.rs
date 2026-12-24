@@ -184,7 +184,7 @@ impl Manifest {
         let tmp = fs::temporary_name(&store.tmp_dir());
         let written = fs::write(&tmp, &data, Mode::File, Sync::None);
         if written
-            .and_then(|()| fs::rename(&tmp, &store.path("manifest")))
+            .and_then(|()| fs::rename(&tmp, &store.path("manifest"), Sync::None))
             .is_err()
         {
             let _ = fs::remove(&tmp);

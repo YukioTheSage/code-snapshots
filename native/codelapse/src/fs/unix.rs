@@ -192,7 +192,8 @@ pub fn make_link(path: &str, target: &[u8]) -> Result<()> {
     Ok(sys::symlink(target, path)?)
 }
 
-pub fn rename(from: &str, to: &str) -> Result<()> {
+/// sync_dir makes the new name permanent.
+pub fn rename(from: &str, to: &str, _sync: Sync) -> Result<()> {
     Ok(sys::rename(from, to)?)
 }
 

@@ -6,7 +6,7 @@
 //! Git runs none for a fast-forward merge, and none with --no-verify.
 
 use crate::cli::call::{Call, Reply};
-use crate::fs::{self, Mode};
+use crate::fs::{self, Mode, Sync};
 use crate::git::{git, prefix};
 use crate::path::{from_system, is_full, join};
 use anyhow::{Context, Result, bail};
@@ -157,5 +157,5 @@ pub fn run_uninstall(call: &Call) -> Result<Reply> {
 }
 
 fn rename(from: &str, to: &str) -> Result<()> {
-    fs::rename(from, to).with_context(|| format!("Cannot rename {from}"))
+    fs::rename(from, to, Sync::Full).with_context(|| format!("Cannot rename {from}"))
 }

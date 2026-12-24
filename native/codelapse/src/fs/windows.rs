@@ -374,9 +374,14 @@ fn clear_read_only(path: &Path) {
     }
 }
 
-pub fn rename(from: &str, to: &str) -> Result<()> {
+/// With Sync::Full the new name is permanent once this returns.
+pub fn rename(from: &str, to: &str, sync: Sync) -> Result<()> {
     let target = system_path(to);
     let (from, to) = (wide(&system_path(from)), wide(&target));
+    let through = match sync {
+        Sync::Full => MOVEFILE_WRITE_THROUGH,
+        Sync::None | Sync::Batch => 0,
+    };
     retry(|| {
         // std does not write the new name through to the drive.
         // SAFETY: both are texts that end in a zero and outlive the call.
@@ -384,7 +389,7 @@ pub fn rename(from: &str, to: &str) -> Result<()> {
             MoveFileExW(
                 from.as_ptr(),
                 to.as_ptr(),
-                MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH,
+                MOVEFILE_REPLACE_EXISTING | through,
             )
         };
         if ok != 0 {

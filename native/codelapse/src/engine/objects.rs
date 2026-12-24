@@ -4,7 +4,7 @@
 //! Each ends in a table of what it holds, sorted by hash, so looking something
 //! up needs no index of its own.
 
-use crate::fs::{self, read_exactly_at, write_all_at};
+use crate::fs::{self, Sync, read_exactly_at, write_all_at};
 use crate::path::{base_name, join};
 use crate::util::{crash_point, hex};
 use anyhow::{Context, Result, anyhow, bail};
@@ -473,7 +473,7 @@ impl Objects {
         let damaged = damaged.filter_map(|path| pack_number(base_name(path)));
         let number = used.chain(damaged).max().unwrap_or(0) + 1;
         let path = format!("{}/{number:08}.pack", self.dir);
-        fs::rename(&tmp, &path)?;
+        fs::rename(&tmp, &path, Sync::Full)?;
         crash_point();
         fs::sync_dir(&self.dir)?;
         let pack = Pack::load(number, path.clone())

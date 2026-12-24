@@ -3,7 +3,7 @@
 
 use super::objects::Stored;
 use super::{Kind, Snapshot, Store, TreeEntry};
-use crate::fs;
+use crate::fs::{self, Sync};
 use crate::path::parent;
 use anyhow::{Context, Result, bail};
 use chrono::{DateTime, Datelike, Timelike};
@@ -26,7 +26,7 @@ pub fn write_zip(store: &Store, snapshot: &Snapshot, full: &str) -> Result<u64> 
     let written = Zip::new(file, snapshot.timestamp)
         .write(store, snapshot)
         .and_then(|size| {
-            fs::rename(&tmp, full).with_context(|| format!("Cannot write {full}"))?;
+            fs::rename(&tmp, full, Sync::Full).with_context(|| format!("Cannot write {full}"))?;
             Ok(size)
         });
     if written.is_err() {

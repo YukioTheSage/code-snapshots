@@ -360,6 +360,16 @@ impl Store {
         Ok(())
     }
 
+    /// After a save. A power cut may lose this, and then only the snapshot before
+    /// it is shown as the current one, so the save does not wait for the drive.
+    pub fn set_current_soon(&mut self, current: Current) -> Result<()> {
+        let data = serde_json::to_vec(&current)?;
+        fs::write_soon(&self.path("current"), &data, &self.tmp_dir(), Mode::File)
+            .context("Cannot save the current position")?;
+        self.current = current;
+        Ok(())
+    }
+
     /// Back to the state before there was a first position.
     pub fn clear_current(&mut self) {
         let _ = fs::remove(&self.path("current"));

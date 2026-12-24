@@ -196,17 +196,26 @@ pub fn make_dirs(path: &str) -> Result<()> {
 /// Writes a small file so that a reader sees the old or the new version, never
 /// a mix, and the new version survives a power cut.
 pub fn write_safely(path: &str, data: &[u8], tmp_dir: &str, mode: Mode) -> Result<()> {
+    replace(path, data, tmp_dir, mode, Sync::Full)?;
+    crash_point();
+    sync_dir(parent(path))
+}
+
+/// The same, but a power cut soon after can bring the old version back.
+pub fn write_soon(path: &str, data: &[u8], tmp_dir: &str, mode: Mode) -> Result<()> {
+    replace(path, data, tmp_dir, mode, Sync::Batch)
+}
+
+fn replace(path: &str, data: &[u8], tmp_dir: &str, mode: Mode, sync: Sync) -> Result<()> {
     let tmp = temporary_name(tmp_dir);
-    let written = write(&tmp, data, mode, Sync::Full).and_then(|()| {
+    let written = write(&tmp, data, mode, sync).and_then(|()| {
         crash_point();
-        rename(&tmp, path)
+        rename(&tmp, path, sync)
     });
     if written.is_err() {
         let _ = remove(&tmp);
-        return written;
     }
-    crash_point();
-    sync_dir(parent(path))
+    written
 }
 
 /// A new name in dir for a file that is not finished yet.
