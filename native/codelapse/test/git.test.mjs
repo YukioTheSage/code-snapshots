@@ -2,6 +2,7 @@
 
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -378,33 +379,29 @@ check('compare sees what is really different', (w) => {
   w.write('photo.bin', Buffer.from([0, 1, 2, 255]));
   w.write('lines.txt', 'a\nb\n');
   w.write('build.log', 'kept in git by force');
-  const lfs = 'the real file';
-  w.write('large.dat', lfs);
+  w.write('large.dat', 'the real file');
   w.git('add', '-A');
   w.git('add', '-f', 'build.log');
+  // What git keeps for a file that is in LFS.
+  const hash = createHash('sha256').update('the real file').digest('hex');
   const note = execFileSync('git', ['hash-object', '-w', '--stdin'], {
     cwd: w.dir,
-    input:
-      'version https://git-lfs.github.com/spec/v1\noid sha256:' +
-      '02f86adb0f0dca24bb30f5cda1ba8a6dcea7ecd6bd0d6ad42e40a9a19e0b0dcd' +
-      '\nsize 13\n',
+    input: `version https://git-lfs.github.com/spec/v1\noid sha256:${hash}\nsize 13\n`,
     encoding: 'utf8',
   }).trim();
   w.git('update-index', '--cacheinfo', `100644,${note},large.dat`);
   w.git('commit', '-q', '-m', 'second');
   w.write('lines.txt', 'a\r\nb\r\n');
   const id = w.create();
-  // large.dat holds something else than the note says.
-  assert.deepEqual(
-    w.ok('git', 'compare', id, head(w)).differences.map((d) => d.file),
-    ['large.dat'],
-  );
+  assert.deepEqual(w.ok('git', 'compare', id, head(w)).differences, []);
   w.write('photo.bin', Buffer.from([0, 1, 2, 254]));
+  w.write('large.dat', 'another file');
   const { differences } = w.ok('git', 'compare', w.create(), head(w), '-f');
-  assert.deepEqual(differences[1], {
-    file: 'photo.bin',
-    changeType: 'modified',
-  });
+  assert.deepEqual(
+    differences.map((d) => d.file),
+    ['large.dat', 'photo.bin'],
+  );
+  assert.equal(differences[1].linesAdded, undefined);
 });
 
 test(

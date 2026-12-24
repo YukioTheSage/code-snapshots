@@ -1,5 +1,6 @@
 package codelapse
 
+import "base:runtime"
 import "core:compress/deflate"
 import "core:crypto/sha2"
 import "core:fmt"
@@ -449,6 +450,8 @@ write_stored :: proc(store: ^Store, hash: Hash, stored: []u8, raw_size: int, cod
 	if hash in writer.known || writer.err != nil {
 		return
 	}
+	// The caller's memory may be gone before the pack is finished.
+	context.allocator = runtime.heap_allocator()
 	if writer.file == nil {
 		writer.path = strings.concatenate({store.dir, "/tmp/", random_name()})
 		file, err := os.open(writer.path, {.Read, .Write, .Create, .Trunc}, os.Permissions_Read_All + {.Write_User})

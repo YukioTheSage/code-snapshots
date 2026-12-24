@@ -88,6 +88,9 @@ COMMANDS := []Command {
 		{"favorites", "f", "", "Only favorites"},
 		{"limit", "l", "number", "Show at most this many, newest kept"},
 		{"since", "", "date", "Only since a date (2026-01-31, or 1h, 2d, 1w)"},
+		{"until", "", "date", "Only up to a date"},
+		{"search", "", "text", "Only with this in the description, notes or tags"},
+		{"file", "", "file", "Only snapshots that hold this file or folder"},
 	}, run_list},
 	{"snapshot show", "", "<id>", "Show a snapshot and its files", {
 		{"files", "", "", "Also list what changed since the snapshot before it"},
@@ -148,6 +151,7 @@ COMMANDS := []Command {
 	{"config import", "", "<file-path>", "Read the settings from a file", {
 		{"merge", "", "", "Keep the settings the file does not have"},
 	}, run_config_import},
+	{"store stats", "", "", "Show how many snapshots there are and the space they use", {}, run_stats},
 	{"store verify", "", "", "Check every stored byte", {}, run_verify},
 	{"store cleanup", "", "", "Free space no snapshot uses", {}, run_cleanup},
 }
@@ -520,6 +524,23 @@ run_list :: proc(call: ^Call) -> Error {
 	if text, given := call.flags["since"]; given {
 		since = parse_since(text) or_return
 	}
+	until := max(i64)
+	if text, given := call.flags["until"]; given {
+		until = parse_since(text) or_return
+		if len(text) == 10 && text[4] == '-' {
+			// A day counts to its end.
+			until += 24 * 3_600_000 - 1
+		}
+	}
+	search := strings.to_lower(call.flags["search"])
+	file := ""
+	if typed, given := call.flags["file"]; given {
+		ok: bool
+		file, ok = workspace_path(call.workspace, typed)
+		if !ok {
+			return errorf("%s is not inside the workspace", typed)
+		}
+	}
 	limit := 0
 	if text, given := call.flags["limit"]; given {
 		ok: bool
@@ -532,7 +553,7 @@ run_list :: proc(call: ^Call) -> Error {
 	open(call, .Read) or_return
 	kept := make([dynamic]Snapshot)
 	outer: for snapshot in call.store.snapshots {
-		if snapshot.timestamp < since || ("favorites" in call.flags && !snapshot.is_favorite) {
+		if snapshot.timestamp < since || snapshot.timestamp > until || ("favorites" in call.flags && !snapshot.is_favorite) {
 			continue
 		}
 		for tag in tags {
@@ -542,6 +563,14 @@ run_list :: proc(call: ^Call) -> Error {
 			}
 			if !found {
 				continue outer
+			}
+		}
+		if search != "" && !mentions(snapshot, search) {
+			continue
+		}
+		if file != "" {
+			if _, found := find_entry(call.store, snapshot.root, file); !found {
+				continue
 			}
 		}
 		append(&kept, snapshot)
@@ -554,6 +583,18 @@ run_list :: proc(call: ^Call) -> Error {
 	json_end(&call.reply, ']')
 	json_field(&call.reply, "total", i64(len(kept) - first))
 	return nil
+}
+
+mentions :: proc(snapshot: Snapshot, search: string) -> bool {
+	if strings.contains(strings.to_lower(snapshot.description), search) || strings.contains(strings.to_lower(snapshot.notes), search) {
+		return true
+	}
+	for tag in snapshot.tags {
+		if strings.contains(strings.to_lower(tag), search) {
+			return true
+		}
+	}
+	return false
 }
 
 parse_since :: proc(text: string) -> (ms: i64, err: Error) {
@@ -827,15 +868,37 @@ run_verify :: proc(call: ^Call) -> Error {
 
 run_cleanup :: proc(call: ^Call) -> Error {
 	open(call, .Write) or_return
-	size :: proc(store: ^Store) -> (total: i64) {
-		for pack in store.packs {
-			total += pack.size
-		}
-		return
-	}
-	before := size(call.store)
+	before := store_size(call.store)
 	collect_garbage(call.store) or_return
-	json_field(&call.reply, "freedBytes", before - size(call.store))
-	json_field(&call.reply, "storeBytes", size(call.store))
+	json_field(&call.reply, "freedBytes", before - store_size(call.store))
+	json_field(&call.reply, "storeBytes", store_size(call.store))
+	return nil
+}
+
+store_size :: proc(store: ^Store) -> (total: i64) {
+	for pack in store.packs {
+		total += pack.size
+	}
+	return
+}
+
+run_stats :: proc(call: ^Call) -> Error {
+	open(call, .Read) or_return
+	j := &call.reply
+	snapshots := call.store.snapshots[:]
+	oldest, newest, file_bytes: i64
+	for snapshot, i in snapshots {
+		oldest = snapshot.timestamp if i == 0 else min(oldest, snapshot.timestamp)
+		newest = max(newest, snapshot.timestamp)
+		file_bytes += snapshot.total_bytes
+	}
+	json_field(j, "totalSnapshots", i64(len(snapshots)))
+	json_field(j, "storeBytes", store_size(call.store))
+	// What the same files would take as plain copies.
+	json_field(j, "fileBytes", file_bytes)
+	if len(snapshots) > 0 {
+		json_field(j, "oldestSnapshot", oldest)
+		json_field(j, "newestSnapshot", newest)
+	}
 	return nil
 }

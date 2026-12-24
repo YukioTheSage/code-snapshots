@@ -315,6 +315,36 @@ test(
   },
 );
 
+check('the list can be narrowed down, and stats add it up', (w) => {
+  const day = (text) => Date.parse(`${text}T12:00:00Z`);
+  old(w, 'snapshot-1-a', day('2024-01-01'), { 'a.txt': { content: 'a' } });
+  old(
+    w,
+    'snapshot-2-b',
+    day('2024-01-02'),
+    { 'src/B.txt': { content: 'bb' } },
+    { notes: 'Before the MOVE', tags: ['Big'] },
+  );
+  const [a, b] = w.list();
+  assert.deepEqual(w.list('--until', '2024-01-01'), [a]);
+  assert.deepEqual(w.list('--since', '2024-01-02'), [b]);
+  assert.deepEqual(w.list('--search', 'move'), [b]);
+  assert.deepEqual(w.list('--search', 'big'), [b]);
+  assert.deepEqual(w.list('--search', 'nowhere'), []);
+  assert.deepEqual(w.list('--file', 'a.txt'), [a]);
+  assert.deepEqual(w.list('--file', './src'), [b]);
+  assert.equal(w.run(['snapshot', 'list', '--until', 'soon']).code, 1);
+  const { storeBytes, ...stats } = w.ok('store', 'stats');
+  assert.ok(storeBytes > 0);
+  assert.deepEqual(stats, {
+    success: true,
+    totalSnapshots: 2,
+    fileBytes: 3,
+    oldestSnapshot: day('2024-01-01'),
+    newestSnapshot: day('2024-01-02'),
+  });
+});
+
 check('commands at the same time move everything once', async (w) => {
   threeOld(w);
   await Promise.all(

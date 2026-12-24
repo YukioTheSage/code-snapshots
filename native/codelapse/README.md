@@ -4,11 +4,12 @@ One program that holds both the snapshot engine and the command line. It
 replaces `codelapse-core` and the Node CLI step by step, and needs nothing
 installed next to it.
 
-Done so far: saving, restoring, comparing and managing snapshots. `search`,
-`git`, `config`, `batch`, `utility`, `tag`, `filter`, `workspace` and `auto`
-answer that they are not part of the program yet, and snapshots made by today's
-core are not read yet. The extension and the published CLI do not use this
-program.
+Done so far: everything `codelapse-core` does. That is saving, restoring,
+comparing and managing snapshots, reading the snapshots older versions made,
+settings, and the git features. `search`, `batch`, `utility`, `tag`, `filter`,
+`workspace`, `auto`, `git install-hooks` and some `files` commands are part of
+the Node CLI only so far. The extension and the published CLI do not use this
+program yet.
 
 ## Build
 
@@ -39,9 +40,14 @@ CODELAPSE_TEST_BIN=codelapse-test node --test test/*.test.mjs
 | `ignore.test.mjs`   | Ignore rules, against git itself                                  |
 | `crash.test.mjs`    | Stopping, or failing, at any moment of a restore, save or cleanup |
 | `parallel.test.mjs` | Several commands at once                                          |
+| `legacy.test.mjs`   | Reading snapshots made by older versions                          |
+| `settings.test.mjs` | The `config` commands                                             |
+| `git.test.mjs`      | The `git` commands                                                |
 
 With `CODELAPSE_CLI=path/to/cli.js`, `keep` also runs on today's CLI, which must
-pass, and `correct` too, where it must fail. Tests about files that cannot be
+pass, and `correct` too, where it must fail. `legacy` then also makes random
+histories with today's core and reads them back, and `settings` and `git`
+compare the answers of both programs. Tests about files that cannot be
 read are skipped for root.
 
 `bench/race.mjs` races the program against git; how to run it is at its top.
@@ -73,6 +79,27 @@ that was edited in between.
 This is faster than writing every file elsewhere and moving it into place, but
 for a moment another program can see a file that is only partly written.
 
+**Older snapshots** (`legacy.odin`, `legacy_patch.odin`). When a command finds
+snapshots of an older version next to the store, it moves them in. Every record
+is read once, in order. The files of the snapshots it builds on are known by
+hash by then, so an unchanged file is a lookup and a difference is applied once.
+The old folders are not changed, so an older version can still use them, and
+what it adds later is moved in as well. Today's core reads some of its own
+differences back wrong, mostly at the end of a file without a line break, and
+makes the next one from that. The import follows this and stores what the file
+really held. What cannot be read is reported with the snapshot.
+
+**Settings** (`settings.odin`). A change writes only that key into
+`.vscode/codelapse.json`. Values from the environment, such as an API key, are
+used but never written.
+
+**Git** (`git.odin`, `git_commands.odin`). Every command starts a fixed number
+of git processes, however many files there are. `git compare` works out git's
+own hash of each stored file and compares that with the commit. `git commit`
+changes the files like a restore and removes the journal once the commit is
+made, so a hook that refuses, or a crash, leaves the files, the index and the
+branch as they were.
+
 **Locks**. Commands that write have the store to themselves. Commands that only
 read can run together.
 
@@ -85,6 +112,9 @@ read can run together.
 | Ignored now, or by the snapshot's own rules | Left alone                         |
 | Too large to save, or unreadable            | Left alone and reported            |
 
+An old snapshot did not say what it left out. Restoring one removes a file only
+if another old snapshot has it, and reports the others.
+
 A restore with `--files`, or of a selective snapshot, only writes the files it
 names and removes nothing.
 
@@ -92,4 +122,6 @@ names and removes nothing.
 
 - Power cuts. The order of writes is meant to survive one, but the tests only
   stop the program.
+- Windows, for reading older snapshots, settings and git. Saving and restoring
+  passed there before these were added.
 - macOS. The code compiles for it, but has only run on Linux and Windows.
