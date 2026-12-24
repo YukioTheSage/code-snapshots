@@ -23,7 +23,6 @@ getrandom = "0.4"
 hashbrown = "0.17"
 libdeflater = "1.27"
 memchr = "2.8"
-mimalloc = "3"
 rayon = "1.12"
 serde = { version = "1", features = ["derive"] }
 # Settings are written back with their keys in the same order and their numbers

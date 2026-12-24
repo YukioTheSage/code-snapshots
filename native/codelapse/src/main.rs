@@ -18,9 +18,6 @@ mod util;
 
 use std::process::ExitCode;
 
-#[global_allocator]
-static MEMORY: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
 fn main() -> ExitCode {
     let args = std::env::args_os().skip(1);
     // Every name a snapshot can hold is text, so nothing is lost here.
