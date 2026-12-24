@@ -175,6 +175,4 @@ names and removes nothing.
 
 - Power cuts. The order of writes is meant to survive one, but the tests only
   stop the program.
-- Windows itself. Saving, restoring, the import and the crash tests ran under
-  Wine, with a simpler flush because Wine lacks the one that is used.
 - macOS. The code passes the compiler's checks for it, but has not run there.
