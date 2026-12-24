@@ -3,7 +3,8 @@
 //   node race.mjs --dir /tmp/race --files 10000 --rounds 15 \
 //     --out results.json old=path/to/codelapse new=path/to/another
 //
-// The first program is the one the others are compared with. --dir must not
+// --no-git races only the programs, which is much quicker on Windows. The first
+// program is the one the others are compared with. --dir must not
 // exist yet and is removed at the end. Every round starts with the same files
 // and no history. Who goes first changes with every round. Everything waiting
 // to be written goes to the drive before each timed command, as a restore
@@ -22,6 +23,7 @@ const { values, positionals } = parseArgs({
     files: { type: 'string', default: '10000' },
     rounds: { type: 'string', default: '15' },
     out: { type: 'string' },
+    'no-git': { type: 'boolean' },
   },
 });
 if (!values.dir || !positionals.length) {
@@ -40,18 +42,20 @@ const racers = positionals.map((text) => {
   return { name, bin: path.resolve(bin) };
 });
 const first = racers[0].name;
-racers.push(
-  { name: 'git', git: plain },
-  {
-    name: 'git, fast',
-    git: {
-      ...plain,
-      'checkout.workers': '0',
-      'core.untrackedCache': 'true',
-      'feature.manyFiles': 'true',
+if (!values['no-git']) {
+  racers.push(
+    { name: 'git', git: plain },
+    {
+      name: 'git, fast',
+      git: {
+        ...plain,
+        'checkout.workers': '0',
+        'core.untrackedCache': 'true',
+        'feature.manyFiles': 'true',
+      },
     },
-  },
-);
+  );
+}
 racers.forEach((racer, i) => (racer.dir = path.join(base, `r${i}`)));
 
 const env = {
