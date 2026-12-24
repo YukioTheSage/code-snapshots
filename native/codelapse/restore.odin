@@ -115,7 +115,7 @@ restore_snapshot :: proc(store: ^Store, config: Config, target_id: string, opts:
 	} else {
 		scan := scan_workspace(store, config, false) or_return
 		compare_folders(&r, scan, scan.root, target.root, "") or_return
-		plan_deletes(&r)
+		plan_deletes(&r) or_return
 	}
 	plan_writes(&r) or_return
 	check_stored(&r) or_return
@@ -258,7 +258,7 @@ compare_folders :: proc(r: ^Restore, scan: ^Scan, have: ^Folder, want: Hash, pat
 		if at < len(items) && items[at].name == entry.name {
 			item = &items[at]
 			at += 1
-			if !item.gone && item.kind == entry.kind && item.hash == entry.hash {
+			if !item.gone && item.hash == entry.hash && same_kind(item.kind, entry.kind, r.target.imported) {
 				continue
 			}
 		}
@@ -281,8 +281,12 @@ compare_folders :: proc(r: ^Restore, scan: ^Scan, have: ^Folder, want: Hash, pat
 	return nil
 }
 
-plan_deletes :: proc(r: ^Restore) {
+plan_deletes :: proc(r: ^Restore) -> Error {
 	rules: map[string]^Rules
+	old_paths: map[string]struct{}
+	if r.target.imported && len(r.have) > 0 {
+		old_paths = paths_in_old_snapshots(r.store) or_return
+	}
 	outer: for path, file in r.have {
 		if path in r.want {
 			continue
@@ -298,8 +302,30 @@ plan_deletes :: proc(r: ^Restore) {
 			append(&r.result.skipped, Skipped{path = path, reason = "the snapshot ignored this file"})
 			continue
 		}
+		if r.target.imported && path not_in old_paths {
+			append(&r.result.skipped, Skipped{path = path, reason = "no snapshot of the older version has this file, so it may have been left out"})
+			continue
+		}
 		add_delete(r, path, file)
 	}
+	return nil
+}
+
+// An old snapshot did not say which files it left out. A file that another
+// old snapshot has is one it could save, so there its absence means something.
+paths_in_old_snapshots :: proc(store: ^Store) -> (paths: map[string]struct{}, err: Error) {
+	seen: map[Hash]struct{}
+	for snapshot in store.snapshots {
+		if !snapshot.imported || snapshot.root in seen {
+			continue
+		}
+		seen[snapshot.root] = {}
+		files := flatten_tree(store, snapshot.root) or_return
+		for path in files {
+			paths[path] = {}
+		}
+	}
+	return
 }
 
 plan_writes :: proc(r: ^Restore) -> Error {
@@ -332,7 +358,7 @@ plan_writes :: proc(r: ^Restore) -> Error {
 		} else if !r.store.case_insensitive || strings.to_lower(path) not_in folded {
 			// Ignored, skipped or absent.
 			present := look_at(r.store, path) or_return
-			if present.kind == entry.kind && present.hash == entry.hash {
+			if present.hash == entry.hash && same_kind(present.kind, entry.kind, r.target.imported) {
 				continue
 			}
 			if present.kind == .Dir {
@@ -340,6 +366,9 @@ plan_writes :: proc(r: ^Restore) -> Error {
 			} else if present.kind != .None {
 				set_before(&change, present)
 			}
+		}
+		if r.target.imported && change.before.kind == .Exec {
+			change.after.kind, change.after.mode = .Exec, change.before.mode
 		}
 		check_parents(r, path) or_return
 		append(&r.writes, change)

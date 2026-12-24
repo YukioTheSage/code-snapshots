@@ -79,7 +79,7 @@ Pack_Writer :: struct {
 	path:    string,
 	offset:  u64,
 	entries: [dynamic]Pack_Entry,
-	known:   map[Hash]struct{},
+	known:   map[Hash]Pack_Entry,
 	err:     Error,
 	mutex:   sync.Mutex,
 }
@@ -132,34 +132,57 @@ open_store :: proc(workspace: string, config: Config, access: Access) -> (store:
 		}
 	}
 
-	if access == .Write {
+	exclusive := access == .Write
+	old := list_old_snapshots(store)
+	_, missing := fs_lstat(store.dir)
+	if exclusive || (len(old) > 0 && missing == .Not_Found) {
+		exclusive = true
 		for name in ([?]string{"", "packs", "snapshots", "tmp"}) {
 			if dir_err := make_dirs(store_path(store, name)); dir_err != .None {
-				return store, errorf("Cannot create the snapshot folder %s: %s", store.dir, fs_error_text(dir_err))
+				err = errorf("Cannot create the snapshot folder %s: %s", store.dir, fs_error_text(dir_err))
+				if access == .Read {
+					warn("Warning: the snapshots of the older version cannot be shown: %s", err.(string))
+					err = nil
+				}
+				return store, err
 			}
 		}
-	} else if _, stat_err := fs_lstat(store.dir); stat_err == .Not_Found {
+	} else if missing == .Not_Found {
 		return store, nil
 	}
 	store.exists = true
 
-	lock_store(store, access == .Write) or_return
-	if stat, _ := fs_lstat(store_path(store, "restore.journal")); stat.kind != .None {
-		if !store.exclusive {
-			unlock_store(store)
-			lock_store(store, true) or_return
-		}
-		// Reading stays possible when a restore cannot be undone yet.
-		load_store(store) or_return
-		if undo_err := recover_restore(store); undo_err != nil {
-			if access == .Write {
-				return store, undo_err
-			}
-			warn("Warning: %s", undo_err.(string))
-		}
-		return store, nil
+	lock_store(store, exclusive) or_return
+	stat, _ := fs_lstat(store_path(store, "restore.journal"))
+	if !store.exclusive && (stat.kind != .None || len(old) > 0) {
+		// Both change the store.
+		unlock_store(store)
+		lock_store(store, true) or_return
 	}
 	load_store(store) or_return
+	if stat.kind != .None {
+		undo_err := recover_restore(store)
+		if undo_err != nil && access == .Write {
+			return store, undo_err
+		} else if undo_err != nil {
+			// Reading stays possible when a restore cannot be undone yet.
+			warn("Warning: %s", undo_err.(string))
+			return store, nil
+		}
+	}
+	if len(old) > 0 {
+		// Another command may have moved them while this one waited.
+		import_err := import_old_snapshots(store, list_old_snapshots(store)[:])
+		if import_err != nil {
+			discard_writer(store)
+			err = errorf("The snapshots of the older version could not be moved into the store: %s", import_err.(string))
+			if access == .Write {
+				return store, err
+			}
+			warn("Warning: %s", err.(string))
+			err = nil
+		}
+	}
 	return store, nil
 }
 
@@ -345,11 +368,20 @@ has_object :: proc(store: ^Store, hash: Hash) -> bool {
 // disk is reported and never written into the workspace.
 get_object :: proc(store: ^Store, hash: Hash, allocator := context.allocator) -> (data: []u8, err: Error) {
 	hash := hash
+	pack: Pack
 	location, found := find_object(store, hash)
+	entry := location.entry
+	if found {
+		pack = store.packs[location.pack]
+	} else {
+		// Put by this command and not in a finished pack yet.
+		sync.guard(&store.writer.mutex)
+		entry, found = store.writer.known[hash]
+		pack = {file = store.writer.file, path = store.writer.path}
+	}
 	if !found {
 		return nil, errorf("Stored content %s is missing", hex_text(hash[:6]))
 	}
-	pack, entry := store.packs[location.pack], location.entry
 	stored := make([]u8, int(entry.stored), allocator)
 	data = stored
 	good := read_exactly(pack.file, stored, i64(entry.offset))
@@ -419,7 +451,7 @@ write_stored :: proc(store: ^Store, hash: Hash, stored: []u8, raw_size: int, cod
 	}
 	if writer.file == nil {
 		writer.path = strings.concatenate({store.dir, "/tmp/", random_name()})
-		file, err := os.open(writer.path, {.Write, .Create, .Trunc}, os.Permissions_Read_All + {.Write_User})
+		file, err := os.open(writer.path, {.Read, .Write, .Create, .Trunc}, os.Permissions_Read_All + {.Write_User})
 		if err != nil {
 			writer.err = errorf("Cannot write to %s: %v", store.dir, err)
 			return
@@ -437,13 +469,13 @@ write_stored :: proc(store: ^Store, hash: Hash, stored: []u8, raw_size: int, cod
 	}
 	write_bytes(writer, stored)
 	append(&writer.entries, entry)
-	writer.known[hash] = {}
+	writer.known[hash] = entry
 }
 
 write_bytes :: proc(writer: ^Pack_Writer, data: []u8) {
 	rest := data
 	for len(rest) > 0 && writer.err == nil {
-		n, err := os.write(writer.file, rest)
+		n, err := os.write_at(writer.file, rest, i64(writer.offset))
 		if err != nil || n <= 0 {
 			writer.err = errorf("Cannot save the snapshot data: %v", err)
 			return

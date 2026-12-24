@@ -87,8 +87,9 @@ when CODELAPSE_TEST {
 
 // Runs work(data, i) for every i below count, on several threads when there is
 // enough to do. Each thread has its own temporary allocator, emptied after
-// every item, and takes large buffers from the normal heap.
-run_parallel :: proc(count: int, data: $T, work: proc(data: T, i: int)) {
+// every item, and takes large buffers from the normal heap. each_thread is how
+// many items make another thread worth starting.
+run_parallel :: proc(count: int, data: $T, work: proc(data: T, i: int), each_thread := 4) {
 	Shared :: struct {
 		next:  int,
 		count: int,
@@ -106,7 +107,7 @@ run_parallel :: proc(count: int, data: $T, work: proc(data: T, i: int)) {
 		}
 	}
 	shared := Shared{0, count, data, work}
-	worker_count := min(os.get_processor_core_count(), 8, count / 4)
+	worker_count := min(os.get_processor_core_count(), 8, count / each_thread)
 	workers: [8]^thread.Thread
 	for i in 1 ..< worker_count {
 		workers[i] = thread.create_and_start_with_poly_data(&shared, loop)

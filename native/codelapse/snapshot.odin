@@ -25,6 +25,12 @@ Snapshot :: struct {
 	file_count:     int `json:"fileCount"`,
 	total_bytes:    i64 `json:"totalBytes"`,
 	skipped:        []Skipped `json:"skipped"`,
+	// Made by an older version, which left files out without saying so and
+	// did not record which files are programs.
+	imported:       bool `json:"imported,omitempty"`,
+	// Older snapshots may build on something else than what is in this one.
+	// See Old_Files.
+	misread:        bool `json:"misread,omitempty"`,
 	root:           Hash `json:"-"`,
 }
 
@@ -343,7 +349,7 @@ compare_snapshots :: proc(store: ^Store, a, b: ^Snapshot) -> (result: Comparison
 		}
 		if new, found := result.to[path]; !found {
 			append(&result.deleted, path)
-		} else if new.hash != old.hash || new.kind != old.kind {
+		} else if new.hash != old.hash || !same_kind(new.kind, old.kind, a.imported || b.imported) {
 			append(&result.modified, path)
 		} else {
 			result.identical += 1
@@ -358,6 +364,11 @@ compare_snapshots :: proc(store: ^Store, a, b: ^Snapshot) -> (result: Comparison
 	slice.sort(result.deleted[:])
 	slice.sort(result.modified[:])
 	return
+}
+
+// In an old snapshot a program looks like any other file.
+same_kind :: proc(a, b: Kind, imported: bool) -> bool {
+	return a == b || (imported && (a == .File || a == .Exec) && (b == .File || b == .Exec))
 }
 
 // Reads every stored byte and checks it.
