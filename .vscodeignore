@@ -57,3 +57,4 @@ security-reports/**
 .npm-cache/**
 out/**
 test-out/**
+native/**

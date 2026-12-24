@@ -1,0 +1,222 @@
+// Every file saved must be one git would keep, and the other way around.
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import { test } from 'node:test';
+import { windows, workspace } from './engine.mjs';
+
+/** What git leaves out, by its own rules, without a global ignore file. */
+function gitKeeps(w) {
+  const git = (...args) =>
+    spawnSync('git', ['-c', 'core.excludesFile=', ...args], {
+      cwd: w.dir,
+      encoding: 'utf8',
+      maxBuffer: 1 << 28,
+    });
+  if (!w.exists('.git')) {
+    assert.equal(git('init', '-q').status, 0);
+  }
+  const { stdout, status, stderr } = git(
+    'ls-files',
+    '-z',
+    '--others',
+    '--exclude-standard',
+  );
+  assert.equal(status, 0, stderr);
+  return stdout.split('\0').filter((f) => f && !f.startsWith('.snapshots/'));
+}
+
+function saved(w) {
+  const { files } = w.ok('files', 'list', w.create());
+  return files.map((f) => f.path);
+}
+
+function compare(w, about) {
+  assert.deepEqual(saved(w).sort(), gitKeeps(w).sort(), about);
+}
+
+const PATHS = [
+  'a.txt',
+  'b.log',
+  'keep.log',
+  'build/out.js',
+  'build/keep/x.js',
+  'src/build/out.js',
+  'src/a.txt',
+  'src/deep/er/a.txt',
+  'src/deep/b.log',
+  'src/build.txt',
+  'docs/a.md',
+  'docs/api/a.md',
+  'docs/api/v1/a.md',
+  'tmp1/x',
+  'tmpA/x',
+  '#hash',
+  '!bang',
+  'with space.txt',
+  'end ',
+  'foo/bar/baz',
+  'foo/x/bar/baz',
+  'x/foo/bar/baz',
+  '[abc]',
+  'c',
+  'caf\u00e9.txt',
+  '.hidden/a',
+  '.env',
+  '.env.local',
+  'Name.TXT',
+].filter((p) => !windows || !p.endsWith(' '));
+
+const RULES = [
+  '*.log\n!keep.log',
+  'build/',
+  '/build',
+  'build/*\n!build/keep',
+  'build\n!build/keep/x.js',
+  'src/**',
+  '**/build',
+  'src/**/a.txt',
+  '/src/*/\n',
+  'docs/*.md',
+  'docs/**/*.md',
+  'docs/**\n!docs/api/\n!docs/api/a.md',
+  'tmp[0-9]',
+  'tmp[!0-9]',
+  'tmp[^0-9]/',
+  'tmp[[:alpha:]]',
+  '\\#hash\n# a comment',
+  '\\!bang',
+  'with space.txt   ',
+  'end\\ ',
+  'foo/bar',
+  '**/foo/bar',
+  'foo/**/bar',
+  '/foo/**',
+  '\\[abc\\]',
+  '[abc]',
+  '[a-c].txt',
+  '?.txt',
+  '*',
+  '*\n!*.txt',
+  '*\n!*/\n!*.txt',
+  '/*\n!/src',
+  '/*\n!/src/\n/src/*\n!/src/deep',
+  '.*\n!.gitignore',
+  '.env*\n!.env.local',
+  'caf\u00e9.txt',
+  'caf*',
+  'a.txt\r\nb.log\r\n',
+  '\ufeffa.txt',
+  '\n\n   \n',
+  '*.TXT',
+  'src/',
+  'src/deep/er',
+  'deep/er',
+  'er/',
+  '**',
+  '**/',
+  '/**/a.txt',
+  'a**',
+  '**a.txt',
+  'src/a**',
+  '!',
+  '/',
+  '[',
+  '[a',
+  'tmp[]-]',
+  'tmp\\1',
+  '\\',
+  'foo\\',
+  '*/a.txt',
+  '*a*',
+  '*.t?t',
+  'b*g',
+];
+
+test('single rule files match git', (t) => {
+  const w = workspace(t);
+  for (const path of PATHS) {
+    w.write(path, path);
+  }
+  for (const rules of RULES) {
+    w.write('.gitignore', rules);
+    compare(w, `rules: ${JSON.stringify(rules)}`);
+  }
+});
+
+test('rule files in subfolders match git', (t) => {
+  const w = workspace(t);
+  for (const path of PATHS) {
+    w.write(path, path);
+  }
+  const nested = [
+    ['*.log', 'src/.gitignore', '!b.log'],
+    ['*.txt', 'src/.gitignore', '!a.txt\n/build.txt'],
+    ['src/deep/', 'src/deep/.gitignore', '!b.log'],
+    ['', 'src/.gitignore', '/a.txt'],
+    ['', 'src/.gitignore', 'deep/*\n!deep/er'],
+    ['/*\n!/docs', 'docs/.gitignore', '*\n!api\n!api/**'],
+    ['a.md', 'docs/api/.gitignore', '!a.md\nv1'],
+    ['', 'docs/.gitignore', '*'],
+  ];
+  for (const [top, file, rules] of nested) {
+    w.write('.gitignore', top);
+    w.write(file, rules);
+    compare(w, JSON.stringify([top, file, rules]));
+    w.remove(file);
+  }
+});
+
+test('random rules match git', (t) => {
+  let state = 7;
+  const pick = (list) => {
+    state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff;
+    return list[(state >> 8) % list.length];
+  };
+  const parts = ['a', 'b', 'ab', 'a.b', 'ba', 'c'];
+  const pieces = ['a', 'b', '*', '?', '**', '/', '.', '[ab]', '[!a]', 'c', '/'];
+  const w = workspace(t);
+  const made = new Set();
+  for (let i = 0; i < 250; i++) {
+    const depth = pick([1, 2, 3, 4]);
+    const path = Array.from({ length: depth }, () => pick(parts)).join('/');
+    const clash = [...made].some(
+      (m) => m.startsWith(`${path}/`) || path.startsWith(`${m}/`),
+    );
+    if (!clash) {
+      made.add(path);
+      w.write(path, 'x');
+    }
+  }
+  assert.ok(made.size > 40);
+  for (let round = 0; round < 250; round++) {
+    const lines = Array.from({ length: pick([1, 1, 2, 3, 4]) }, () => {
+      const length = pick([1, 2, 3, 4, 5, 6]);
+      const text = Array.from({ length }, () => pick(pieces)).join('');
+      return pick(['', '', '', '!', '/']) + text + pick(['', '', '/']);
+    });
+    w.write('.gitignore', lines.join('\n'));
+    compare(w, `round ${round}: ${JSON.stringify(lines)}`);
+  }
+});
+
+test('.snapshotignore replaces .gitignore', (t) => {
+  const w = workspace(t);
+  w.write('a.txt', 'a');
+  w.write('b.txt', 'b');
+  w.write('.gitignore', 'a.txt');
+  w.write('.snapshotignore', 'b.txt');
+  assert.deepEqual(saved(w), ['.gitignore', 'a.txt', 'package.json']);
+});
+
+test('changing the rules takes effect at once', (t) => {
+  const w = workspace(t);
+  w.write('src/a.txt', 'a');
+  w.write('src/b.txt', 'b');
+  assert.equal(saved(w).length, 3);
+  w.write('src/.gitignore', 'a.txt');
+  assert.deepEqual(saved(w), ['package.json', 'src/.gitignore', 'src/b.txt']);
+  fs.rmSync(w.path('src/.gitignore'));
+  assert.equal(saved(w).length, 3);
+});

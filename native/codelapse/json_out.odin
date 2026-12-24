@@ -1,0 +1,182 @@
+package codelapse
+
+import "core:encoding/base64"
+import "core:fmt"
+import "core:slice"
+import "core:strings"
+import "core:unicode/utf8"
+
+// Writes the JSON the CLI prints. Written by hand because the key order and
+// the optional keys are part of what scripts already rely on.
+
+Json :: struct {
+	out:         strings.Builder,
+	needs_comma: bool,
+}
+
+json_begin :: proc(j: ^Json, bracket: u8, name := "") {
+	json_name(j, name)
+	strings.write_byte(&j.out, bracket)
+	j.needs_comma = false
+}
+
+json_end :: proc(j: ^Json, bracket: u8) {
+	strings.write_byte(&j.out, bracket)
+	j.needs_comma = true
+}
+
+json_name :: proc(j: ^Json, name: string, always := false) {
+	if j.needs_comma {
+		strings.write_byte(&j.out, ',')
+	}
+	if name != "" || always {
+		json_text(j, name)
+		strings.write_byte(&j.out, ':')
+	}
+	j.needs_comma = true
+}
+
+json_text :: proc(j: ^Json, text: string) {
+	out := &j.out
+	strings.write_byte(out, '"')
+	text := text
+	for len(text) > 0 {
+		r, width := utf8.decode_rune(text)
+		switch r {
+		case '"':
+			strings.write_string(out, `\"`)
+		case '\\':
+			strings.write_string(out, `\\`)
+		case '\n':
+			strings.write_string(out, `\n`)
+		case '\r':
+			strings.write_string(out, `\r`)
+		case '\t':
+			strings.write_string(out, `\t`)
+		case:
+			if r < 32 {
+				fmt.sbprintf(out, `\u%04x`, int(r))
+			} else {
+				// Bytes that are not UTF-8 come back as U+FFFD.
+				strings.write_rune(out, r)
+			}
+		}
+		text = text[width:]
+	}
+	strings.write_byte(out, '"')
+}
+
+json_field :: proc {
+	json_field_text,
+	json_field_bool,
+	json_field_int,
+	json_field_list,
+}
+
+json_field_text :: proc(j: ^Json, name, value: string) {
+	json_name(j, name)
+	json_text(j, value)
+}
+
+json_field_bool :: proc(j: ^Json, name: string, value: bool) {
+	json_name(j, name)
+	strings.write_string(&j.out, "true" if value else "false")
+}
+
+json_field_int :: proc(j: ^Json, name: string, value: i64) {
+	json_name(j, name)
+	strings.write_i64(&j.out, value)
+}
+
+json_field_list :: proc(j: ^Json, name: string, values: []string) {
+	json_begin(j, '[', name)
+	for value in values {
+		json_name(j, "")
+		json_text(j, value)
+	}
+	json_end(j, ']')
+}
+
+json_skipped :: proc(j: ^Json, skipped: []Skipped) {
+	if len(skipped) == 0 {
+		return
+	}
+	json_begin(j, '[', "skipped")
+	for item in skipped {
+		json_begin(j, '{')
+		json_field(j, "path", item.path)
+		json_field(j, "reason", item.reason)
+		if item.kept {
+			json_field(j, "keptLastVersion", true)
+		}
+		json_end(j, '}')
+	}
+	json_end(j, ']')
+}
+
+json_snapshot_fields :: proc(j: ^Json, s: Snapshot) {
+	json_field(j, "id", s.id)
+	json_field(j, "description", s.description)
+	json_field(j, "timestamp", s.timestamp)
+	if s.git_branch != "" {
+		json_field(j, "gitBranch", s.git_branch)
+	}
+	if s.git_commit != "" {
+		json_field(j, "gitCommitHash", s.git_commit)
+	}
+	json_field(j, "tags", s.tags)
+	if s.notes != "" {
+		json_field(j, "notes", s.notes)
+	}
+	if s.task_reference != "" {
+		json_field(j, "taskReference", s.task_reference)
+	}
+	json_field(j, "isFavorite", s.is_favorite)
+	json_field(j, "isSelective", s.is_selective)
+	json_field(j, "selectedFiles", s.selected_files)
+}
+
+json_snapshot :: proc(j: ^Json, name: string, s: Snapshot) {
+	json_begin(j, '{', name)
+	json_snapshot_fields(j, s)
+	json_end(j, '}')
+}
+
+json_content :: proc(j: ^Json, name: string, data: []u8) {
+	if utf8.valid_string(string(data)) {
+		json_field(j, name, string(data))
+	} else {
+		json_field(j, name, base64.encode(data))
+		json_field(j, "encoding", "base64")
+	}
+}
+
+json_snapshot_with_files :: proc(j: ^Json, name: string, store: ^Store, s: Snapshot) -> Error {
+	files := flatten_tree(store, s.root) or_return
+	json_begin(j, '{', name)
+	json_snapshot_fields(j, s)
+	json_begin(j, '{', "files")
+	for path in sorted_paths(files) {
+		data := get_object(store, files[path].hash) or_return
+		json_begin(j, '{', path)
+		json_content(j, "content", data)
+		if files[path].kind == .Link {
+			json_field(j, "link", true)
+		}
+		json_end(j, '}')
+		delete(data)
+	}
+	json_end(j, '}')
+	json_skipped(j, s.skipped)
+	json_end(j, '}')
+	return nil
+}
+
+sorted_paths :: proc(files: File_Map) -> []string {
+	paths := make([dynamic]string, 0, len(files))
+	for path in files {
+		append(&paths, path)
+	}
+	slice.sort(paths[:])
+	return paths[:]
+}

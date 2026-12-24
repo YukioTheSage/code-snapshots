@@ -1,0 +1,169 @@
+// Runs either engine through its command line, so the same tests can be
+// pointed at both.
+//
+//   CODELAPSE_BIN    the Odin program (default: ../codelapse)
+//   CODELAPSE_CLI    today's Node CLI, cli/dist/cli.js
+
+import { spawn, spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const suffix = process.platform === 'win32' ? '.exe' : '';
+
+export const windows = process.platform === 'win32';
+export const root = !windows && process.getuid() === 0;
+
+export const odin = {
+  name: 'odin',
+  command: [
+    path.resolve(
+      process.env.CODELAPSE_BIN ?? path.join(here, '..', `codelapse${suffix}`),
+    ),
+  ],
+};
+
+export const today = process.env.CODELAPSE_CLI && {
+  name: 'today',
+  command: [process.execPath, path.resolve(process.env.CODELAPSE_CLI)],
+};
+
+export function workspace(t, engine = odin) {
+  const dir = fs.realpathSync(
+    fs.mkdtempSync(path.join(os.tmpdir(), 'codelapse-test-')),
+  );
+  t.after(() => {
+    if (!windows) {
+      spawnSync('chmod', ['-R', 'u+rwX', dir]);
+    }
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
+  fs.writeFileSync(path.join(dir, 'package.json'), '{}\n');
+  return new Workspace(dir, engine);
+}
+
+class Workspace {
+  constructor(dir, engine) {
+    this.dir = dir;
+    this.engine = engine;
+    this.env = {};
+  }
+
+  path(rel) {
+    return path.join(this.dir, rel);
+  }
+
+  write(rel, content) {
+    fs.mkdirSync(path.dirname(this.path(rel)), { recursive: true });
+    fs.writeFileSync(this.path(rel), content);
+  }
+
+  read(rel, encoding = 'utf8') {
+    return fs.readFileSync(this.path(rel), encoding);
+  }
+
+  exists(rel) {
+    return fs.lstatSync(this.path(rel), { throwIfNoEntry: false }) != null;
+  }
+
+  remove(rel) {
+    fs.rmSync(this.path(rel), { recursive: true });
+  }
+
+  config(settings) {
+    this.write('.vscode/codelapse.json', JSON.stringify(settings));
+  }
+
+  /** Every file except the snapshots themselves, with content and mode. */
+  files() {
+    const found = {};
+    const walk = (rel) => {
+      for (const entry of fs.readdirSync(this.path(rel), {
+        withFileTypes: true,
+      })) {
+        const name = rel ? `${rel}/${entry.name}` : entry.name;
+        if (name === '.snapshots' || name === '.git') {
+          continue;
+        }
+        if (entry.isDirectory()) {
+          walk(name);
+        } else if (entry.isSymbolicLink()) {
+          found[name] = `link ${fs.readlinkSync(this.path(name))}`;
+        } else {
+          const mode = windows ? '' : fs.statSync(this.path(name)).mode & 0o777;
+          found[name] = `${mode} ${this.read(name, 'base64')}`;
+        }
+      }
+    };
+    walk('');
+    return found;
+  }
+
+  options(env) {
+    return {
+      cwd: this.dir,
+      encoding: 'utf8',
+      maxBuffer: 1 << 28,
+      // Today's core can hang on text with old line endings.
+      timeout: 15_000,
+      killSignal: 'SIGKILL',
+      env: { ...process.env, ...this.env, ...env },
+    };
+  }
+
+  /** Runs a command and returns its exit code, JSON answer and stderr. */
+  run(args, env = {}) {
+    const [file, ...first] = this.engine.command;
+    const result = spawnSync(file, [...first, ...args], this.options(env));
+    if (result.error) {
+      throw result.error;
+    }
+    const text = result.stdout.trim();
+    return {
+      code: result.status,
+      out: text.startsWith('{') ? JSON.parse(text) : text,
+      err: result.stderr,
+    };
+  }
+
+  start(args) {
+    const [file, ...first] = this.engine.command;
+    const child = spawn(file, [...first, ...args], this.options({}));
+    let out = '';
+    child.stdout.on('data', (data) => (out += data));
+    return new Promise((resolve, reject) => {
+      child.on('error', reject);
+      child.on('close', (code) => {
+        try {
+          resolve({ code, out: JSON.parse(out) });
+        } catch {
+          reject(new Error(`exit code ${code} with answer: ${out}`));
+        }
+      });
+    });
+  }
+
+  ok(...args) {
+    const result = this.run(args);
+    if (result.code !== 0 || result.out.success !== true) {
+      throw new Error(
+        `${args.join(' ')} failed: ${JSON.stringify(result.out)} ${result.err}`,
+      );
+    }
+    return result.out;
+  }
+
+  create(description = 'test', ...more) {
+    return this.ok('snapshot', 'create', description, ...more).snapshot.id;
+  }
+
+  list(...more) {
+    return this.ok('snapshot', 'list', ...more).snapshots.map((s) => s.id);
+  }
+
+  restore(id, ...more) {
+    return this.ok('snapshot', 'restore', id, ...more);
+  }
+}
