@@ -174,7 +174,7 @@ save_manifest :: proc(scan: ^Scan) {
 	copy(head.magic[:], MANIFEST_START)
 	copy(data[:], mem.ptr_to_bytes(&head))
 	tmp := strings.concatenate({scan.store.dir, "/tmp/", random_name()})
-	if fs_write(tmp, data[:], 0, false) != .None || fs_rename(tmp, store_path(scan.store, "manifest")) != .None {
+	if fs_write(tmp, data[:], 0, .None) != .None || fs_rename(tmp, store_path(scan.store, "manifest")) != .None {
 		fs_remove(tmp)
 	}
 }

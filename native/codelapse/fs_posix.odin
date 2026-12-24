@@ -173,7 +173,7 @@ fs_read :: proc(path: string, allocator := context.allocator) -> (data: []u8, st
 // ones for a new program.
 FS_MODE_EXEC :: max(u32)
 
-fs_write :: proc(path: string, data: []u8, mode: u32, sync: bool) -> Fs_Error {
+fs_write :: proc(path: string, data: []u8, mode: u32, sync: Sync) -> Fs_Error {
 	create := posix.mode_t{.IRUSR, .IWUSR, .IRGRP, .IWGRP, .IROTH, .IWOTH}
 	if mode == FS_MODE_EXEC {
 		create += {.IXUSR, .IXGRP, .IXOTH}
@@ -186,7 +186,7 @@ fs_write :: proc(path: string, data: []u8, mode: u32, sync: bool) -> Fs_Error {
 }
 
 // Creates a file that must not exist yet.
-fs_create :: proc(path: string, data: []u8, mode: u32, sync: bool) -> Fs_Error {
+fs_create :: proc(path: string, data: []u8, mode: u32, sync: Sync) -> Fs_Error {
 	create := posix.mode_t{.IRUSR, .IWUSR, .IRGRP, .IWGRP, .IROTH, .IWOTH}
 	if mode == FS_MODE_EXEC {
 		create += {.IXUSR, .IXGRP, .IXOTH}
@@ -199,26 +199,31 @@ fs_create :: proc(path: string, data: []u8, mode: u32, sync: bool) -> Fs_Error {
 }
 
 // Writes over a file that exists, which is much faster than replacing it.
-// Returns false, with the file untouched, when it has a second name that must
-// keep the old content, is running, or cannot be opened.
-fs_overwrite :: proc(path: string, data: []u8, sync: bool) -> (done: bool, err: Fs_Error) {
+// Not possible when it has a second name that must keep the old content, is
+// running, or cannot be opened. The check and the write use one open file, so
+// it cannot be swapped for another in between.
+fs_overwrite :: proc(path: string, data: []u8, expected: Stat, sync: Sync) -> (result: Overwrite, err: Fs_Error) {
 	fd := posix.open(c_path(path), {.WRONLY, .NOFOLLOW, .CLOEXEC, .NONBLOCK})
 	if fd < 0 {
-		return false, .None
+		return .Not_Possible, .None
 	}
 	st: posix.stat_t
 	if posix.fstat(fd, &st) != .OK || st.st_nlink != 1 || !posix.S_ISREG(st.st_mode) {
 		posix.close(fd)
-		return false, .None
+		return .Not_Possible, .None
+	}
+	if !same_file_state(to_stat(st), expected) {
+		posix.close(fd)
+		return .Changed, .None
 	}
 	if err = write_all(fd, data); err == .None && posix.ftruncate(fd, posix.off_t(len(data))) != .OK {
 		err = last_error()
 	}
 	if err != .None {
 		posix.close(fd)
-		return false, err
+		return .Done, err
 	}
-	return true, finish_file(fd, nil, 0, sync)
+	return .Done, finish_file(fd, nil, 0, sync)
 }
 
 write_all :: proc(fd: posix.FD, data: []u8) -> Fs_Error {
@@ -242,20 +247,29 @@ write_all :: proc(fd: posix.FD, data: []u8) -> Fs_Error {
 }
 
 // Writes data, sets the permissions if asked, and closes the file.
-finish_file :: proc(fd: posix.FD, data: []u8, mode: u32, sync: bool) -> (err: Fs_Error) {
+finish_file :: proc(fd: posix.FD, data: []u8, mode: u32, sync: Sync) -> (err: Fs_Error) {
 	err = write_all(fd, data)
 	if err == .None && mode != 0 && mode != FS_MODE_EXEC {
 		if posix.fchmod(fd, transmute(posix.mode_t)posix._mode_t(mode)) != .OK {
 			err = last_error()
 		}
 	}
-	if err == .None && sync && posix.fsync(fd) != .OK {
-		err = last_error()
+	if err == .None && sync != .None {
+		err = sync_open_file(fd, sync)
 	}
 	if posix.close(fd) != .OK && err == .None {
 		err = last_error()
 	}
 	return
+}
+
+sync_open_file :: proc(fd: posix.FD, sync: Sync) -> Fs_Error {
+	return .None if posix.fsync(fd) == .OK else last_error()
+}
+
+// Every file of a batch has been synced on its own here.
+fs_finish_batch :: proc(path: string) -> Fs_Error {
+	return .None
 }
 
 fs_read_link :: proc(path: string) -> (target: string, err: Fs_Error) {
@@ -306,7 +320,7 @@ fs_sync_file :: proc(path: string) -> Fs_Error {
 
 // Whether one call can make everything on a drive permanent. Elsewhere each
 // file has to be synced on its own.
-FS_CAN_SYNC_DRIVE :: ODIN_OS == .Linux
+FS_CAN_SYNC_DRIVE :: ODIN_OS == .Linux && !#config(PER_FILE, false)
 
 fs_sync_drive :: proc(path: string) -> bool {
 	when ODIN_OS == .Linux {

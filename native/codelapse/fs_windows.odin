@@ -222,7 +222,7 @@ fs_read :: proc(path: string, allocator := context.allocator) -> (data: []u8, st
 	return buffer[:total], stat, .None
 }
 
-fs_write :: proc(path: string, data: []u8, mode: u32, sync: bool) -> Fs_Error {
+fs_write :: proc(path: string, data: []u8, mode: u32, sync: Sync) -> Fs_Error {
 	handle := win.CreateFileW(
 		wide_path(path),
 		win.GENERIC_WRITE,
@@ -240,7 +240,7 @@ fs_write :: proc(path: string, data: []u8, mode: u32, sync: bool) -> Fs_Error {
 
 // Creates a file that must not exist yet. A file that was just deleted can
 // hold on to its name for a moment, so that is tried again.
-fs_create :: proc(path: string, data: []u8, mode: u32, sync: bool) -> (err: Fs_Error) {
+fs_create :: proc(path: string, data: []u8, mode: u32, sync: Sync) -> (err: Fs_Error) {
 	target := wide_path(path)
 	for delay in RETRY_DELAYS {
 		if delay > 0 {
@@ -267,9 +267,11 @@ fs_create :: proc(path: string, data: []u8, mode: u32, sync: bool) -> (err: Fs_E
 }
 
 // Writes over a file that exists, which is much faster than replacing it.
-// Returns false, with the file untouched, when it has a second name that must
-// keep the old content, is a link, or is in use.
-fs_overwrite :: proc(path: string, data: []u8, sync: bool) -> (done: bool, err: Fs_Error) {
+// Not possible when it has a second name that must keep the old content, is a
+// link, or is in use. The check and the write use one open file, which nobody
+// else can write to meanwhile. Opening a file is slow here, so it also saves
+// time not to open it once for each.
+fs_overwrite :: proc(path: string, data: []u8, expected: Stat, sync: Sync) -> (result: Overwrite, err: Fs_Error) {
 	handle := win.CreateFileW(
 		wide_path(path),
 		win.GENERIC_WRITE | win.FILE_READ_ATTRIBUTES,
@@ -280,23 +282,38 @@ fs_overwrite :: proc(path: string, data: []u8, sync: bool) -> (done: bool, err: 
 		nil,
 	)
 	if handle == win.INVALID_HANDLE_VALUE {
-		return false, .None
+		return .Not_Possible, .None
 	}
 	info: win.BY_HANDLE_FILE_INFORMATION
 	if !win.GetFileInformationByHandle(handle, &info) ||
 	   info.nNumberOfLinks != 1 ||
 	   info.dwFileAttributes & win.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
 		win.CloseHandle(handle)
-		return false, .None
+		return .Not_Possible, .None
 	}
-	if err = write_all(handle, data); err == .None && !win.SetEndOfFile(handle) {
+	stat := info_stat(info)
+	stat.kind = .File
+	if !same_file_state(stat, expected) {
+		win.CloseHandle(handle)
+		return .Changed, .None
+	}
+	if err = write_all(handle, data); err == .None && i64(len(data)) != stat.size && !win.SetEndOfFile(handle) {
 		err = last_error()
 	}
 	if err != .None {
 		win.CloseHandle(handle)
-		return false, err
+		return .Done, err
 	}
-	return true, finish_file(handle, nil, sync)
+	return .Done, finish_file(handle, nil, sync)
+}
+
+// Everything but the kind and the time of the last change.
+info_stat :: proc(info: win.BY_HANDLE_FILE_INFORMATION) -> Stat {
+	return {
+		size = i64(info.nFileSizeHigh) << 32 | i64(info.nFileSizeLow),
+		mtime = unix_nanoseconds(i64(info.ftLastWriteTime.dwHighDateTime) << 32 | i64(info.ftLastWriteTime.dwLowDateTime)),
+		inode = u64(info.nFileIndexHigh) << 32 | u64(info.nFileIndexLow),
+	}
 }
 
 write_all :: proc(handle: win.HANDLE, data: []u8) -> Fs_Error {
@@ -316,13 +333,43 @@ write_all :: proc(handle: win.HANDLE, data: []u8) -> Fs_Error {
 	return .None
 }
 
-finish_file :: proc(handle: win.HANDLE, data: []u8, sync: bool) -> (err: Fs_Error) {
+finish_file :: proc(handle: win.HANDLE, data: []u8, sync: Sync) -> (err: Fs_Error) {
 	err = write_all(handle, data)
-	if err == .None && sync && !win.FlushFileBuffers(handle) {
-		err = last_error()
+	if err == .None && sync != .None {
+		err = sync_open_file(handle, sync)
 	}
 	win.CloseHandle(handle)
 	return
+}
+
+foreign import ntdll "system:ntdll.lib"
+
+@(default_calling_convention = "system")
+foreign ntdll {
+	NtFlushBuffersFileEx :: proc(file: win.HANDLE, flags: u32, parameters: rawptr, parameters_size: u32, status: ^[2]uintptr) -> i32 ---
+}
+
+// Making the drive empty its own memory is the slow part of a flush, and doing
+// it once covers everything sent to it before. Drives that are not NTFS may
+// refuse this kind of flush and get the full one.
+sync_open_file :: proc(handle: win.HANDLE, sync: Sync) -> Fs_Error {
+	FLUSH_FLAGS_NO_SYNC :: 2
+	if sync == .Batch {
+		status: [2]uintptr
+		if NtFlushBuffersFileEx(handle, FLUSH_FLAGS_NO_SYNC, nil, 0, &status) == 0 {
+			return .None
+		}
+	}
+	return .None if win.FlushFileBuffers(handle) else last_error()
+}
+
+// path names a new file on the same drive. Flushing it empties the memory of
+// the drive, and with it writes out the NTFS journal, which has every folder
+// change made so far.
+fs_finish_batch :: proc(path: string) -> Fs_Error {
+	fs_write(path, {0}, 0, .Full) or_return
+	fs_remove(path)
+	return .None
 }
 
 // Links are listed as skipped on Windows: creating one needs special rights.

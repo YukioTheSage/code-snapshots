@@ -19,6 +19,25 @@ Fs_Error :: enum {
 	Other,
 }
 
+// How far written content must have got before a call returns.
+Sync :: enum {
+	// Wherever the system keeps it. Something else makes it permanent.
+	None,
+	// On its way: sent to the drive, which may still hold it in its own
+	// memory. fs_finish_batch then makes a whole batch permanent at once.
+	Batch,
+	// Permanent.
+	Full,
+}
+
+Overwrite :: enum {
+	Done,
+	// The file is no longer the one that was expected. It was not touched.
+	Changed,
+	// It has to be replaced instead. It was not touched.
+	Not_Possible,
+}
+
 fs_error_text :: proc(err: Fs_Error) -> string {
 	switch err {
 	case .None:
@@ -117,7 +136,7 @@ make_dirs :: proc(path: string) -> Fs_Error {
 // a mix, and the new version survives a power cut.
 write_file_safely :: proc(path: string, data: []u8, tmp_dir: string) -> Fs_Error {
 	tmp := strings.concatenate({tmp_dir, "/", random_name()})
-	if err := fs_write(tmp, data, 0, true); err != .None {
+	if err := fs_write(tmp, data, 0, .Full); err != .None {
 		fs_remove(tmp)
 		return err
 	}
