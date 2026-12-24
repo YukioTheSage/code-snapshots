@@ -1,10 +1,10 @@
 // What codelapse-core gets wrong today, numbered as in the core review.
-// The Odin engine must pass each test, and today's core must still fail it: a
-// test that both pass would not be testing the problem. Those marked onlyOdin
+// This program must pass each test, and today's core must still fail it: a
+// test that both pass would not be testing the problem. Those marked onlyNew
 // look into the new store or at a setting today's core does not have.
 //
-// Not here, because the commands are not in the Odin program yet: 28 (default
-// settings), 31, 32 and 33 (git commands), and 26 (the extension's index).
+// Not here: 28 (default settings) is in settings.test.mjs, 31, 32 and 33 (git
+// commands) are in git.test.mjs, and 26 is about the extension's own index.
 // 22 (paths from Windows) needs Windows, and a restore that is cut short or
 // fails in the middle (5 and 7) is in crash.test.mjs too.
 
@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import {
-  odin,
+  program,
   root,
   today,
   whileBlocked,
@@ -24,9 +24,9 @@ import {
 
 const BINARY = Buffer.from([1, 0, 2, 3, 0xff, 0xfe, 0]);
 
-function correct(number, name, body, { skip = false, onlyOdin = false } = {}) {
-  test(`odin: ${number}. ${name}`, { skip }, (t) => body(workspace(t, odin)));
-  if (today && !onlyOdin) {
+function correct(number, name, body, { skip = false, onlyNew = false } = {}) {
+  test(`new: ${number}. ${name}`, { skip }, (t) => body(workspace(t, program)));
+  if (today && !onlyNew) {
     test(`today still fails: ${number}. ${name}`, { skip }, (t) =>
       assert.rejects(
         async () => body(workspace(t, today)),
@@ -150,7 +150,7 @@ correct(
     whileBlocked(record, 'read', () => assert.deepEqual(w.list(), [ids[1]]));
     assert.deepEqual(w.list(), ids);
   },
-  { ...noRoot, onlyOdin: true },
+  { ...noRoot, onlyNew: true },
 );
 
 correct(
@@ -249,7 +249,7 @@ correct(
     w.run(['snapshot', 'restore', empty, '--json']);
     assert.ok(w.exists('big.csv'), 'its content is saved nowhere');
   },
-  { onlyOdin: true },
+  { onlyNew: true },
 );
 
 correct(
@@ -295,7 +295,7 @@ correct(
     w.restore(id);
     assert.equal(w.read('old.txt'), 'old');
   },
-  { onlyOdin: true },
+  { onlyNew: true },
 );
 
 correct(14, 'more than 10 MB of text in one project', (w) => {
@@ -340,7 +340,7 @@ correct(
     w.restore(id);
     assert.equal(w.read('.env'), 'KEY=1');
   },
-  { onlyOdin: true },
+  { onlyNew: true },
 );
 
 correct(
@@ -357,7 +357,7 @@ correct(
     assert.equal(w.read('a.txt'), 'a');
     assert.equal(w.read('.vscode/codelapse-connection.json'), 'new');
   },
-  { onlyOdin: true },
+  { onlyNew: true },
 );
 
 correct(17, 'every snapshot after a deletion knows about it', (w) => {
@@ -473,7 +473,7 @@ correct(
     const grep = spawnSync('grep', ['-r', 'SECRET123', w.dir]);
     assert.equal(grep.stdout.toString(), '');
   },
-  { ...noWindows, onlyOdin: true },
+  { ...noWindows, onlyNew: true },
 );
 
 // Going on with defaults could delete snapshots a higher limit was keeping.

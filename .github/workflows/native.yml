@@ -1,4 +1,4 @@
-name: Odin program
+name: Native program
 
 on:
   pull_request:
@@ -13,54 +13,45 @@ permissions:
   contents: read
 
 env:
-  ODIN_VERSION: dev-2026-12
+  RUST_VERSION: '1.97.0'
 
 jobs:
   test:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: ubuntu-24.04
-            archive: odin-linux-amd64-dev-2026-12.tar.gz
-            sha256: ba6a84b22abf05827792352b859a573ddca5c25c7fd1743ca9194609b11fec01
-          - os: windows-2025
-            archive: odin-windows-amd64-dev-2026-12.zip
-            sha256: d2eb99e47200927217e45a7be8de807178bf635111ff43041795290fa2ddaea8
+        os: [ubuntu-24.04, windows-2025, macos-15]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v3
-      - uses: actions/setup-node@v3
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
         with:
           node-version: '22'
-      - name: Install Odin
+      - name: Install Rust
         run: |
-          cd "$RUNNER_TEMP"
-          curl -sSfLO "https://github.com/odin-lang/Odin/releases/download/$ODIN_VERSION/${{ matrix.archive }}"
-          echo "${{ matrix.sha256 }}  ${{ matrix.archive }}" | sha256sum -c -
-          mkdir odin
-          case "${{ matrix.archive }}" in
-            *.zip) 7z x -oodin "${{ matrix.archive }}" > /dev/null ;;
-            *) tar -xzf "${{ matrix.archive }}" -C odin ;;
-          esac
-          dirname "$(find "$PWD/odin" -name odin -type f -o -name odin.exe | head -1)" >> "$GITHUB_PATH"
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST_VERSION"
       - name: Build
+        working-directory: native/codelapse
         run: |
-          odin build native/codelapse -o:speed -vet -strict-style -out:native/codelapse/codelapse.exe
-          odin build native/codelapse -debug -define:CODELAPSE_TEST=true -out:native/codelapse/codelapse-test.exe
+          cargo build --locked --release
+          cargo build --locked --features crash-test --target-dir target/crash
+      - name: Check the code
+        working-directory: native/codelapse
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
       - name: Test
         working-directory: native/codelapse
         env:
-          CODELAPSE_BIN: codelapse.exe
-          CODELAPSE_TEST_BIN: codelapse-test.exe
+          CODELAPSE_TEST_BIN: target/crash/debug/codelapse${{ runner.os == 'Windows' && '.exe' || '' }}
         run: node --test test/*.test.mjs
       - name: Test the extension with it
-        env:
-          CODELAPSE_BIN: ${{ github.workspace }}/native/codelapse/codelapse.exe
         run: |
           npm ci
           npx jest --ci --forceExit src/__tests__/engine.test.ts

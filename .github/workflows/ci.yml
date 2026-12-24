@@ -20,7 +20,7 @@ jobs:
   # checkout's shared/ directory any more. Consequence worth knowing: the cli job
   # below runs against a release rather than against shared/src. The `shared` job
   # is therefore the only place a change under shared/src is built and tested
-  # before it is published. The extension uses the Odin program in native/.
+  # before it is published. The extension uses the Rust program in native/.
   #
   # These were `file:` links until 0.9.6. npm does not rewrite a `file:`
   # specifier when it packs, so the published manifest points at a directory

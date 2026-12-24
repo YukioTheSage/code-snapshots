@@ -1,4 +1,4 @@
-# CodeLapse in Odin
+# CodeLapse in Rust
 
 One program that holds both the snapshot engine and the command line. It
 replaces `codelapse-core` and the Node CLI, and needs nothing installed next to
@@ -10,14 +10,17 @@ too. Neither is published yet: `native/npm` makes the npm packages and
 
 ## Build
 
-Needs [Odin](https://odin-lang.org) `dev-2026-12`.
+Needs [Rust](https://rustup.rs) 1.95 or newer and a C compiler.
 
 ```sh
-odin build native/codelapse -o:speed -out:native/codelapse/codelapse
+cd native/codelapse
+cargo build --release
 ```
 
-On Windows the output is `codelapse.exe`. On Linux, add
-`-extra-linker-flags:"-static"` for a program that runs on any distribution.
+The program is `target/release/codelapse`, or `codelapse.exe` on Windows. For a
+Linux program that runs on any distribution, set
+`RUSTFLAGS="-C target-feature=+crt-static"` and name the system with
+`--target x86_64-unknown-linux-gnu`.
 
 ## Test
 
@@ -25,10 +28,10 @@ Needs Node 22 or newer and git.
 
 ```sh
 cd native/codelapse
-odin build . -out:codelapse
-odin build . -define:CODELAPSE_TEST=true -out:codelapse-test
-CODELAPSE_TEST_BIN=codelapse-test node --test test/*.test.mjs
-odin test .
+cargo test
+cargo build --release
+cargo build --features crash-test --target-dir target/crash
+CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 ```
 
 | File                 | Checks                                                            |
@@ -51,11 +54,22 @@ histories with today's core and reads them back, and `settings` and `git`
 compare the answers of both programs. Tests about files that cannot be
 read are skipped for root.
 
-`bench/race.mjs` races the program against git; how to run it is at its top.
+`bench/race.mjs` races one or more builds of the program against git; how to run it is at its top.
+
+## Layout
+
+| Folder       | Holds                                                             |
+| ------------ | ----------------------------------------------------------------- |
+| `src/fs`     | Files, folders and flushing, with one part per kind of system     |
+| `src/engine` | The store, saving, restoring, comparing. Knows nothing of the CLI |
+| `src/cli`    | Commands as tables, the API, `serve`, `watch`, talking to VS Code |
+
+`unsafe` is only used in `src/fs/windows.rs` and `src/cli/channel/windows.rs`,
+for calls to Windows itself, and each use says why it is right.
 
 ## How it works
 
-**Store** (`store.odin`). Everything is in `.snapshots/store`. The content of a
+**Store** (`engine/store.rs`, `engine/objects.rs`). Everything is in `.snapshots/store`. The content of a
 file is stored once, compressed, under the hash of its bytes. Contents are kept
 in packs: files that are never changed after they are written, each with a
 sorted table of what is in it. A folder is a listing of names and hashes,
@@ -63,13 +77,13 @@ stored the same way, so two equal folders have the same hash. A snapshot is a
 small record that points to the listing of the top folder, and never depends on
 another snapshot.
 
-**Saving** (`scan.odin`, `manifest.odin`). The workspace is read folder by
+**Saving** (`engine/scan.rs`, `engine/manifest.rs`). The workspace is read folder by
 folder on several threads. `manifest` remembers each file's size, times and
 hash, in folder order, so only files that changed are read. A folder with no
 changes keeps its hash, so its listing is not built again. A file or folder that cannot
 be read keeps its last saved version and is reported.
 
-**Restoring** (`restore.odin`). The snapshot and the workspace are compared
+**Restoring** (`engine/restore`). The snapshot and the workspace are compared
 from the top, and folders with equal hashes are stepped over. If content that
 is about to disappear is in no snapshot, a backup snapshot is taken first. Then
 the list of changes is written to `restore.journal`, and files are created and
@@ -85,7 +99,7 @@ file on its own, and with more than 8 threads.
 This is faster than writing every file elsewhere and moving it into place, but
 for a moment another program can see a file that is only partly written.
 
-**Older snapshots** (`legacy.odin`, `legacy_patch.odin`). When a command finds
+**Older snapshots** (`engine/legacy`). When a command finds
 snapshots of an older version next to the store, it moves them in. Every record
 is read once, in order. The files of the snapshots it builds on are known by
 hash by then, so an unchanged file is a lookup and a difference is applied once.
@@ -95,26 +109,26 @@ differences back wrong, mostly at the end of a file without a line break, and
 makes the next one from that. The import follows this and stores what the file
 really held. What cannot be read is reported with the snapshot.
 
-**Settings** (`settings.odin`). A change writes only that key into
+**Settings** (`settings.rs`). A change writes only that key into
 `.vscode/codelapse.json`. Values from the environment, such as an API key, are
 used but never written.
 
-**Git** (`git.odin`, `git_commands.odin`). Every command starts a fixed number
+**Git** (`git.rs`, `cli/commands/git.rs`). Every command starts a fixed number
 of git processes, however many files there are. `git compare` works out git's
 own hash of each stored file and compares that with the commit. `git commit`
 changes the files like a restore and removes the journal once the commit is
 made, so a hook that refuses, or a crash, leaves the files, the index and the
 branch as they were.
 
-**API** (`api.odin`). `api`, `batch` and `serve` run the same code as the
+**API** (`cli/api.rs`, `cli/serve.rs`). `api`, `batch` and `serve` run the same code as the
 commands: a table says which command answers a method, and where in the JSON its
 arguments are. `serve` stays running and answers one line of JSON with another,
-which saves starting a program each time. Each request has its own memory.
+which saves starting a program each time.
 `serve --workspace <folder> --settings <json>` is how the extension starts it;
 those settings win over the file. If it cannot start, it says why in one line
 without an id and stops.
 
-**Extension** (`extension.odin`, `extension_commands.odin`, `channel_*.odin`).
+**Extension** (`cli/extension.rs`, `cli/ask.rs`, `cli/channel`).
 Search, analysis and chunks need VS Code. Those commands are tables as well:
 which option goes where in the question, and what is shown of the answer.
 
@@ -161,6 +175,6 @@ names and removes nothing.
 
 - Power cuts. The order of writes is meant to survive one, but the tests only
   stop the program.
-- Windows, for everything but saving and restoring, which passed there before the
-  rest was added.
-- macOS. The code compiles for it, but has only run on Linux and Windows.
+- Windows itself. Saving, restoring, the import and the crash tests ran under
+  Wine, with a simpler flush because Wine lacks the one that is used.
+- macOS. The code passes the compiler's checks for it, but has not run there.

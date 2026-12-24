@@ -131,7 +131,7 @@ function programIsBuilt(): boolean {
   }
 }
 
-// Needs CODELAPSE_BIN, or a build in native/codelapse.
+// Needs CODELAPSE_BIN, or a release build in native/codelapse.
 (programIsBuilt() ? describe : describe.skip)('with the real program', () => {
   async function open(settings: object = {}): Promise<SnapshotManager> {
     (vscode.workspace as any).workspaceFolders = [

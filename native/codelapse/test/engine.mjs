@@ -1,7 +1,7 @@
 // Runs either engine through its command line, so the same tests can be
 // pointed at both.
 //
-//   CODELAPSE_BIN    the Odin program (default: ../codelapse)
+//   CODELAPSE_BIN    this program (default: ../target/release/codelapse)
 //   CODELAPSE_CLI    today's Node CLI, cli/dist/cli.js
 
 import { spawn, spawnSync } from 'node:child_process';
@@ -16,11 +16,12 @@ const suffix = process.platform === 'win32' ? '.exe' : '';
 export const windows = process.platform === 'win32';
 export const root = !windows && process.getuid() === 0;
 
-export const odin = {
-  name: 'odin',
+export const program = {
+  name: 'new',
   command: [
     path.resolve(
-      process.env.CODELAPSE_BIN ?? path.join(here, '..', `codelapse${suffix}`),
+      process.env.CODELAPSE_BIN ??
+        path.join(here, '../target/release', `codelapse${suffix}`),
     ),
   ],
 };
@@ -59,7 +60,7 @@ export function whileBlocked(full, what, body) {
   }
 }
 
-export function workspace(t, engine = odin) {
+export function workspace(t, engine = program) {
   const dir = fs.realpathSync(
     fs.mkdtempSync(path.join(os.tmpdir(), 'codelapse-test-')),
   );

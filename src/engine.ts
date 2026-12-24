@@ -36,7 +36,7 @@ export function findProgram(
   const candidates = [
     process.env.CODELAPSE_BIN,
     path.join(extensionRoot, 'bin', name),
-    path.join(extensionRoot, 'native', 'codelapse', name),
+    path.join(extensionRoot, 'native', 'codelapse', 'target', 'release', name),
   ];
   const found = candidates.find((file) => file && existsSync(file));
   if (!found) {

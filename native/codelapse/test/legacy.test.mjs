@@ -8,7 +8,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
-import { odin, root, today, whileBlocked, workspace } from './engine.mjs';
+import { program, root, today, whileBlocked, workspace } from './engine.mjs';
 
 const check = (name, body) => test(name, (t) => body(workspace(t), t));
 const testBin = process.env.CODELAPSE_TEST_BIN;
@@ -353,6 +353,12 @@ check('commands at the same time move everything once', async (w) => {
   checkThree(w);
 });
 
+check('a store that is only half made does not stop the move', (w) => {
+  threeOld(w);
+  fs.mkdirSync(path.join(w.dir, '.snapshots/store'));
+  checkThree(w);
+});
+
 test(
   'a move that is stopped at any point is finished by the next command',
   { skip: !testBin && 'CODELAPSE_TEST_BIN is not set' },
@@ -360,7 +366,7 @@ test(
     const command = [path.resolve(testBin)];
     let stopped = 0;
     for (let n = 1; n < 100; n++) {
-      const w = workspace(t, { name: 'odin', command });
+      const w = workspace(t, { name: 'new', command });
       threeOld(w);
       const { code } = w.run(['snapshot', 'list'], {
         CODELAPSE_CRASH_AT: String(n),
@@ -445,7 +451,7 @@ for (let round = 1; round <= rounds; round++) {
           saved.delete(first);
         }
       }
-      w.engine = odin;
+      w.engine = program;
       assert.deepEqual(w.list(), [...saved.keys()]);
       for (const [id, files] of saved) {
         const { files: found, skipped = [] } = show(w, id);
@@ -457,7 +463,7 @@ for (let round = 1; round <= rounds; round++) {
             w.engine = today;
             const shown = w.ok('files', 'show', id, name, '--json');
             assert.equal(shown.content, '', name);
-            w.engine = odin;
+            w.engine = program;
             delete files[name];
           }
         }

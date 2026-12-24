@@ -1,9 +1,8 @@
 // Stops the engine at every kind of moment and checks that nothing is lost.
 //
-// Needs a build made with -define:CODELAPSE_TEST=true, named by
-// CODELAPSE_TEST_BIN. In it, CODELAPSE_CRASH_AT=n ends the program with exit
-// code 99 at the nth crash point, and CODELAPSE_FAIL_AT=n makes the nth write
-// or delete fail.
+// Needs a build made with --features crash-test, named by CODELAPSE_TEST_BIN.
+// In it, CODELAPSE_CRASH_AT=n ends the program with exit code 99 at the nth
+// crash point, and CODELAPSE_FAIL_AT=n makes the nth write or delete fail.
 //
 //   CODELAPSE_CRASH_ROUNDS   random restores to stop (default 60)
 
@@ -17,7 +16,7 @@ import { windows, workspace } from './engine.mjs';
 const bin =
   process.env.CODELAPSE_TEST_BIN &&
   path.resolve(process.env.CODELAPSE_TEST_BIN);
-const engine = { name: 'odin', command: [bin] };
+const engine = { name: 'new', command: [bin] };
 const rounds = Number(process.env.CODELAPSE_CRASH_ROUNDS ?? 60);
 
 const check = (name, body) =>

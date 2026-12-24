@@ -193,6 +193,9 @@ impl Store {
         let format_path = self.path("format");
         match fs::read(&format_path) {
             Err(fs::Error::NotFound) if can_write => {
+                // The command that made the store may not have made all of its
+                // folders yet, because it does that before it has the lock.
+                self.create_folders()?;
                 self.write_safely("format", FORMAT.as_bytes())
                     .with_context(|| format!("Cannot write {format_path}"))?;
             }

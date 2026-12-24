@@ -1,15 +1,13 @@
-// Races the Odin program against git on the same files.
+// Races programs with CodeLapse's commands against git on the same files.
 //
-//   node bench/race.mjs --bin codelapse --dir /tmp/race [--files 2000] [--runs 5]
+//   node race.mjs --dir /tmp/race --files 10000 --rounds 15 \
+//     --out results.json old=path/to/codelapse new=path/to/another
 //
-// --dir must not exist yet; it is removed again at the end. Git runs twice:
-// as installed, and with its fast settings (parallel checkout, untracked
-// cache). After every restore the files are read back and compared.
-//
-// The Odin program makes sure restored files have reached the drive, which git
-// does not. On Linux and macOS that also writes out what other programs left
-// waiting, here the files the race itself has just changed. So everything is
-// written out before each timed restore, unless --pending is given.
+// The first program is the one the others are compared with. --dir must not
+// exist yet and is removed at the end. Every round starts with the same files
+// and no history. Who goes first changes with every round. Everything waiting
+// to be written goes to the drive before each timed command, as a restore
+// waits for that too. After every restore all files are read back and checked.
 
 import { spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
@@ -17,79 +15,101 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseArgs } from 'node:util';
 
-const { values } = parseArgs({
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
   options: {
-    bin: { type: 'string' },
     dir: { type: 'string' },
-    files: { type: 'string', default: '2000' },
-    runs: { type: 'string', default: '5' },
-    pending: { type: 'boolean', default: false },
+    files: { type: 'string', default: '10000' },
+    rounds: { type: 'string', default: '15' },
+    out: { type: 'string' },
   },
 });
-if (!values.bin || !values.dir) {
-  throw new Error('--bin and --dir are needed');
+if (!values.dir || !positionals.length) {
+  throw new Error('--dir and at least one name=program are needed');
 }
-const bin = path.resolve(values.bin);
 const base = path.resolve(values.dir);
-const fileCount = Number(values.files);
-const runs = Number(values.runs);
 if (fs.existsSync(base)) {
   throw new Error(`${base} already exists`);
 }
+const fileCount = Number(values.files);
+const rounds = Number(values.rounds);
 
-const contestants = {
-  odin: null,
-  git: {},
-  'git, fast': {
-    'checkout.workers': '0',
-    'core.untrackedCache': 'true',
-    'feature.manyFiles': 'true',
+const plain = { 'core.autocrlf': 'false', 'gc.auto': '0' };
+const racers = positionals.map((text) => {
+  const [name, bin] = text.split('=');
+  return { name, bin: path.resolve(bin) };
+});
+const first = racers[0].name;
+racers.push(
+  { name: 'git', git: plain },
+  {
+    name: 'git, fast',
+    git: {
+      ...plain,
+      'checkout.workers': '0',
+      'core.untrackedCache': 'true',
+      'feature.manyFiles': 'true',
+    },
   },
-};
-const names = Object.keys(contestants);
-const home = (name) => path.join(base, name.replace(/\W+/g, '-'));
+);
+racers.forEach((racer, i) => (racer.dir = path.join(base, `r${i}`)));
 
-function run(name, command, ...args) {
-  const nowhere = process.platform === 'win32' ? 'NUL' : '/dev/null';
+const env = {
+  ...process.env,
+  GIT_AUTHOR_NAME: 'race',
+  GIT_AUTHOR_EMAIL: 'race@example.com',
+  GIT_COMMITTER_NAME: 'race',
+  GIT_COMMITTER_EMAIL: 'race@example.com',
+  GIT_CONFIG_GLOBAL: '/dev/null',
+  GIT_CONFIG_NOSYSTEM: '1',
+};
+
+function run(racer, command, ...args) {
   const started = process.hrtime.bigint();
   const result = spawnSync(command, args, {
-    cwd: home(name),
+    cwd: racer.dir,
     encoding: 'utf8',
-    maxBuffer: 1 << 28,
-    env: {
-      ...process.env,
-      GIT_AUTHOR_NAME: 'race',
-      GIT_AUTHOR_EMAIL: 'race@example.com',
-      GIT_COMMITTER_NAME: 'race',
-      GIT_COMMITTER_EMAIL: 'race@example.com',
-      GIT_CONFIG_GLOBAL: nowhere,
-      GIT_CONFIG_NOSYSTEM: '1',
-    },
+    env,
   });
   const ms = Number(process.hrtime.bigint() - started) / 1e6;
   if (result.status !== 0) {
-    throw new Error(`${name} ${args}: ${result.stdout} ${result.stderr}`);
+    throw new Error(`${racer.name} ${args}: ${result.stdout} ${result.stderr}`);
   }
   return { ms, out: result.stdout.trim() };
 }
 
-function save(name) {
-  if (!contestants[name]) {
-    const { ms, out } = run(name, bin, 'snapshot', 'create', 'race');
-    return { ms, id: JSON.parse(out).snapshot.id };
+/** Saves everything and returns how long it took, without looking up the id. */
+function save(racer) {
+  if (racer.git) {
+    const add = run(racer, 'git', 'add', '-A');
+    const commit = run(
+      racer,
+      'git',
+      'commit',
+      '-q',
+      '--allow-empty',
+      '-m',
+      'x',
+    );
+    racer.last = 'HEAD';
+    return add.ms + commit.ms;
   }
-  const add = run(name, 'git', 'add', '-A');
-  const commit = run(name, 'git', 'commit', '-q', '--allow-empty', '-m', 'x');
-  return {
-    ms: add.ms + commit.ms,
-    id: run(name, 'git', 'rev-parse', 'HEAD').out,
-  };
+  const { ms, out } = run(racer, racer.bin, 'snapshot', 'create', 'race');
+  racer.last = JSON.parse(out).snapshot.id;
+  return ms;
 }
 
-function restore(name, id) {
-  return contestants[name]
-    ? run(name, 'git', 'reset', '-q', '--hard', id).ms
-    : run(name, bin, 'snapshot', 'restore', id).ms;
+function restore(racer, id) {
+  if (racer.git) {
+    return run(racer, 'git', 'reset', '-q', '--hard', id).ms;
+  }
+  const { ms, out } = run(racer, racer.bin, 'snapshot', 'restore', id);
+  if (JSON.parse(out).backupSnapshot) {
+    throw new Error(
+      `${racer.name} took a backup, which was not meant to be timed`,
+    );
+  }
+  return ms;
 }
 
 /** Source-like text that compresses about as well as real code. */
@@ -102,139 +122,169 @@ function content(i) {
   return `${lines.join('\n')}\n`;
 }
 
-const sources = Array.from(
-  { length: fileCount },
-  (_, i) => `pkg${i % 20}/src/m${i % 7}/file${i}.ts`,
-);
+const sources = Array.from({ length: fileCount }, (_, i) => ({
+  name: `pkg${i % 20}/src/m${i % 7}/file${i}.ts`,
+  text: content(i),
+}));
+const some = (seed) =>
+  Array.from(
+    { length: 100 },
+    (_, i) => sources[(i * 97 + seed * 13) % fileCount],
+  );
+const edit = (racer, list, text) => {
+  for (const { name } of list) {
+    fs.appendFileSync(path.join(racer.dir, name), text);
+  }
+};
 
-function files(name) {
-  const hash = crypto.createHash('sha256');
-  const walk = (dir) => {
-    const entries = fs.readdirSync(dir, { withFileTypes: true });
-    entries.sort((a, b) => (a.name < b.name ? -1 : 1));
-    for (const entry of entries) {
-      const full = path.join(dir, entry.name);
-      if (entry.name === '.git' || entry.name === '.snapshots') {
-        continue;
-      }
-      if (entry.isDirectory()) {
-        walk(full);
-      } else {
-        hash.update(path.relative(home(name), full));
-        hash.update(fs.readFileSync(full));
-      }
+function checkFiles(racer, extra = new Map()) {
+  const names = fs
+    .readdirSync(racer.dir, { recursive: true })
+    .filter((name) => name.endsWith('.ts') && !/^\.(git|snapshots)/.test(name));
+  if (names.length !== fileCount) {
+    throw new Error(`${racer.name}: ${names.length} files`);
+  }
+  for (const { name, text } of sources) {
+    const wanted = text + (extra.get(name) ?? '');
+    if (fs.readFileSync(path.join(racer.dir, name), 'utf8') !== wanted) {
+      throw new Error(`${racer.name} did not bring back ${name}`);
     }
-  };
-  walk(home(name));
-  return hash.digest('hex');
+  }
 }
 
 const pause = (ms) =>
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
+/** Every place in the order comes up equally often, next to different others. */
+function order(round) {
+  const turned = racers.map((_, i) => racers[(i + round) % racers.length]);
+  return Math.floor(round / racers.length) % 2 ? turned.reverse() : turned;
+}
+
+const times = {};
+function timed(what, round, body) {
+  times[what] ??= Object.fromEntries(racers.map((racer) => [racer.name, []]));
+  for (const racer of order(round)) {
+    spawnSync('sync');
+    times[what][racer.name].push(body(racer));
+  }
+}
+
 // A file changed in the same moment as a save has to be read again by the next
 // one, for git too. Waiting and saving once more takes that out of the times.
 function settle() {
   pause(2100);
-  names.forEach(save);
+  racers.forEach(save);
 }
 
-const times = {};
-const note = (what, name, ms) => {
-  times[what] ??= Object.fromEntries(names.map((n) => [n, []]));
-  times[what][name].push(ms);
-};
-/** Everyone goes first equally often. */
-const order = (round) => names.map((_, i) => names[(i + round) % names.length]);
-
-const edit = (name, list, text) => {
-  for (const file of list) {
-    fs.appendFileSync(path.join(home(name), file), text);
-  }
-};
-const some = (round) =>
-  Array.from(
-    { length: 100 },
-    (_, i) => sources[(i * 97 + round * 13) % fileCount],
-  );
-
+const sizes = {};
 try {
-  for (const name of names) {
-    sources.forEach((file, i) => {
-      const full = path.join(home(name), file);
+  for (const racer of racers) {
+    for (const { name, text } of sources) {
+      const full = path.join(racer.dir, name);
       fs.mkdirSync(path.dirname(full), { recursive: true });
-      fs.writeFileSync(full, content(i));
-    });
-    fs.writeFileSync(path.join(home(name), 'package.json'), '{}\n');
-    if (contestants[name]) {
-      run(name, 'git', 'init', '-q');
-      const settings = { 'core.autocrlf': 'false', 'gc.auto': '0' };
-      Object.assign(settings, contestants[name]);
-      for (const [key, value] of Object.entries(settings)) {
-        run(name, 'git', 'config', key, value);
+      fs.writeFileSync(full, text);
+    }
+    fs.writeFileSync(path.join(racer.dir, 'package.json'), '{}\n');
+  }
+  for (let round = 0; round < rounds; round++) {
+    for (const racer of racers) {
+      for (const store of ['.git', '.snapshots']) {
+        fs.rmSync(path.join(racer.dir, store), {
+          recursive: true,
+          force: true,
+        });
+      }
+      if (racer.git) {
+        run(racer, 'git', 'init', '-q');
+        for (const [key, value] of Object.entries(racer.git)) {
+          run(racer, 'git', 'config', key, value);
+        }
       }
     }
-  }
-  for (const name of names) {
-    note('first save', name, save(name).ms);
-  }
-  settle();
-  for (let round = 0; round < runs; round++) {
-    for (const name of order(round)) {
-      note('save, nothing changed', name, save(name).ms);
+    pause(2100);
+    timed('first save', round, save);
+    racers.forEach((racer) => (racer.good = racer.last));
+    for (const racer of racers) {
+      if (racer.git) {
+        racer.good = run(racer, 'git', 'rev-parse', 'HEAD').out;
+      }
+      if (round === 0) {
+        const where = racer.git ? '.git/objects' : '.snapshots/store/packs';
+        sizes[racer.name] = Number(
+          run(racer, 'du', '-sb', where).out.split('\t')[0],
+        );
+      }
     }
-  }
-  for (let round = 0; round < runs; round++) {
-    names.forEach((name) => edit(name, some(round + 50), `// ${round}\n`));
-    for (const name of order(round)) {
-      note('save, 100 changed', name, save(name).ms);
-    }
-  }
-  settle();
+    timed('save, nothing changed', round, save);
+    racers.forEach((racer) => edit(racer, some(round), `// some ${round}\n`));
+    timed('save, 100 changed', round, save);
 
-  const damage = {
-    'restore, 100 edited': (name, round) =>
-      edit(name, some(round), `// damage ${round}\n`),
-    'restore, all edited': (name, round) =>
-      edit(name, sources, `// all ${round}\n`),
-    'restore, all deleted': (name) => {
+    const back = (what) => {
+      settle();
+      timed(what, round, (racer) => {
+        const ms = restore(racer, racer.good);
+        checkFiles(racer);
+        return ms;
+      });
+    };
+    back('restore, 100 edited');
+    racers.forEach((racer) => edit(racer, sources, `// all ${round}\n`));
+    back('restore, all edited');
+    for (const racer of racers) {
       for (let i = 0; i < 20; i++) {
-        fs.rmSync(path.join(home(name), `pkg${i}`), { recursive: true });
+        fs.rmSync(path.join(racer.dir, `pkg${i}`), { recursive: true });
       }
-    },
-  };
-  for (const [what, harm] of Object.entries(damage)) {
-    for (let round = 0; round < runs; round++) {
-      const saved = names.map((name) => [name, save(name).id, files(name)]);
-      names.forEach((name) => harm(name, round));
-      // Saved as well, so that no backup is needed first.
-      settle();
-      for (const name of order(round)) {
-        const [, id, before] = saved.find(([n]) => n === name);
-        if (!values.pending && process.platform !== 'win32') {
-          spawnSync('sync');
-        }
-        note(what, name, restore(name, id));
-        if (files(name) !== before) {
-          throw new Error(`${name} did not bring every file back`);
-        }
-      }
-      settle();
     }
+    back('restore, all deleted');
   }
 } finally {
   fs.rmSync(base, { recursive: true, force: true });
 }
 
-const middle = (list) => [...list].sort((a, b) => a - b)[list.length >> 1];
-console.log(`${fileCount} files, ${runs} runs, middle (fastest-slowest) in ms`);
-for (const [what, list] of Object.entries(times)) {
-  console.log(what);
-  for (const name of names) {
-    const of = list[name];
-    const range = `${Math.min(...of).toFixed(0)}-${Math.max(...of).toFixed(0)}`;
-    console.log(
-      `  ${name.padEnd(10)} ${middle(of).toFixed(0).padStart(6)}  (${range})`,
-    );
+const middle = (list) => {
+  const sorted = [...list].sort((a, b) => a - b);
+  const half = sorted.length >> 1;
+  return sorted.length % 2
+    ? sorted[half]
+    : (sorted[half - 1] + sorted[half]) / 2;
+};
+
+/** The range that holds the true middle ratio with 95% confidence, by bootstrap. */
+function range(ratios) {
+  const middles = Array.from({ length: 4000 }, () =>
+    middle(ratios.map(() => ratios[Math.floor(Math.random() * ratios.length)])),
+  ).sort((a, b) => a - b);
+  return [middles[100], middles[3899]];
+}
+
+if (values.out) {
+  fs.writeFileSync(
+    values.out,
+    JSON.stringify({ fileCount, rounds, sizes, times }),
+  );
+}
+console.log(
+  `${fileCount} files, ${rounds} rounds, middle (fastest-slowest) in ms`,
+);
+for (const [what, lists] of Object.entries(times)) {
+  console.log(`\n${what}`);
+  for (const { name } of racers) {
+    const list = lists[name];
+    let line = `  ${name.padEnd(14)}${middle(list).toFixed(1).padStart(8)}`;
+    line += `  (${Math.min(...list).toFixed(0)}-${Math.max(...list).toFixed(
+      0,
+    )})`;
+    if (name !== first) {
+      const ratios = list.map((ms, i) => ms / lists[first][i]);
+      const [low, high] = range(ratios);
+      const wins = ratios.filter((ratio) => ratio < 1).length;
+      line = `${line.padEnd(40)}x${middle(ratios).toFixed(2)} of ${first}`;
+      line += ` [${low.toFixed(2)}-${high.toFixed(
+        2,
+      )}], faster in ${wins}/${rounds}`;
+    }
+    console.log(line);
   }
 }
+console.log('\nstored bytes after the first save', sizes);

@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The extension and the command line now run the same program, written in Odin,
+- The extension and the command line now run the same program, written in Rust,
   in place of two separate engines. It keeps snapshots in `.snapshots/store` and
   moves older ones in by itself, without changing the old folders.
 - The extension comes in one package per system, with the program inside.

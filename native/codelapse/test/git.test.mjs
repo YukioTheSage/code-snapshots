@@ -412,7 +412,7 @@ test(
     let undone = 0;
     let complete = 0;
     for (let n = 1; n < 60; n++) {
-      const w = repository(t, { name: 'odin', command });
+      const w = repository(t, { name: 'new', command });
       const id = changed(w);
       const files = w.files();
       const before = head(w);

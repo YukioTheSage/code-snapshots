@@ -2,9 +2,9 @@
 
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { odin, today, workspace } from './engine.mjs';
+import { program, today, workspace } from './engine.mjs';
 
-for (const engine of [odin, today].filter(Boolean)) {
+for (const engine of [program, today].filter(Boolean)) {
   const check = (name, body) =>
     test(`${engine.name}: ${name}`, (t) => body(workspace(t, engine), t));
 
