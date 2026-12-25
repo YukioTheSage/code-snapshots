@@ -57,6 +57,7 @@ compare the answers of both programs. Tests about files that cannot be
 read are skipped for root.
 
 `bench/race.mjs` races one or more builds of the program against git; how to run it is at its top.
+`bench/commands.mjs` times everything else a program answers, with a long history.
 
 ## Layout
 
