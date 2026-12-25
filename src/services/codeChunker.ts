@@ -1,7 +1,6 @@
 import * as path from 'path';
 import * as crypto from 'crypto';
-import * as javaParser from 'java-parser';
-import * as Parser from 'web-tree-sitter'; // Added tree-sitter for better parsing
+import type { CstNode } from 'java-parser';
 import { log, logVerbose } from '../logger';
 import {
   getSemanticSearchChunkOverlap,
@@ -76,8 +75,6 @@ export class CodeChunker {
   // is what removes the Reload Window requirement.
   private chunkSize = 0;
   private chunkOverlap = 0;
-  private treeSitterParsers: Map<string, Parser.Parser> = new Map();
-  private parserInitialized = false;
 
   constructor() {
     // Resolution lives in `refreshConfig`, which the owning services also call
@@ -89,13 +86,6 @@ export class CodeChunker {
       log(
         `CodeChunker initialized with chunkSize=${this.chunkSize}, chunkOverlap=${this.chunkOverlap}`,
       );
-    }
-
-    // Initialize parsers asynchronously to avoid blocking, but skip in tests
-    if (process.env.NODE_ENV !== 'test') {
-      this.initializeParsers().catch((error) => {
-        log(`Parser initialization error: ${error}`);
-      });
     }
   }
 
@@ -115,31 +105,6 @@ export class CodeChunker {
       0,
       Math.min(getSemanticSearchChunkOverlap(), this.chunkSize - 5),
     );
-  }
-
-  /**
-   * Initialize tree-sitter parsers for supported languages
-   */
-  private async initializeParsers(): Promise<void> {
-    try {
-      // Initialize the Parser class
-      await Parser.Parser.init();
-
-      // Load parsers for each supported language
-      // Note: In a real implementation, these would be loaded from WASM files
-      // For demonstration purposes, we'll just set up the Python parser
-      const pythonParser = new Parser.Language();
-      // This would be the actual loading code:
-      // await pythonParser.load('/path/to/tree-sitter-python.wasm');
-      this.treeSitterParsers.set('python', new Parser.Parser());
-      this.treeSitterParsers.get('python')?.setLanguage(pythonParser);
-
-      this.parserInitialized = true;
-      log('Tree-sitter parsers initialized successfully');
-    } catch (error) {
-      log(`Failed to initialize Tree-sitter parsers: ${error}`);
-      // Continue without tree-sitter, we'll fall back to regex
-    }
   }
 
   /**
@@ -295,14 +260,9 @@ export class CodeChunker {
         case 'typescript':
           return Promise.resolve(this.parseJavaScript(content, true));
         case 'python':
-          // Use tree-sitter if initialized, otherwise fall back to regex
-          if (this.parserInitialized && this.treeSitterParsers.has('python')) {
-            return this.parsePythonWithTreeSitter(content);
-          } else {
-            return Promise.resolve(this.parsePython(content));
-          }
+          return Promise.resolve(this.parsePython(content));
         case 'java':
-          return Promise.resolve(this.parseJava(content));
+          return await this.parseJava(content);
         default:
           logVerbose(
             `AST parsing not supported for language: ${language}. No nodes generated.`,
@@ -451,129 +411,6 @@ export class CodeChunker {
   }
 
   /**
-   * Parse Python using Tree-sitter for more accurate AST extraction
-   */
-  private parsePythonWithTreeSitter(content: string): Promise<AstNode[]> {
-    return new Promise((resolve) => {
-      const semanticNodes: AstNode[] = [];
-      if (!this.parserInitialized) {
-        resolve(this.parsePython(content)); // Fall back to regex
-        return;
-      }
-
-      const pythonParser = this.treeSitterParsers.get('python');
-      if (!pythonParser) {
-        resolve(this.parsePython(content)); // Fall back to regex
-        return;
-      }
-
-      try {
-        let rootNode = null;
-        try {
-          const parseResult = pythonParser.parse(content);
-          rootNode = parseResult ? parseResult.rootNode : null;
-          if (!rootNode) {
-            resolve(this.parsePython(content)); // Fall back to regex if parsing fails
-            return;
-          }
-        } catch (e) {
-          resolve(this.parsePython(content)); // Fall back to regex if parsing fails
-          return;
-        }
-
-        // Define a visitor function to extract functions and classes
-        const visitNode = (node: any) => {
-          if (!node) return;
-
-          if (
-            node.type === 'function_definition' ||
-            node.type === 'class_definition'
-          ) {
-            // Find the identifier node (name)
-            let nameNode = null;
-            for (let i = 0; i < node.childCount; i++) {
-              let child = null;
-              try {
-                child = node.child ? node.child(i) : null;
-              } catch (e) {
-                // Skip if child access fails
-                continue;
-              }
-              if (child && child.type === 'identifier') {
-                nameNode = child;
-                break;
-              }
-            }
-
-            if (nameNode) {
-              semanticNodes.push({
-                type:
-                  node.type === 'function_definition' ? 'function' : 'class',
-                name: nameNode.text || '',
-                start: node.startIndex,
-                end: node.endIndex,
-                loc: {
-                  start: {
-                    line: node.startPosition.row,
-                    column: node.startPosition.column,
-                  },
-                  end: {
-                    line: node.endPosition.row,
-                    column: node.endPosition.column,
-                  },
-                },
-              });
-            }
-          }
-
-          // Visit children recursively
-          for (let i = 0; i < (node.childCount || 0); i++) {
-            let child = null;
-            try {
-              child = node.child ? node.child(i) : null;
-            } catch (e) {
-              continue; // Skip if child access fails
-            }
-            if (child) {
-              visitNode(child);
-            }
-          }
-        };
-
-        // Start visiting from root
-        visitNode(rootNode);
-
-        // Sort nodes by start line
-        semanticNodes.sort((a, b) => a.loc.start.line - b.loc.start.line);
-
-        // If no nodes found, add whole file as one node
-        if (semanticNodes.length === 0 && content.trim().length > 0) {
-          const lines = content.split('\n');
-          semanticNodes.push({
-            type: 'file',
-            name: 'file.py',
-            start: 0,
-            end: content.length,
-            loc: {
-              start: { line: 0, column: 0 },
-              end: {
-                line: lines.length - 1,
-                column: lines[lines.length - 1].length,
-              },
-            },
-          });
-        }
-
-        resolve(semanticNodes);
-      } catch (error) {
-        log(`Error parsing Python with Tree-sitter: ${error}`);
-        // Fall back to regex-based parsing
-        resolve(this.parsePython(content));
-      }
-    });
-  }
-
-  /**
    * Improved Python regex parser with better docstring and decorator handling
    */
   private parsePython(content: string): AstNode[] {
@@ -714,10 +551,12 @@ export class CodeChunker {
   /**
    * Improved Java parser using visitor pattern for robustness
    */
-  private parseJava(content: string): AstNode[] {
+  private async parseJava(content: string): Promise<AstNode[]> {
     const semanticNodes: AstNode[] = [];
     try {
-      const ast: javaParser.CstNode = javaParser.parse(content);
+      // Loaded when it is needed, because that takes a while.
+      const { parse } = await import('java-parser');
+      const ast: CstNode = parse(content);
 
       // Use a proper visitor pattern for Java parsing
       const visitor = {

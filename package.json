@@ -682,7 +682,6 @@
     "@pinecone-database/pinecone": "^5.1.2",
     "diff": "^5.0.0",
     "java-parser": "^2.3.3",
-    "minimatch": "^10.0.1",
-    "web-tree-sitter": "^0.25.3"
+    "minimatch": "^10.0.1"
   }
 }

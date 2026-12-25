@@ -24,6 +24,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - CodeLapse keeps 1,000 snapshots by default, not 50. A limit you set stays as it
   is. Large files that change often are stored whole each time: ignore them, or
   set `maxSnapshotStoreBytes`.
+- Comparing with a commit and listing branches are faster, and a command on a
+  long history no longer opens a file for every snapshot.
+- The extension starts faster: libraries for search load when you search.
 - The Snapshots view opens quickly with a long history, also with a file filter.
   Snapshots from before last week are grouped by month and show their day.
 
