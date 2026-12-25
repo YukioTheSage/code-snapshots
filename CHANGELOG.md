@@ -48,7 +48,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   being restored.
 - Restoring some files over the connector restored all of them.
 - `.vscode/codelapse-connection.json`, which holds a key, is no longer saved in
-  snapshots.
+  snapshots, and closing VS Code deletes it again.
 
 ## [0.10.0] - 2026-09-26
 

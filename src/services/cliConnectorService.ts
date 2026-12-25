@@ -193,6 +193,8 @@ export async function withTimeout<T>(
  * Service that enables CLI tools to communicate with the VSCode extension
  */
 export class CliConnectorService implements vscode.Disposable {
+  /** The connection file this window wrote, while it exists. */
+  private connectionFile: string | undefined;
   private server?: net.Server;
   private connections: Set<net.Socket> = new Set();
   private authenticatedSockets: Set<net.Socket> = new Set();
@@ -1477,9 +1479,25 @@ export class CliConnectorService implements vscode.Disposable {
           mode: 0o600,
         },
       );
+      this.connectionFile = connectionFile;
       log(`Created connection file: ${connectionFile}`);
     } catch (error) {
       log(`Failed to create connection file: ${error}`);
+    }
+  }
+
+  /** Deletes the connection file, unless another window has replaced it. */
+  private removeConnectionFile(): void {
+    const file = this.connectionFile;
+    if (!file) return;
+    this.connectionFile = undefined;
+    try {
+      const { authToken } = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (authToken === this.authToken) fs.unlinkSync(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        log(`Failed to clean up connection file: ${error}`);
+      }
     }
   }
 
@@ -3573,6 +3591,9 @@ export class CliConnectorService implements vscode.Disposable {
    * Clean up resources
    */
   dispose(): void {
+    // First, because the file holds a token and the editor may be closing:
+    // nothing that fails further down may leave it behind.
+    this.removeConnectionFile();
     log('Disposing CLI connector service...');
 
     this.logUnsubscribe?.();
@@ -3599,23 +3620,6 @@ export class CliConnectorService implements vscode.Disposable {
       }
     } catch (error) {
       log(`Failed to clean up socket file: ${error}`);
-    }
-
-    // Clean up connection file
-    try {
-      const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-      if (workspaceRoot) {
-        const connectionFile = path.join(
-          workspaceRoot,
-          '.vscode',
-          'codelapse-connection.json',
-        );
-        if (fs.existsSync(connectionFile)) {
-          fs.unlinkSync(connectionFile);
-        }
-      }
-    } catch (error) {
-      log(`Failed to clean up connection file: ${error}`);
     }
 
     log('CLI connector service disposed');
