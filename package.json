@@ -654,7 +654,6 @@
     "test:coverage": "jest --coverage"
   },
   "devDependencies": {
-    "@types/diff": "^7.0.2",
     "@types/jest": "^29.0.0",
     "@types/mocha": "^10.0.10",
     "@types/node": "14.x",
@@ -680,7 +679,6 @@
     "@google/genai": "^0.10.0",
     "@google/generative-ai": "^0.24.0",
     "@pinecone-database/pinecone": "^5.1.2",
-    "diff": "^5.0.0",
     "java-parser": "^2.3.3",
     "minimatch": "^10.0.1"
   }

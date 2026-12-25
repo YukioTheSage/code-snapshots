@@ -55,7 +55,6 @@ class Named {
   }
 }
 const item = () => ({ show() {}, hide() {}, dispose() {} });
-const folder = global.benchFolder;
 
 module.exports = {
   EventEmitter,
@@ -92,13 +91,15 @@ module.exports = {
     visibleTextEditors: [],
   },
   workspace: {
-    workspaceFolders: folder ? [{ uri: Uri.file(folder) }] : undefined,
+    get workspaceFolders() {
+      return [{ uri: Uri.file(global.benchFolder) }];
+    },
     getConfiguration: () => ({
       get: (key, fallback) => settings[key] ?? fallback,
       inspect: (key) => ({ globalValue: settings[key] }),
       update: async () => undefined,
     }),
-    asRelativePath: ({ path }) => path.slice(folder.length + 1),
+    asRelativePath: ({ path }) => path.slice(global.benchFolder.length + 1),
     onDidChangeConfiguration: on,
     onDidSaveTextDocument: on,
     onDidChangeTextDocument: on,

@@ -1,5 +1,4 @@
 import * as vscode from 'vscode';
-import * as diff from 'diff';
 import { SnapshotManager } from './snapshotManager';
 import { log, logVerbose } from './logger';
 
@@ -129,86 +128,37 @@ export class EditorDecorator implements vscode.Disposable {
       logVerbose(
         `Decorator: Comparing ${relativePath} with snapshot ${lastSnapshot.id}`,
       );
-      const snapshotContent =
-        await this.snapshotManager.getSnapshotFileContentPublic(
-          lastSnapshot.id,
-          relativePath,
-        );
+      const version = document.version;
+      // Asked of the program, because comparing a long file takes a while and
+      // VS Code would wait for it here.
+      const changed = await this.snapshotManager.getChangedLines(
+        lastSnapshot.id,
+        relativePath,
+        document.getText(),
+      );
+      if (this.activeEditor !== editor || document.version !== version) {
+        // The answer is about another text. That change asks again itself.
+        return;
+      }
 
-      // If file didn't exist in the last snapshot or content is null (error?), clear decorations
-      if (snapshotContent === null) {
+      if (!changed) {
         logVerbose(
-          `Decorator: File ${relativePath} not found or content null in last snapshot. Clearing decorations.`,
+          `Decorator: No text of ${relativePath} in the last snapshot. Clearing decorations.`,
         );
         this.clearDecorations(editor);
         return;
       }
-
-      const currentContent = document.getText();
-
-      // If content is identical, clear decorations
-      if (snapshotContent === currentContent) {
-        logVerbose(
-          `Decorator: Content identical for ${relativePath}. Clearing decorations.`,
-        );
-        this.clearDecorations(editor);
-        return;
-      }
-
-      // Calculate diff
-      const lineDiffs = diff.diffLines(snapshotContent, currentContent);
 
       const addedLines: vscode.Range[] = [];
-      const modifiedLines: vscode.Range[] = [];
-      let currentLineIndex = 0;
-
-      lineDiffs.forEach((part) => {
-        const lineCount = part.count || 0;
-        if (part.added) {
-          // Treat all added lines as 'added' for simplicity now
-          for (let i = 0; i < lineCount; i++) {
-            addedLines.push(document.lineAt(currentLineIndex + i).range);
-          }
-        } else if (part.removed) {
-          // Removed lines don't exist in the current editor, but they imply the lines *around* them might be 'modified'
-          // A simple approach: mark the line *before* the deletion block as modified, if it exists and wasn't added.
-          if (
-            currentLineIndex > 0 &&
-            !lineDiffs.find((p) => p.added && p.count && currentLineIndex > 0)
-          ) {
-            // Check if previous line wasn't added
-            const prevLineRange = document.lineAt(currentLineIndex - 1).range;
-            // Avoid double-marking if already marked as added
-            if (!addedLines.some((r) => r.isEqual(prevLineRange))) {
-              modifiedLines.push(prevLineRange);
-            }
-          }
-          // We don't advance currentLineIndex for removed parts as they aren't in the current doc
-          return; // Skip advancing line index for removed blocks
-        } else {
-          // Common lines - check if the *next* part is a removal, indicating modification
-          const nextPartIndex = lineDiffs.indexOf(part) + 1;
-          if (
-            nextPartIndex < lineDiffs.length &&
-            lineDiffs[nextPartIndex].removed
-          ) {
-            // Mark the last line of this common block as modified
-            if (lineCount > 0) {
-              const modRange = document.lineAt(
-                currentLineIndex + lineCount - 1,
-              ).range;
-              // Avoid double-marking if already marked as added
-              if (!addedLines.some((r) => r.isEqual(modRange))) {
-                modifiedLines.push(modRange);
-              }
-            }
-          }
+      for (const [start, end] of changed.added) {
+        for (let line = start; line < end; line++) {
+          addedLines.push(document.lineAt(line).range);
         }
-        // Advance line index only for added or common parts
-        if (!part.removed) {
-          currentLineIndex += lineCount;
-        }
-      });
+      }
+      // Lines that are gone cannot be marked, so the one before them is.
+      const modifiedLines = changed.goneAfter.map(
+        (line) => document.lineAt(line).range,
+      );
 
       logVerbose(
         `Decorator: Applying decorations for ${relativePath}: +${addedLines.length} ~${modifiedLines.length}`,

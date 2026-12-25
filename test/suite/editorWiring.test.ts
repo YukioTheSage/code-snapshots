@@ -361,23 +361,24 @@ suite("editor wiring", function () {
     restore(): void;
   } {
     const calls: { id: string; rel: string }[] = [];
-    const original = manager.getSnapshotFileContentPublic;
+    const original = manager.getChangedLines;
     assert.strictEqual(
       typeof original,
       "function",
-      "SnapshotManager.getSnapshotFileContentPublic is missing (src/snapshotManager.ts:1548)",
+      "SnapshotManager.getChangedLines is missing",
     );
-    manager.getSnapshotFileContentPublic = async function (
+    manager.getChangedLines = async function (
       id: string,
       rel: string,
-    ): Promise<string | null> {
+      text: string,
+    ): Promise<unknown> {
       calls.push({ id, rel });
-      return original.call(manager, id, rel);
+      return original.call(manager, id, rel, text);
     };
     return {
       calls,
       restore(): void {
-        delete manager.getSnapshotFileContentPublic;
+        delete manager.getChangedLines;
       },
     };
   }

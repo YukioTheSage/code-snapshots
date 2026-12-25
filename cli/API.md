@@ -92,12 +92,14 @@ extension answers in the same folder.
 | `getChunkContext` |  | Answered by VS Code |
 | `getChunkDependencies` |  | Answered by VS Code |
 | `getChunkMetadata` |  | Answered by VS Code |
+| `getChangedLines` |  | **snapshotId**, **filePath**, **text** |
 | `getConfig` | `config get` | key |
 | `getConfigSchema` | `config list` |  |
 | `getCurrentState` |  | Answered by VS Code |
 | `getFileHistory` | `files history` | **filePath**, limit, since, includeContent, sortOrder |
 | `getFileSpans` |  |  |
 | `getGitBranchInfo` | `git info` |  |
+| `getHistory` |  |  |
 | `getLogs` | `diagnostics logs` | lines, level, since |
 | `getPerformanceMetrics` | `diagnostics performance` | includeHistory, timeRange |
 | `getSnapshot` | `snapshot show` | **id** |

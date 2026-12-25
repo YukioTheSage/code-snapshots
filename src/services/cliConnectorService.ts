@@ -4,7 +4,6 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
-import * as diff from 'diff';
 import { toRatio } from './qualityScale';
 import { resolveSetting } from '../configSource';
 import { TerminalApiService } from './terminalApiService';
@@ -1143,113 +1142,25 @@ export class CliConnectorService implements vscode.Disposable {
   }
 
   /**
-   * Handle `compareSnapshotWithGitCommit`: compare the snapshot's file contents
-   * with the tree of a commit.
-   *
-   * The Git API exposes no tree listing, so the comparison walks the paths the
-   * snapshot records. Files that exist in the commit but are absent from the
-   * snapshot entirely cannot be seen; files that were deleted at snapshot time
-   * are recorded explicitly by the snapshot service (as `deleted`), so those
-   * are still reported.
+   * Handle `compareSnapshotWithGitCommit`. The program compares, because the
+   * Git extension would start git once for every file.
    */
   private async handleCompareSnapshotWithGitCommit(
     data: any,
   ): Promise<GitComparisonResult> {
-    const snapshotId = this.requireNonEmptyString(
-      data?.snapshotId,
-      'snapshotId',
-    );
-    const commitHash = this.requireCommitHash(data?.commitHash);
-    const includeFileList = data?.includeFileList === true;
-
-    const repository = await this.getGitRepository();
-    const workspaceRoot = this.getWorkspaceFolder().uri.fsPath;
-    const snapshot = await this.terminalApiService.getSnapshot(snapshotId);
-
-    if (!snapshot) {
-      throw new Error(`Snapshot ${snapshotId} not found.`);
-    }
-
-    const differences: GitFileDifference[] = [];
-    const fileChanges = {
-      added: [] as string[],
-      modified: [] as string[],
-      deleted: [] as string[],
-    };
-
-    const record = (
-      file: string,
-      changeType: GitFileChangeType,
-      counts?: { linesAdded: number; linesRemoved: number },
-    ): void => {
-      differences.push(
-        includeFileList && counts
-          ? { file, changeType, ...counts }
-          : { file, changeType },
+    const { differences, fileChanges } =
+      await this.terminalApiService.askProgram<GitComparisonResult>(
+        'compareSnapshotWithGitCommit',
+        {
+          snapshotId: this.requireNonEmptyString(
+            data?.snapshotId,
+            'snapshotId',
+          ),
+          commitHash: this.requireCommitHash(data?.commitHash),
+          includeFileList: data?.includeFileList === true,
+        },
       );
-      fileChanges[changeType].push(file);
-    };
-
-    for (const [snapshotPath, fileData] of Object.entries(snapshot.files)) {
-      const repositoryPath = this.toRepositoryPath(
-        repository,
-        workspaceRoot,
-        snapshotPath,
-      );
-      if (!repositoryPath) {
-        continue;
-      }
-
-      // `show` rejects when the path is not in that commit's tree, which is how
-      // a file is recognised as added or deleted. A ref that matches the hash
-      // format but does not resolve in the repository fails the same way, so
-      // such a ref reads as "every snapshot file was added" — the CLI's
-      // standalone mode, which shells out to `git show`, behaves identically.
-      const committed = await this.readCommittedFile(
-        repository,
-        commitHash,
-        repositoryPath,
-      );
-
-      if (fileData.deleted) {
-        if (committed !== null) {
-          record(repositoryPath, 'deleted', {
-            linesAdded: 0,
-            linesRemoved: this.countLines(committed),
-          });
-        }
-        continue;
-      }
-
-      const content = await this.terminalApiService.getSnapshotFileContent(
-        snapshotId,
-        snapshotPath,
-      );
-      if (content === null) {
-        // Not text, so only the file's presence can be compared.
-        if (committed === null) {
-          record(repositoryPath, 'added');
-        }
-        continue;
-      }
-
-      if (committed === null) {
-        record(repositoryPath, 'added', {
-          linesAdded: this.countLines(content),
-          linesRemoved: 0,
-        });
-      } else if (content !== committed) {
-        record(
-          repositoryPath,
-          'modified',
-          this.countChangedLines(committed, content),
-        );
-      }
-    }
-
-    differences.sort((a, b) => a.file.localeCompare(b.file));
-
-    return includeFileList ? { differences, fileChanges } : { differences };
+    return fileChanges ? { differences, fileChanges } : { differences };
   }
 
   /**
@@ -1350,60 +1261,6 @@ export class CliConnectorService implements vscode.Disposable {
     return description
       ? `Snapshot: ${description} [${snapshot.id}]`
       : `Snapshot ${snapshot.id}`;
-  }
-
-  /**
-   * Read a file from a commit's tree, or null when that commit does not contain
-   * the path (`git show <commit>:<path>` fails).
-   */
-  private async readCommittedFile(
-    repository: GitRepository,
-    commitHash: string,
-    repositoryPath: string,
-  ): Promise<string | null> {
-    try {
-      return await repository.show(commitHash, repositoryPath);
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Count the lines of a file, ignoring a trailing newline.
-   */
-  private countLines(content: string): number {
-    if (content.length === 0) {
-      return 0;
-    }
-
-    const lines = content.split(/\r\n|\r|\n/);
-    if (lines[lines.length - 1] === '') {
-      lines.pop();
-    }
-
-    return lines.length;
-  }
-
-  /**
-   * Count the lines a change adds and removes.
-   */
-  private countChangedLines(
-    previous: string,
-    current: string,
-  ): { linesAdded: number; linesRemoved: number } {
-    let linesAdded = 0;
-    let linesRemoved = 0;
-
-    for (const change of diff.diffLines(previous, current)) {
-      const count = change.count ?? this.countLines(change.value);
-      if (change.added) {
-        linesAdded += count;
-      } else if (change.removed) {
-        linesRemoved += count;
-      }
-    }
-
-    return { linesAdded, linesRemoved };
   }
 
   /**

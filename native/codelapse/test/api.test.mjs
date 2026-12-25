@@ -53,6 +53,10 @@ test('api: a snapshot from start to end', (t) => {
   assert.equal(range(snapshot.timestamp), 1);
   assert.equal(range(snapshot.timestamp + 1), 0);
   assert.equal(api(w, 'getSnapshot', id).id, id);
+  const history = api(w, 'getHistory');
+  assert.deepEqual(history.snapshots, api(w, 'getSnapshots'));
+  const { currentSnapshot } = api(w, 'getStatus');
+  assert.equal(history.currentSnapshot, currentSnapshot);
   const file = { snapshotId: id, filePath: 'a.txt' };
   assert.equal(api(w, 'getSnapshotFileContent', file), 'one\n');
   assert.deepEqual(api(w, 'getSnapshotChanges', { id }).modified, []);
@@ -66,6 +70,31 @@ test('api: a snapshot from start to end', (t) => {
   assert.equal(w.read('a.txt'), 'one\n');
   api(w, 'deleteSnapshot', { id });
   assert.equal(api(w, 'getStatus').totalSnapshots, 1);
+});
+
+test('api: the lines of a text that changed since a snapshot', (t) => {
+  const w = workspace(t);
+  w.write('a.txt', 'one\ntwo\nthree\nfour\nfive\n');
+  w.write('b.bin', Buffer.from([0, 1, 2]));
+  const snapshotId = w.create();
+  const lines = (text, filePath = 'a.txt') =>
+    api(w, 'getChangedLines', { snapshotId, filePath, text });
+  assert.deepEqual(lines('one\ntwo\nthree\nfour\nfive\n'), {
+    added: [],
+    goneAfter: [],
+  });
+  // One line replaced, one gone, two new.
+  assert.deepEqual(lines('one\n2\nthree\nfive\nsix\nseven'), {
+    added: [
+      [1, 2],
+      [4, 6],
+    ],
+    goneAfter: [0, 2],
+  });
+  assert.deepEqual(lines('two\nthree\nfour\nfive\n').goneAfter, []);
+  assert.deepEqual(lines(''), { added: [], goneAfter: [] });
+  assert.equal(lines('x', 'none.txt'), null);
+  assert.equal(lines('x', 'b.bin'), null);
 });
 
 test('api: change counts and file spans agree with the lists', (t) => {

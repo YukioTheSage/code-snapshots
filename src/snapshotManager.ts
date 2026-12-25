@@ -116,6 +116,14 @@ interface FileSpans {
   files: Record<string, [from: number, to: number][]>;
 }
 
+/** Lines count from 0. */
+export interface ChangedLines {
+  /** New lines, from the first to before the second. */
+  added: [start: number, end: number][];
+  /** Lines after which others are gone. */
+  goneAfter: number[];
+}
+
 /** Changes by the command line come as several file events. */
 const STORE_EVENT_DELAY_MS = 150;
 
@@ -146,6 +154,8 @@ export class SnapshotManager implements vscode.Disposable {
    */
   private activeSnapshotId: string | null = null;
   private summaries = new Map<string, ChangeSummary>();
+  /** The list is shown, but what its snapshots changed is not known yet. */
+  private countsAreMissing = false;
   private fileLists = new Map<string, Promise<SnapshotFiles>>();
   private fileSpans?: Promise<FileSpans>;
   private damagedFiles: Record<string, string[]> = {};
@@ -205,14 +215,14 @@ export class SnapshotManager implements vscode.Disposable {
   }
 
   private async readList(): Promise<void> {
-    const [snapshots, status] = await Promise.all([
-      this.ask<Snapshot[]>('getSnapshots'),
-      this.ask<{ currentSnapshot: string | null }>('getStatus'),
-    ]);
+    const { snapshots, currentSnapshot: active } = await this.ask<{
+      snapshots: Snapshot[];
+      currentSnapshot: string | null;
+    }>('getHistory');
     const before = this.snapshots;
     const activeBefore = this.activeSnapshotId;
-    const active = status.currentSnapshot ?? null;
     const changed =
+      this.countsAreMissing ||
       active !== activeBefore ||
       JSON.stringify(snapshots) !== JSON.stringify(before);
     if (!changed) {
@@ -235,6 +245,11 @@ export class SnapshotManager implements vscode.Disposable {
       }
     });
     if (unknown.length > 0) {
+      this.countsAreMissing = true;
+      if (before.length === 0) {
+        // Counting reads every snapshot. The list does not have to wait.
+        this.show(snapshots, active, summaries);
+      }
       // One question for all of them, because there can be a thousand.
       const { counts } = await this.ask<{
         counts: Record<string, ChangeSummary | { error: string }>;
@@ -247,13 +262,9 @@ export class SnapshotManager implements vscode.Disposable {
           summaries.set(id, count);
         }
       }
+      this.countsAreMissing = false;
     }
-
-    this.snapshots = snapshots;
-    this.activeSnapshotId = active;
-    this.summaries = summaries;
-    this.fileSpans = undefined;
-    this._onDidChangeSnapshots.fire();
+    this.show(snapshots, active, summaries);
 
     // Deleted here, by the limits, or by the command line.
     const present = new Set(snapshots.map(({ id }) => id));
@@ -263,6 +274,18 @@ export class SnapshotManager implements vscode.Disposable {
         await this.purgeFromSearch(id);
       }
     }
+  }
+
+  private show(
+    snapshots: Snapshot[],
+    active: string | null,
+    summaries: Map<string, ChangeSummary>,
+  ): void {
+    this.snapshots = snapshots;
+    this.activeSnapshotId = active;
+    this.summaries = summaries;
+    this.fileSpans = undefined;
+    this._onDidChangeSnapshots.fire();
   }
 
   /** After a change that is already done, so a failure here can only be told. */
@@ -443,6 +466,22 @@ export class SnapshotManager implements vscode.Disposable {
     return await this.ask<string | null>('getSnapshotFileContent', {
       snapshotId,
       filePath: withSlashes(relativePath),
+    });
+  }
+
+  /**
+   * What changed in a text since a snapshot. Null means the snapshot does not
+   * have the file, or that it is not text there.
+   */
+  public async getChangedLines(
+    snapshotId: string,
+    relativePath: string,
+    text: string,
+  ): Promise<ChangedLines | null> {
+    return await this.ask<ChangedLines | null>('getChangedLines', {
+      snapshotId,
+      filePath: withSlashes(relativePath),
+      text,
     });
   }
 

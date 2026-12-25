@@ -10,7 +10,7 @@ use super::commands::find_command;
 use super::commands::snapshots::run_preview;
 use super::extension;
 use super::show;
-use crate::diff::as_text;
+use crate::diff::{LineDiff, as_text};
 use crate::engine::compare::{Counts, changes, count_changes, file_spans};
 use crate::engine::{Access, Snapshot};
 use crate::json::{self, Object, get_path};
@@ -221,12 +221,14 @@ static METHODS: &[Method] = &[
     Method::of_extension("getChunkContext"),
     Method::of_extension("getChunkDependencies"),
     Method::of_extension("getChunkMetadata"),
+    Method::own("getChangedLines", &LINES).pick("lines").fields(&[arg(0, "snapshotId|id"), arg(1, "filePath"), arg(2, "text").may_be_blank()]),
     Method::new("getConfig", "config get").fields(&[optional_arg(0, "key")]),
     Method::new("getConfigSchema", "config list"),
     Method::of_extension("getCurrentState"),
     Method::new("getFileHistory", "files history").fields(&[arg(0, "filePath"), option("limit", "limit"), option("since", "since"), option("content", "includeContent"), option("sort-order", "sortOrder")]),
     Method::own("getFileSpans", &SPANS),
     Method::new("getGitBranchInfo", "git info"),
+    Method::own("getHistory", &HISTORY),
     Method::new("getLogs", "diagnostics logs").fields(&[option("lines", "lines"), option("level", "level"), option("since", "since")]),
     Method::new("getPerformanceMetrics", "diagnostics performance").fields(&[option("history", "includeHistory"), option("time-range", "timeRange")]),
     Method::new("getSnapshot", "snapshot show").pick("snapshot").fields(&[SNAPSHOT_ID]),
@@ -382,6 +384,8 @@ static PREVIEW: Command = Command::new("previewRestore", "", "", run_preview);
 static CHANGES: Command = Command::new("getSnapshotChanges", "", "", run_changes);
 static COUNTS: Command = Command::new("getChangeCounts", "", "", run_counts);
 static SPANS: Command = Command::new("getFileSpans", "", "", run_spans);
+static HISTORY: Command = Command::new("getHistory", "", "", run_history);
+static LINES: Command = Command::new("getChangedLines", "", "", run_lines);
 static FILE_TEXT: Command = Command::new("getSnapshotFileContent", "", "", run_file_text);
 static STREAM_LOGS: Command = Command::new("streamLogs", "", "", run_stream_logs);
 
@@ -389,6 +393,19 @@ fn run_changes(call: &Call) -> Result<Reply> {
     let store = call.open(Access::Read)?;
     let snapshot = store.find_snapshot(call.arg(0))?;
     Ok(Reply::new().with("changes", show::changes(changes(&store, snapshot)?)))
+}
+
+/// Every snapshot, and the one the folder reflects, from one look at the store.
+/// The extension asks this after every change.
+fn run_history(call: &Call) -> Result<Reply> {
+    let store = call.open(Access::Read)?;
+    let current = store.snapshot(&store.current().id);
+    Ok(Reply::new()
+        .with("snapshots", show::snapshots(store.snapshots()))
+        .with(
+            "currentSnapshot",
+            current.map(|snapshot| snapshot.id.as_str()),
+        ))
 }
 
 /// How many files changed with each snapshot, for all or the named ones. One
@@ -426,14 +443,35 @@ fn run_spans(call: &Call) -> Result<Reply> {
 
 /// Null when it is not there, or not text. getSnapshotFile returns any file.
 fn run_file_text(call: &Call) -> Result<Reply> {
+    let data = file_data(call)?;
+    Ok(Reply::new().with("content", data.as_deref().and_then(as_text)))
+}
+
+/// Which lines of a text are new since a snapshot, as ranges without their end,
+/// and after which lines others are gone. Null when the snapshot has no text to
+/// compare with. An editor asks this while someone types.
+fn run_lines(call: &Call) -> Result<Reply> {
+    let data = file_data(call)?;
+    let lines = data.as_deref().and_then(as_text).map(|old| {
+        let hunks = LineDiff::new(old, call.arg(2), false).hunks(0);
+        let added = hunks.iter().map(|hunk| &hunk.new);
+        let added = added.filter(|new| !new.is_empty());
+        let gone = hunks.iter().filter(|hunk| !hunk.old.is_empty());
+        json!({
+            "added": Vec::from_iter(added.map(|new| [new.start, new.end])),
+            "goneAfter": Vec::from_iter(gone.filter_map(|hunk| hunk.new.start.checked_sub(1))),
+        })
+    });
+    Ok(Reply::new().with("lines", lines))
+}
+
+fn file_data(call: &Call) -> Result<Option<Vec<u8>>> {
     let store = call.open(Access::Read)?;
     let snapshot = store.find_snapshot(call.arg(0))?;
-    let entry = path::inside(call.workspace(), call.arg(1))
-        .and_then(|path| store.find_file(&snapshot.root, &path));
-    let data = entry
+    path::inside(call.workspace(), call.arg(1))
+        .and_then(|path| store.find_file(&snapshot.root, &path))
         .map(|entry| store.objects.get(&entry.hash))
-        .transpose()?;
-    Ok(Reply::new().with("content", data.as_deref().and_then(as_text)))
+        .transpose()
 }
 
 fn run_stream_logs(_: &Call) -> Result<Reply> {

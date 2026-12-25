@@ -61,6 +61,26 @@ export function formatTreeDescription(parts: {
   return directory ? `${directory}  ${suffix}` : suffix;
 }
 
+let formats: Record<'month' | 'time' | 'dayAndTime', Intl.DateTimeFormat>;
+
+/** Kept, because making one takes far longer than using it. */
+function dateFormats(): typeof formats {
+  const time = {
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  } as const;
+  return (formats ??= {
+    month: new Intl.DateTimeFormat([], { month: 'long', year: 'numeric' }),
+    time: new Intl.DateTimeFormat([], time),
+    dayAndTime: new Intl.DateTimeFormat([], {
+      month: 'short',
+      day: 'numeric',
+      ...time,
+    }),
+  });
+}
+
 /**
  * Determines the date group for a timestamp: Today, Yesterday, This Week, Last
  * Week, or the month.
@@ -87,10 +107,7 @@ function getRelativeDateGroup(timestamp: number): string {
   } else if (snapshotDate >= lastWeekStart) {
     return 'Last Week';
   } else {
-    return snapshotDate.toLocaleDateString([], {
-      month: 'long',
-      year: 'numeric',
-    });
+    return dateFormats().month.format(snapshotDate);
   }
 }
 
@@ -438,6 +455,15 @@ export class SnapshotTreeDataProvider
     return element;
   }
 
+  /** VS Code asks this when the mouse rests on an item. */
+  resolveTreeItem(
+    item: vscode.TreeItem,
+    element: SnapshotTreeItem,
+  ): vscode.TreeItem {
+    item.tooltip ??= element.describe?.();
+    return item;
+  }
+
   /**
    * Returns the children for the given element or root elements if no element is provided.
    * @param element The parent element or undefined for the root.
@@ -691,6 +717,8 @@ export class SnapshotTreeItem extends vscode.TreeItem {
   public snapshotId?: string; // Undefined for group items
   public snapshotTimestamp?: number; // Undefined for group items
   public readonly changeType?: 'added' | 'modified' | 'deleted'; // Undefined for group/snapshot items
+  /** Writes the hover text. Only done when it is shown: there can be thousands. */
+  public readonly describe?: () => vscode.MarkdownString;
 
   /**
    * Creates an instance of SnapshotTreeItem.
@@ -712,7 +740,7 @@ export class SnapshotTreeItem extends vscode.TreeItem {
     let collapsibleState: vscode.TreeItemCollapsibleState;
     let contextValue: string;
     let description: string | undefined;
-    let tooltip: string | vscode.MarkdownString = '';
+    let describe: (() => vscode.MarkdownString) | undefined;
     let command: vscode.Command | undefined;
     let resourceUri: vscode.Uri | undefined;
     let iconPath:
@@ -736,34 +764,36 @@ export class SnapshotTreeItem extends vscode.TreeItem {
       iconPath = new vscode.ThemeIcon('calendar');
       id = `group_${groupName.replace(/\s+/g, '_')}`; // Create a unique ID for the group
 
-      const groupTooltip = new vscode.MarkdownString('', true);
-      groupTooltip.supportThemeIcons = true;
-      groupTooltip.appendMarkdown(`### $(calendar) ${groupName}\n\n`);
-      groupTooltip.appendMarkdown(
-        `Contains **${groupSnapshots.length}** snapshots.\n`,
-      );
-      if (filterInfo) {
-        groupTooltip.appendMarkdown(`\n**Filters Active:** ${filterInfo}\n`);
-      }
-      // Summarize total changes across all snapshots in this group
-      const totalSummary = groupSnapshots.reduce(
-        (acc, snap) => {
-          const s = snapshotManager.getSnapshotChangeSummary(snap.id);
-          acc.added += s.added;
-          acc.modified += s.modified;
-          acc.deleted += s.deleted;
-          return acc;
-        },
-        {
-          added: 0,
-          modified: 0,
-          deleted: 0,
-        },
-      );
-      groupTooltip.appendMarkdown(
-        `\n**Total Changes:** $(diff-added) ${totalSummary.added} $(diff-modified) ${totalSummary.modified} $(diff-removed) ${totalSummary.deleted}\n\n`,
-      );
-      tooltip = groupTooltip;
+      describe = () => {
+        const groupTooltip = new vscode.MarkdownString('', true);
+        groupTooltip.supportThemeIcons = true;
+        groupTooltip.appendMarkdown(`### $(calendar) ${groupName}\n\n`);
+        groupTooltip.appendMarkdown(
+          `Contains **${groupSnapshots.length}** snapshots.\n`,
+        );
+        if (filterInfo) {
+          groupTooltip.appendMarkdown(`\n**Filters Active:** ${filterInfo}\n`);
+        }
+        // Summarize total changes across all snapshots in this group
+        const totalSummary = groupSnapshots.reduce(
+          (acc, snap) => {
+            const s = snapshotManager.getSnapshotChangeSummary(snap.id);
+            acc.added += s.added;
+            acc.modified += s.modified;
+            acc.deleted += s.deleted;
+            return acc;
+          },
+          {
+            added: 0,
+            modified: 0,
+            deleted: 0,
+          },
+        );
+        groupTooltip.appendMarkdown(
+          `\n**Total Changes:** $(diff-added) ${totalSummary.added} $(diff-modified) ${totalSummary.modified} $(diff-removed) ${totalSummary.deleted}\n\n`,
+        );
+        return groupTooltip;
+      };
       command = undefined;
       resourceUri = undefined;
 
@@ -818,44 +848,47 @@ export class SnapshotTreeItem extends vscode.TreeItem {
         resourceUri = vscode.Uri.file(relativePath);
       }
 
-      // Create detailed tooltip for file items
-      const fileTooltip = new vscode.MarkdownString('', true);
-      fileTooltip.supportThemeIcons = true;
-      fileTooltip.appendMarkdown(`**File:** \`${relativePath}\`\n\n`);
-      fileTooltip.appendMarkdown(
-        `**Snapshot:** ${
-          snapshot.description || snapshot.id.substring(0, 8)
-        }\n`,
-      );
-      fileTooltip.appendMarkdown(
-        `*(Taken: ${new Date(snapshot.timestamp).toLocaleString()})*\n\n`,
-      );
-      if (file?.linesAdded !== undefined && changeType === 'modified') {
+      describe = () => {
+        const fileTooltip = new vscode.MarkdownString('', true);
+        fileTooltip.supportThemeIcons = true;
+        fileTooltip.appendMarkdown(`**File:** \`${relativePath}\`\n\n`);
         fileTooltip.appendMarkdown(
-          `**Diff:** +${file.linesAdded}/-${file.linesRemoved ?? 0} lines\n\n`,
+          `**Snapshot:** ${
+            snapshot.description || snapshot.id.substring(0, 8)
+          }\n`,
         );
-      }
-      // Display change status clearly
-      if (changeType === 'added')
         fileTooltip.appendMarkdown(
-          `$(diff-added) **Added** in this snapshot\n\n`,
+          `*(Taken: ${new Date(snapshot.timestamp).toLocaleString()})*\n\n`,
         );
-      else if (changeType === 'modified')
+        if (file?.linesAdded !== undefined && changeType === 'modified') {
+          fileTooltip.appendMarkdown(
+            `**Diff:** +${file.linesAdded}/-${
+              file.linesRemoved ?? 0
+            } lines\n\n`,
+          );
+        }
+        // Display change status clearly
+        if (changeType === 'added')
+          fileTooltip.appendMarkdown(
+            `$(diff-added) **Added** in this snapshot\n\n`,
+          );
+        else if (changeType === 'modified')
+          fileTooltip.appendMarkdown(
+            `$(diff-modified) **Modified** in this snapshot\n\n`,
+          );
+        else if (changeType === 'deleted')
+          fileTooltip.appendMarkdown(
+            `$(diff-removed) **Deleted** in this snapshot\n\n`,
+          );
+        else
+          fileTooltip.appendMarkdown(
+            `$(circle-outline) Unchanged from previous\n\n`,
+          ); // Clarify unchanged status
         fileTooltip.appendMarkdown(
-          `$(diff-modified) **Modified** in this snapshot\n\n`,
+          `**Actions:** Click to compare, Right-click for more.`,
         );
-      else if (changeType === 'deleted')
-        fileTooltip.appendMarkdown(
-          `$(diff-removed) **Deleted** in this snapshot\n\n`,
-        );
-      else
-        fileTooltip.appendMarkdown(
-          `$(circle-outline) Unchanged from previous\n\n`,
-        ); // Clarify unchanged status
-      fileTooltip.appendMarkdown(
-        `**Actions:** Click to compare, Right-click for more.`,
-      );
-      tooltip = fileTooltip;
+        return fileTooltip;
+      };
 
       // Set command to trigger comparison when the file item is clicked
       command = {
@@ -876,14 +909,10 @@ export class SnapshotTreeItem extends vscode.TreeItem {
       // SNAPSHOT ITEM
     } else if (snapshot) {
       const date = new Date(snapshot.timestamp);
-      const formattedTime = date.toLocaleString([], {
-        ...(isGroupedByDay(snapshot.timestamp)
-          ? {}
-          : { month: 'short', day: 'numeric' }),
-        hour: '2-digit',
-        minute: '2-digit',
-        second: '2-digit',
-      });
+      const { time, dayAndTime } = dateFormats();
+      const formattedTime = (
+        isGroupedByDay(snapshot.timestamp) ? time : dayAndTime
+      ).format(date);
       collapsibleState = vscode.TreeItemCollapsibleState.Collapsed; // Snapshots can be expanded to show files
       contextValue = 'snapshotItem';
       id = snapshot.id; // Use snapshot ID as the tree item ID
@@ -925,64 +954,67 @@ export class SnapshotTreeItem extends vscode.TreeItem {
       // Join parts with a separator for readability
       description = descParts.join('  |  ');
 
-      // Create rich markdown tooltip
-      const snapshotTooltip = new vscode.MarkdownString('', true);
-      snapshotTooltip.supportThemeIcons = true;
-      let title = snapshot.description
-        ? `"${snapshot.description}"`
-        : `Snapshot ${snapshot.id.substring(0, 8)}`;
-      if (snapshot.isFavorite) title = `$(star-full) ${title}`;
-      if (isCurrent) title = `$(debug-step-back) ${title} (Current)`; // Use step-back icon for current
-      snapshotTooltip.appendMarkdown(`### ${title}\n\n`);
-      snapshotTooltip.appendMarkdown(`**Taken:** ${date.toLocaleString()}\n\n`);
-      if (snapshot.taskReference)
+      const summary = snapshotManager.getSnapshotChangeSummary(snapshot.id);
+      describe = () => {
+        const snapshotTooltip = new vscode.MarkdownString('', true);
+        snapshotTooltip.supportThemeIcons = true;
+        let title = snapshot.description
+          ? `"${snapshot.description}"`
+          : `Snapshot ${snapshot.id.substring(0, 8)}`;
+        if (snapshot.isFavorite) title = `$(star-full) ${title}`;
+        if (isCurrent) title = `$(debug-step-back) ${title} (Current)`; // Use step-back icon for current
+        snapshotTooltip.appendMarkdown(`### ${title}\n\n`);
         snapshotTooltip.appendMarkdown(
-          `**Task:** \`${snapshot.taskReference}\`\n\n`,
+          `**Taken:** ${date.toLocaleString()}\n\n`,
         );
-      // Combine Git info onto one line if both exist
-      let fullGitInfo = '';
-      if (snapshot.gitBranch)
-        fullGitInfo += `$(git-branch) ${snapshot.gitBranch}`;
-      if (snapshot.gitCommitHash)
-        fullGitInfo += `${
-          fullGitInfo ? ' ' : '' // Add space if branch was already added
-        }$(git-commit) \`${snapshot.gitCommitHash.substring(0, 7)}\``;
-      if (fullGitInfo)
-        snapshotTooltip.appendMarkdown(`**Git:** ${fullGitInfo}\n\n`);
-      // Display tags
-      if (snapshot.tags && snapshot.tags.length > 0) {
+        if (snapshot.taskReference)
+          snapshotTooltip.appendMarkdown(
+            `**Task:** \`${snapshot.taskReference}\`\n\n`,
+          );
+        // Combine Git info onto one line if both exist
+        let fullGitInfo = '';
+        if (snapshot.gitBranch)
+          fullGitInfo += `$(git-branch) ${snapshot.gitBranch}`;
+        if (snapshot.gitCommitHash)
+          fullGitInfo += `${
+            fullGitInfo ? ' ' : '' // Add space if branch was already added
+          }$(git-commit) \`${snapshot.gitCommitHash.substring(0, 7)}\``;
+        if (fullGitInfo)
+          snapshotTooltip.appendMarkdown(`**Git:** ${fullGitInfo}\n\n`);
+        // Display tags
+        if (snapshot.tags && snapshot.tags.length > 0) {
+          snapshotTooltip.appendMarkdown(
+            `**Tags:** ${snapshot.tags.map((t) => `\`#${t}\``).join(' ')}\n\n`,
+          );
+        }
+        // Display notes
+        if (snapshot.notes) {
+          // Truncate notes preview to first two lines
+          const lines = snapshot.notes.split('\n');
+          const preview =
+            lines.slice(0, 2).join('\n') + (lines.length > 2 ? '\n...' : '');
+          snapshotTooltip.appendMarkdown(`**Notes:**\n\n${preview}\n\n`);
+        }
+        // Show change summary
+        if (summary.added > 0 || summary.modified > 0 || summary.deleted > 0) {
+          snapshotTooltip.appendMarkdown(
+            `**Changes:** $(diff-added) ${summary.added} $(diff-modified) ${summary.modified} $(diff-removed) ${summary.deleted}\n\n`,
+          );
+        } else {
+          snapshotTooltip.appendMarkdown(
+            `**Changes:** None detected relative to previous snapshot.\n\n`,
+          );
+        }
+        if (unrecoverable.length > 0) {
+          snapshotTooltip.appendMarkdown(
+            `\n$(warning) **${unrecoverable.length} file(s) in this snapshot cannot be restored** — their content is damaged, as the last diagnostics found.\n\n`,
+          );
+        }
         snapshotTooltip.appendMarkdown(
-          `**Tags:** ${snapshot.tags.map((t) => `\`#${t}\``).join(' ')}\n\n`,
+          `---\n**Actions:** Click to view changed files, Right-click for more options.`,
         );
-      }
-      // Display notes
-      if (snapshot.notes) {
-        // Truncate notes preview to first two lines
-        const lines = snapshot.notes.split('\n');
-        const preview =
-          lines.slice(0, 2).join('\n') + (lines.length > 2 ? '\n...' : '');
-        snapshotTooltip.appendMarkdown(`**Notes:**\n\n${preview}\n\n`);
-      }
-      // Show change summary
-      const summary = snapshotManager.getSnapshotChangeSummary(snapshot.id); // Calculate summary once
-      if (summary.added > 0 || summary.modified > 0 || summary.deleted > 0) {
-        snapshotTooltip.appendMarkdown(
-          `**Changes:** $(diff-added) ${summary.added} $(diff-modified) ${summary.modified} $(diff-removed) ${summary.deleted}\n\n`,
-        );
-      } else {
-        snapshotTooltip.appendMarkdown(
-          `**Changes:** None detected relative to previous snapshot.\n\n`,
-        );
-      }
-      if (unrecoverable.length > 0) {
-        snapshotTooltip.appendMarkdown(
-          `\n$(warning) **${unrecoverable.length} file(s) in this snapshot cannot be restored** — their content is damaged, as the last diagnostics found.\n\n`,
-        );
-      }
-      snapshotTooltip.appendMarkdown(
-        `---\n**Actions:** Click to view changed files, Right-click for more options.`,
-      );
-      tooltip = snapshotTooltip;
+        return snapshotTooltip;
+      };
 
       // Set command to show changed files when snapshot item is clicked
       command = {
@@ -1040,7 +1072,6 @@ export class SnapshotTreeItem extends vscode.TreeItem {
       label = 'Unknown Item';
       collapsibleState = vscode.TreeItemCollapsibleState.None;
       contextValue = 'unknown';
-      tooltip = 'An unknown item was encountered.';
       iconPath = new vscode.ThemeIcon('error');
       id = 'unknown_' + Date.now();
       command = undefined;
@@ -1064,7 +1095,7 @@ export class SnapshotTreeItem extends vscode.TreeItem {
     this.snapshotTimestamp = snapshot?.timestamp; // Store timestamp if applicable
     this.contextValue = contextValue; // Used for context menu 'when' clauses
     this.description = description; // Text displayed next to the label
-    this.tooltip = tooltip; // Hover text (can be Markdown)
+    this.describe = describe;
     this.resourceUri = resourceUri; // URI for file items
     this.iconPath = iconPath; // Icon for the item
     this.command = command; // Command executed on click
