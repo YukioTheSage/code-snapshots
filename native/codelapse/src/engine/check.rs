@@ -1,8 +1,7 @@
 //! Finds damage before it is needed.
 
 use super::objects::Hash;
-use super::tree::FileMap;
-use super::{Snapshot, Store};
+use super::{Kind, Snapshot, Store};
 use crate::util::start_threads;
 use hashbrown::HashSet;
 use rayon::prelude::*;
@@ -33,28 +32,14 @@ pub fn check<'a>(
     store: &Store,
     snapshots: impl IntoIterator<Item = &'a Snapshot>,
 ) -> Vec<BrokenFile> {
-    let mut broken = Vec::new();
-    let mut trees = Vec::new();
-    let mut hashes = HashSet::new();
-    for snapshot in snapshots {
-        let mut files = FileMap::new();
-        let read = store.each_file(&snapshot.root, "", &mut |path, entry| {
-            hashes.insert(entry.hash);
-            files.insert(path, entry);
-        });
-        if let Err(err) = read {
-            broken.push(BrokenFile {
-                snapshot: snapshot.id.clone(),
-                path: String::new(),
-                reason: format!("{err:#}"),
-                missing: false,
-            });
-        }
-        trees.push((snapshot, files));
+    let snapshots: Vec<_> = snapshots.into_iter().collect();
+    let mut seen = Seen::default();
+    for snapshot in &snapshots {
+        seen.add_folder(store, &snapshot.root);
     }
     start_threads();
-    let hashes: Vec<Hash> = hashes.into_iter().collect();
-    let bad: BTreeMap<Hash, String> = hashes
+    let files: Vec<Hash> = seen.files.into_iter().collect();
+    let bad: BTreeMap<Hash, String> = files
         .par_iter()
         .map_init(Vec::new, |data, hash| {
             let err = store.objects.get_into(hash, data).err()?;
@@ -62,17 +47,63 @@ pub fn check<'a>(
         })
         .flatten_iter()
         .collect();
-    for (snapshot, files) in trees {
-        for (path, entry) in files {
-            if let Some(reason) = bad.get(&entry.hash) {
-                broken.push(BrokenFile {
-                    snapshot: snapshot.id.clone(),
-                    path,
-                    reason: reason.clone(),
-                    missing: !store.objects.is_stored(&entry.hash),
-                });
+    if bad.is_empty() && !seen.has_bad_folder {
+        return Vec::new();
+    }
+    // Only now is it worth finding out where each content is used.
+    let broken = snapshots
+        .iter()
+        .flat_map(|snapshot| broken_in(store, snapshot, &bad));
+    broken.collect()
+}
+
+/// What the snapshots hold, each once.
+#[derive(Default)]
+struct Seen {
+    folders: HashSet<Hash>,
+    files: HashSet<Hash>,
+    has_bad_folder: bool,
+}
+
+impl Seen {
+    fn add_folder(&mut self, store: &Store, hash: &Hash) {
+        if !self.folders.insert(*hash) {
+            return;
+        }
+        let Ok(entries) = store.read_tree(hash) else {
+            self.has_bad_folder = true;
+            return;
+        };
+        for entry in entries {
+            if entry.kind == Kind::Dir {
+                self.add_folder(store, &entry.hash);
+            } else {
+                self.files.insert(entry.hash);
             }
         }
     }
+}
+
+fn broken_in(store: &Store, snapshot: &Snapshot, bad: &BTreeMap<Hash, String>) -> Vec<BrokenFile> {
+    let mut broken = Vec::new();
+    let read = store.each_file(&snapshot.root, "", &mut |path, entry| {
+        if let Some(reason) = bad.get(&entry.hash) {
+            broken.push(BrokenFile {
+                snapshot: snapshot.id.clone(),
+                path,
+                reason: reason.clone(),
+                missing: !store.objects.is_stored(&entry.hash),
+            });
+        }
+    });
+    if let Err(err) = read {
+        broken.push(BrokenFile {
+            snapshot: snapshot.id.clone(),
+            path: String::new(),
+            reason: format!("{err:#}"),
+            missing: false,
+        });
+    }
+    broken.sort_by(|a, b| a.path.cmp(&b.path));
     broken
 }

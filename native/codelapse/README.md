@@ -41,6 +41,7 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `ignore.test.mjs`    | Ignore rules, against git itself                                  |
 | `crash.test.mjs`     | Stopping, or failing, at any moment of a restore, save or cleanup |
 | `parallel.test.mjs`  | Several commands at once                                          |
+| `history.test.mjs`   | Stores with many snapshots                                        |
 | `legacy.test.mjs`    | Reading snapshots made by older versions                          |
 | `settings.test.mjs`  | The `config` commands                                             |
 | `git.test.mjs`       | The `git` commands                                                |
@@ -77,6 +78,9 @@ sorted table of what is in it. A folder is a listing of names and hashes,
 stored the same way, so two equal folders have the same hash. A snapshot is a
 small record that points to the listing of the top folder, and never depends on
 another snapshot.
+
+Every save makes a pack, and every command opens them all. When there are more
+than 50 packs under 1 MB, the save that notices it puts them together in one.
 
 **Saving** (`engine/scan.rs`, `engine/manifest.rs`). The workspace is read folder by
 folder on several threads. `manifest` remembers each file's size, times and

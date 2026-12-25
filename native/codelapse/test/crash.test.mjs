@@ -307,3 +307,38 @@ check('saving, deleting and cleaning up can be stopped anywhere', (w) => {
     assert.deepEqual(w.files(), states.get(id));
   }
 });
+
+check('putting packs together can be stopped anywhere', (w, t) => {
+  w.config({ maxSnapshots: 1000 });
+  const states = new Map();
+  const save = () => {
+    w.write('a.txt', `version ${states.size}`);
+    states.set(w.create(`${states.size}`), w.files());
+  };
+  const packs = () => fs.readdirSync(w.path('.snapshots/store/packs')).length;
+  do {
+    save();
+  } while (packs() < 50);
+  const store = w.path('.snapshots');
+  const copy = `${w.dir}-copy`;
+  t.after(() => fs.rmSync(copy, { recursive: true, force: true }));
+  fs.renameSync(store, copy);
+  w.write('a.txt', 'the one that makes it too many');
+  let stopped = 0;
+  for (let n = 1, code = 99; code === 99; n++) {
+    fs.rmSync(store, { recursive: true, force: true });
+    fs.cpSync(copy, store, { recursive: true });
+    ({ code } = crashAt(w, n, 'snapshot', 'create', 'last'));
+    stopped += code === 99;
+    verify(w);
+    const listed = w.list();
+    assert.ok([...states.keys()].every((id) => listed.includes(id)));
+  }
+  // Each of the packs that go is one moment to stop at.
+  assert.ok(stopped > 50, `${stopped} stops`);
+  assert.equal(packs(), 1);
+  for (const [id, files] of [...states].slice(0, 3)) {
+    w.restore(id);
+    assert.deepEqual(w.files(), files);
+  }
+});

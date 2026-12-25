@@ -12,7 +12,9 @@ use crate::engine::snapshot::Current;
 use crate::engine::{Access, Snapshot, Store};
 use crate::json::{Object, add_content};
 use crate::path;
+use crate::util::start_threads;
 use anyhow::{Context, Result, bail};
+use rayon::prelude::*;
 use serde_json::json;
 
 const YES: Opt = Opt::flag(
@@ -304,15 +306,18 @@ fn run_compare(call: &Call) -> Result<Reply> {
     let found = compare(&store, a, b)?;
     let mut diffs = Object::new();
     if !call.has("files") {
-        for path in &found.modified {
+        start_threads();
+        let diff = |path: &String| {
             let old = store.objects.get(&found.from[path].hash)?;
             let new = store.objects.get(&found.to[path].hash)?;
             let diff = match (as_text(&old), as_text(&new)) {
                 (Some(old), Some(new)) => unified(path, old, new),
                 _ => format!("Binary file {path} differs\n"),
             };
-            diffs.insert(path.clone(), diff.into());
-        }
+            Ok((path.clone(), diff.into()))
+        };
+        let made: Result<Vec<_>> = found.modified.par_iter().map(diff).collect();
+        diffs.extend(made?);
     }
     let summary = json!({
         "addedFiles": found.added.len(),

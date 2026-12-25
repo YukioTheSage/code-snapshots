@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   update of the extension, the hooks it made start the new program.
 - A restore reads each edited file once, not again for the backup.
 - Restores of many files are faster, by a quarter to a third in our tests on Linux.
+- Commands stay quick with a long history, and the health check no longer reads
+  what snapshots share again for each of them.
 
 ### Added
 

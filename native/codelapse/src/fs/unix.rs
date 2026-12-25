@@ -50,6 +50,19 @@ impl From<sys::Stat> for Stat {
     }
 }
 
+/// A store keeps its packs open, and macOS lets a program open only 256 files
+/// unless it asks for more.
+pub fn allow_many_open_files() {
+    use rustix::process::{Resource, getrlimit, setrlimit};
+    // macOS refuses more than this.
+    const ENOUGH: u64 = 10240;
+    let mut limit = getrlimit(Resource::Nofile);
+    if limit.current.is_some_and(|current| current < ENOUGH) {
+        limit.current = Some(limit.maximum.map_or(ENOUGH, |most| most.min(ENOUGH)));
+        let _ = setrlimit(Resource::Nofile, limit);
+    }
+}
+
 /// Looks at the path itself, not at what a link points to.
 pub fn lstat(path: &str) -> Result<Stat> {
     Ok(sys::lstat(path)?.into())

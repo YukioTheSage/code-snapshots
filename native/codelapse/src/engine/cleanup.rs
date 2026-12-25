@@ -1,4 +1,5 @@
-//! Removes old snapshots and content that no snapshot uses.
+//! Removes old snapshots and content that no snapshot uses, and keeps the
+//! number of packs down.
 
 use super::{Config, Store};
 use anyhow::{Result, bail};
@@ -25,6 +26,9 @@ impl Store {
         let newest = self.snapshots().last().map_or(0, |newest| newest.sequence);
         if removed && (config.max_store_bytes > 0 || newest % 8 == 0) {
             self.collect_garbage()?;
+        }
+        if !self.is_damaged() {
+            self.objects.merge_small()?;
         }
         Ok(())
     }

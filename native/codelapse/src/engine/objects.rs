@@ -179,6 +179,10 @@ impl Pack {
         })
     }
 
+    fn is_small(&self) -> bool {
+        self.size < 1 << 20
+    }
+
     fn find(&self, hash: &Hash) -> Option<&PackEntry> {
         let group = &self.entries[self.groups.range(hash)];
         group.iter().find(|entry| entry.hash == *hash)
@@ -231,6 +235,10 @@ impl Groups {
 struct OpenPack {
     file: File,
     path: String,
+    /// What is not in the file yet. One large write takes far less time than
+    /// one for every content.
+    unwritten: Vec<u8>,
+    /// Where the next content goes.
     offset: u64,
     known: HashMap<Hash, PackEntry>,
 }
@@ -251,6 +259,7 @@ impl OpenPack {
                 .create_new(true)
                 .open(&path)?,
             path,
+            unwritten: Vec::new(),
             offset: 0,
             known: HashMap::new(),
         };
@@ -259,8 +268,23 @@ impl OpenPack {
     }
 
     fn append(&mut self, data: &[u8]) -> Result<()> {
-        write_all_at(&self.file, data, self.offset)?;
+        const ENOUGH: usize = 1 << 20;
+        if self.unwritten.len() + data.len() > ENOUGH {
+            self.write_out()?;
+        }
+        if data.len() > ENOUGH {
+            write_all_at(&self.file, data, self.offset)?;
+        } else {
+            self.unwritten.extend_from_slice(data);
+        }
         self.offset += data.len() as u64;
+        Ok(())
+    }
+
+    fn write_out(&mut self) -> Result<()> {
+        let start = self.offset - self.unwritten.len() as u64;
+        write_all_at(&self.file, &self.unwritten, start)?;
+        self.unwritten.clear();
         Ok(())
     }
 
@@ -291,6 +315,7 @@ impl OpenPack {
         };
         self.append(table)?;
         self.append(bytemuck::bytes_of(&tail))?;
+        self.write_out()?;
         self.file.sync_all()?;
         Ok(())
     }
@@ -405,12 +430,16 @@ impl Objects {
             });
         }
         // Put by this command and not in a finished pack yet.
-        let writer = self.writer();
-        let open = writer.pack.as_ref();
-        let Some((pack, entry)) = open.and_then(|pack| Some((pack, pack.known.get(hash)?))) else {
+        let mut writer = self.writer();
+        let open = writer.pack.as_mut();
+        let Some((pack, entry)) = open.and_then(|pack| {
+            let entry = *pack.known.get(hash)?;
+            Some((pack, entry))
+        }) else {
             bail!("Stored content {} is missing", short(hash));
         };
-        read_content(&pack.file, entry, data)
+        pack.write_out()?;
+        read_content(&pack.file, &entry, data)
             .with_context(|| format!("Stored content {} in {} is damaged", short(hash), pack.path))
     }
 
@@ -529,12 +558,8 @@ impl Objects {
         Ok(())
     }
 
-    /// Frees content that is not in live, when that is worth the work. New
-    /// packs are complete before old ones go, so stopping at any point loses
-    /// nothing.
+    /// Frees content that is not in live, when that is worth the work.
     pub fn keep_only(&mut self, live: &HashSet<Hash>) -> Result<()> {
-        const SMALL: u64 = 1 << 20;
-        const MANY_PACKS: usize = 50;
         let mut live_bytes = vec![0; self.packs.len()];
         for hash in live {
             let Some((i, entry)) = self.find(hash) else {
@@ -545,23 +570,37 @@ impl Objects {
             };
             live_bytes[i] += entry.stored + ENTRY_BYTES;
         }
-        let many = self.packs.len() > MANY_PACKS;
-        let rewrite: Vec<bool> = self
-            .packs
-            .iter()
-            .zip(&live_bytes)
-            .map(|(pack, live)| live * 2 < pack.size || (many && pack.size < SMALL))
+        let many = self.has_many_small();
+        let packs = self.packs.iter().zip(&live_bytes);
+        let rewrite = packs
+            .map(|(pack, live)| live * 2 < pack.size || (many && pack.is_small()))
             .collect();
-        if !rewrite.contains(&true) {
+        self.rewrite(rewrite, |hash| live.contains(hash))
+    }
+
+    /// Puts small packs together when there are many. Every save makes one, and
+    /// every command opens and searches them all.
+    pub fn merge_small(&mut self) -> Result<()> {
+        if !self.has_many_small() {
+            return Ok(());
+        }
+        self.rewrite(self.packs.iter().map(Pack::is_small).collect(), |_| true)
+    }
+
+    fn has_many_small(&self) -> bool {
+        const MANY: usize = 50;
+        self.packs.iter().filter(|pack| pack.is_small()).count() > MANY
+    }
+
+    /// Moves what is needed of the marked packs into a new one. That is complete
+    /// before the old ones go, so stopping at any point loses nothing.
+    fn rewrite(&mut self, marked: Vec<bool>, is_needed: impl Fn(&Hash) -> bool) -> Result<()> {
+        if !marked.contains(&true) {
             return Ok(());
         }
         let mut stored = Vec::new();
-        for (i, pack) in self.packs.iter().enumerate().filter(|(i, _)| rewrite[*i]) {
-            for entry in pack
-                .entries
-                .iter()
-                .filter(|entry| live.contains(&entry.hash))
-            {
+        for (i, pack) in self.packs.iter().enumerate().filter(|(i, _)| marked[*i]) {
+            for entry in pack.entries.iter().filter(|entry| is_needed(&entry.hash)) {
                 // A newer pack can have it as well.
                 if self.find(&entry.hash).is_none_or(|(newest, _)| newest != i) {
                     continue;
@@ -574,11 +613,11 @@ impl Objects {
             }
         }
         self.finish()?;
-        // The new pack is last and has no place in rewrite.
-        let mut rewrite = rewrite.into_iter();
+        // The new pack is last and has no place in marked.
+        let mut marked = marked.into_iter();
         let old = self
             .packs
-            .extract_if(.., |_| rewrite.next().unwrap_or(false));
+            .extract_if(.., |_| marked.next().unwrap_or(false));
         // Windows only removes files that are closed.
         let paths: Vec<String> = old.map(|pack| pack.path).collect();
         for path in paths {

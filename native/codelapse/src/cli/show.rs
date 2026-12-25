@@ -2,9 +2,11 @@
 //! and their order.
 
 use crate::engine::compare::Comparison;
-use crate::engine::{Kind, Skipped, Snapshot, Store};
+use crate::engine::{Kind, Skipped, Snapshot, Store, TreeEntry};
 use crate::json::{Object, add_content};
+use crate::util::start_threads;
 use anyhow::Result;
+use rayon::prelude::*;
 use serde_json::{Value, json};
 
 pub fn snapshot(snapshot: &Snapshot) -> Object {
@@ -44,17 +46,19 @@ pub fn snapshots<'a>(list: impl IntoIterator<Item = &'a Snapshot>) -> Value {
 
 /// A snapshot with the content of all its files.
 pub fn whole_snapshot(store: &Store, shown: &Snapshot) -> Result<Object> {
-    let mut files = Object::new();
-    for (path, entry) in store.flatten(&shown.root)? {
+    start_threads();
+    let show = |(path, entry): (String, TreeEntry)| {
         let mut file = Object::new();
         add_content(&mut file, "content", store.objects.get(&entry.hash)?);
         if entry.kind == Kind::Link {
             file.insert("link".into(), true.into());
         }
-        files.insert(path, file.into());
-    }
+        Ok((path, file.into()))
+    };
+    let files = store.flatten(&shown.root)?.into_par_iter().map(show);
+    let files: Vec<(String, Value)> = files.collect::<Result<_>>()?;
     let mut object = snapshot(shown);
-    object.insert("files".into(), files.into());
+    object.insert("files".into(), Object::from_iter(files).into());
     add_skipped(&mut object, &shown.skipped);
     Ok(object)
 }

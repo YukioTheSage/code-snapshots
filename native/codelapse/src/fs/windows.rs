@@ -140,6 +140,9 @@ fn open_and_stat(path: &str, flags: u32) -> Result<Stat> {
     stat_file(&file)
 }
 
+/// Windows has no limit that a store could reach.
+pub fn allow_many_open_files() {}
+
 /// Looks at the path itself, not at what a link points to.
 pub fn lstat(path: &str) -> Result<Stat> {
     open_and_stat(path, FILE_FLAG_OPEN_REPARSE_POINT)
