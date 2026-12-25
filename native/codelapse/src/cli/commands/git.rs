@@ -10,7 +10,7 @@ use crate::engine::commit::{COMMITTING, Wish, commit};
 use crate::engine::compare_commit::{ask_for_files, compare_with_commit};
 use crate::engine::history::Status as FileStatus;
 use crate::engine::save::{self, Details};
-use crate::git::{STATUS_ARGS, Status, check_branch_name, git, prefix, read_head};
+use crate::git::{STATUS_ARGS, Status, check_branch_name, git, list_branches, prefix, read_head};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
@@ -98,20 +98,12 @@ pub static COMMANDS: &[Command] = &[
     ),
 ];
 
-const BRANCH_ARGS: &[&str] = &["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"];
-
-fn lines(text: &str) -> Vec<&str> {
-    text.lines().filter(|line| !line.is_empty()).collect()
-}
-
 fn run_info(call: &Call) -> Result<Reply> {
     let workspace = call.workspace();
     prefix(workspace)?;
     let asked_status = git(workspace, STATUS_ARGS).start();
-    let asked_branches = git(workspace, BRANCH_ARGS).start();
     let asked_remote = git(workspace, &["remote", "get-url", "origin"]).start();
     let status = Status::parse(&asked_status.finish()?);
-    let branches = asked_branches.finish()?;
     let mut reply = Reply::new().with("currentBranch", status.branch);
     if !status.commit.is_empty() {
         reply.set("commitHash", status.commit);
@@ -121,15 +113,14 @@ fn run_info(call: &Call) -> Result<Reply> {
     }
     Ok(reply
         .with("hasChanges", !status.changes.is_empty())
-        .with("branches", lines(&branches)))
+        .with("branches", list_branches(workspace)?))
 }
 
 fn run_branches(call: &Call) -> Result<Reply> {
-    prefix(call.workspace())?;
-    let branches = git(call.workspace(), BRANCH_ARGS).run()?;
+    let branches = list_branches(call.workspace())?;
     Ok(Reply::new()
         .with("currentBranch", read_head(call.workspace()).0)
-        .with("branches", lines(&branches)))
+        .with("branches", branches))
 }
 
 /// The branch the command is about. Nothing that git takes for an option gets

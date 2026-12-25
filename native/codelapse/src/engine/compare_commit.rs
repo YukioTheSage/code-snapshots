@@ -33,7 +33,6 @@ pub struct Difference {
 struct Blob {
     is_link: bool,
     id: String,
-    size: usize,
 }
 
 #[derive(Default)]
@@ -46,7 +45,7 @@ struct Commit {
 /// Asks git for the files in a commit, which goes on while the store is opened.
 pub fn ask_for_files(workspace: &str, commit: &str) -> Running {
     let commit = format!("{commit}^{{commit}}");
-    git(workspace, &["ls-tree", "-r", "-l", "-z", &commit]).start()
+    git(workspace, &["ls-tree", "-r", "-z", &commit]).start()
 }
 
 /// Paths are in order.
@@ -63,9 +62,8 @@ pub fn compare_with_commit(
     differences.extend(find_changed(store, files, &commit)?);
     differences.sort_unstable_by(|a, b| a.path.cmp(&b.path));
 
-    read_from_git(&store.workspace, &mut differences, with_lines)?;
-    differences.retain(|difference| !difference.is_in_lfs());
     if with_lines {
+        read_from_git(&store.workspace, &mut differences)?;
         differences
             .par_iter_mut()
             .for_each(|difference| difference.count_lines(store));
@@ -74,7 +72,7 @@ pub fn compare_with_commit(
 }
 
 impl Commit {
-    /// <mode> <type> <id> <size>\t<path>
+    /// <mode> <type> <id>\t<path>
     fn parse(listing: &str) -> Commit {
         let mut commit = Commit::default();
         for line in listing.split_terminator('\0') {
@@ -83,11 +81,10 @@ impl Commit {
             };
             let words: Vec<_> = about.split_whitespace().collect();
             match words[..] {
-                [mode, "blob", id, size] => {
+                [mode, "blob", id] => {
                     let blob = Blob {
                         is_link: mode == "120000",
                         id: id.to_owned(),
-                        size: size.parse().unwrap_or(0),
                     };
                     commit.files.insert(path.to_owned(), blob);
                 }
@@ -125,17 +122,22 @@ fn find_changed(store: &Store, mut files: FileMap, commit: &Commit) -> Result<Ve
 }
 
 fn is_same(store: &Store, old: &Blob, new: &TreeEntry) -> Result<bool> {
-    if old.is_link != (new.kind == Kind::Link) || (new.size as usize) < old.size {
+    if old.is_link != (new.kind == Kind::Link) {
         return Ok(false);
     }
     let data = store.objects.get(&new.hash)?;
-    if data.len() == old.size {
-        return Ok(git_id(&data, old.id.len()) == old.id);
-    }
     // Files are often checked out with other line endings than they are
     // committed with.
-    let text = without_returns(&data);
-    Ok(!old.is_link && text.len() == old.size && git_id(&text, old.id.len()) == old.id)
+    if !old.is_link && memchr::memmem::find(&data, b"\r\n").is_some() {
+        let text = without_returns(&data);
+        if git_id(&text, old.id.len()) == old.id {
+            return Ok(true);
+        }
+    }
+    // With LFS the commit has a note there that names the content.
+    let note = format!("{LFS_START}{}\nsize {}\n", hex(&new.hash), data.len());
+    let has_id = |data: &[u8]| git_id(data, old.id.len()) == old.id;
+    Ok(has_id(&data) || has_id(note.as_bytes()))
 }
 
 /// Every \r\n as \n.
@@ -186,18 +188,11 @@ fn find_deleted(
     Ok(deleted)
 }
 
-const LFS_START: &[u8] = b"version https://git-lfs.github.com/spec/v1\noid sha256:";
-/// Notes that the real file is in LFS are smaller than this.
-const LFS_NOTE_BYTES: usize = 1024;
+const LFS_START: &str = "version https://git-lfs.github.com/spec/v1\noid sha256:";
 
-/// Reads all content that is needed from git in one go: everything to count
-/// lines, and otherwise only what may be a note of LFS.
-fn read_from_git(workspace: &str, differences: &mut [Difference], everything: bool) -> Result<()> {
-    let is_wanted = |difference: &&mut Difference| match difference.status {
-        Status::Added => false,
-        Status::Modified => everything || difference.old.size < LFS_NOTE_BYTES,
-        _ => everything,
-    };
+/// Reads all content that is needed to count lines from git in one go.
+fn read_from_git(workspace: &str, differences: &mut [Difference]) -> Result<()> {
+    let is_wanted = |difference: &&mut Difference| difference.status != Status::Added;
     let mut wanted: Vec<_> = differences.iter_mut().filter(is_wanted).collect();
     if wanted.is_empty() {
         return Ok(());
@@ -210,11 +205,13 @@ fn read_from_git(workspace: &str, differences: &mut [Difference], everything: bo
     let answer = git(workspace, &args).input(ids).start().finish_bytes()?;
     let mut rest = answer.as_slice();
     for difference in &mut wanted {
-        // <id> blob <size>\n<content>\n
-        let end = memchr::memchr(b'\n', rest).filter(|end| !rest[..*end].ends_with(b" missing"));
-        let end =
-            end.with_context(|| format!("git does not have the content of {}", difference.path))?;
-        let after = end + 1 + difference.old.size;
+        // <id> blob <size>\n<content>\n, or <id> missing\n
+        let end = memchr::memchr(b'\n', rest).unwrap_or(0);
+        let size = str::from_utf8(&rest[..end])
+            .ok()
+            .and_then(|head| head.rsplit(' ').next()?.parse::<usize>().ok())
+            .with_context(|| format!("git does not have the content of {}", difference.path))?;
+        let after = end + 1 + size;
         if rest.len() <= after {
             bail!("git cat-file gave less than it should");
         }
@@ -234,12 +231,6 @@ impl Difference {
             new,
             old_data: Vec::new(),
         }
-    }
-
-    /// Whether the commit has a note there that names this very content.
-    fn is_in_lfs(&self) -> bool {
-        let hash = self.old_data.strip_prefix(LFS_START);
-        hash.is_some_and(|hash| hash.starts_with(hex(&self.new.hash).as_bytes()))
     }
 
     fn count_lines(&mut self, store: &Store) {

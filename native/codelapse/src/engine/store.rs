@@ -6,6 +6,7 @@
 //! packs/<n>.pack       file contents and folder listings; never changed
 //! snapshots/<id>.json  one record per snapshot; there is no central index
 //! current              the snapshot the workspace was last moved to
+//! records              copy of all records in one file, only ever a speed-up
 //! manifest             file states seen by the last save, only ever a speed-up
 //! restore.journal      present only while a restore is under way
 //! imported             old snapshots that need not be looked at again
@@ -13,12 +14,14 @@
 //! ```
 
 use super::objects::Objects;
+use super::records::{self, Known};
 use super::snapshot::{Current, Snapshot};
 use super::{Config, legacy, restore};
 use crate::fs::{self, Mode};
 use crate::path::{join, parent};
-use crate::util::{crash_point, warn};
+use crate::util::{crash_point, now_ns, warn};
 use anyhow::{Context, Result, bail};
+use std::collections::HashMap;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -216,23 +219,35 @@ impl Store {
             }
         }
         self.objects.load()?;
-        self.load_records()
+        self.load_records(can_write)
     }
 
-    fn load_records(&mut self) -> Result<()> {
+    fn load_records(&mut self, can_write: bool) -> Result<()> {
         let dir = self.path("snapshots");
         let entries = match fs::list(&dir) {
             Err(fs::Error::NotFound) => Vec::new(),
             other => other.with_context(|| format!("Cannot read {dir}"))?,
         };
+        let mut known = Known::load(self);
+        let mut stats = HashMap::with_capacity(entries.len());
+        let mut read = Vec::new();
         let mut data = Vec::new();
-        for name in entries.into_iter().filter_map(|entry| entry.name.ok()) {
+        for entry in entries {
+            let Ok(name) = entry.name else { continue };
             let Some(id) = name.strip_suffix(".json") else {
                 continue;
             };
+            if let Ok(stat) = entry.stat {
+                stats.insert(id.to_owned(), stat);
+                if let Some(snapshot) = known.take(id, &stat) {
+                    self.snapshots.push(snapshot);
+                    continue;
+                }
+                read.push(id.to_owned());
+            }
             let path = join(&dir, &name);
-            let read = fs::read_into(&path, &mut data).ok();
-            let snapshot = read
+            let snapshot = fs::read_into(&path, &mut data)
+                .ok()
                 .and_then(|_| serde_json::from_slice::<Snapshot>(&data).ok())
                 .filter(|snapshot| snapshot.id == id && snapshot.is_whole());
             match snapshot {
@@ -242,6 +257,9 @@ impl Store {
         }
         self.snapshots
             .sort_unstable_by(|a, b| (a.sequence, &a.id).cmp(&(b.sequence, &b.id)));
+        if can_write {
+            records::save_if_useful(self, &stats, &read, now_ns());
+        }
         for path in self.damaged() {
             warn(format!("Warning: {path} is damaged and was left out"));
         }

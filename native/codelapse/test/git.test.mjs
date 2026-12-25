@@ -370,11 +370,24 @@ check('compare names added, modified and deleted files', (w) => {
   );
 });
 
+check('branches are found wherever git keeps them', (w) => {
+  const branches = () => w.ok('git', 'branches').branches;
+  for (const name of ['a/b', 'a-b', 'old']) {
+    w.git('branch', name);
+  }
+  w.git('pack-refs', '--all');
+  assert.deepEqual(branches(), ['a-b', 'a/b', 'main', 'old']);
+  w.git('branch', '-D', 'old');
+  w.git('branch', 'new');
+  assert.deepEqual(branches(), ['a-b', 'a/b', 'main', 'new']);
+});
+
 check('compare sees what is really different', (w) => {
   const big = Buffer.alloc(3 << 20, 'line of text\n');
   w.write('big.txt', big);
   w.write('photo.bin', Buffer.from([0, 1, 2, 255]));
   w.write('lines.txt', 'a\nb\n');
+  w.write('returns.txt', 'a\r\nb\r\n');
   w.write('build.log', 'kept in git by force');
   w.write('large.dat', 'the real file');
   w.git('add', '-A');

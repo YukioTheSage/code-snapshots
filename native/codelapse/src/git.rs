@@ -4,6 +4,7 @@
 use crate::fs;
 use crate::path::{from_system, is_full, join, parent};
 use anyhow::{Context, Result, bail};
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::thread::JoinHandle;
@@ -68,10 +69,7 @@ pub fn read_head(workspace: &str) -> (String, String) {
         };
     };
     let branch = name.strip_prefix("refs/heads/").unwrap_or(name).to_owned();
-    let common = match fs::read_text(&join(&git_dir, "commondir")) {
-        text if text.is_empty() => git_dir,
-        text => full_path(&git_dir, from_system(&text)),
-    };
+    let common = shared_dir(git_dir);
     let commit = fs::read_text(&join(&common, name));
     if is_commit(&commit) {
         return (branch, commit);
@@ -83,6 +81,54 @@ pub fn read_head(workspace: &str) -> (String, String) {
         .find(|(commit, of)| *of == name && is_commit(commit))
         .map(|(commit, _)| commit.to_owned());
     (branch, commit.unwrap_or_default())
+}
+
+/// The folder that linked worktrees share.
+fn shared_dir(git_dir: String) -> String {
+    match fs::read_text(&join(&git_dir, "commondir")) {
+        text if text.is_empty() => git_dir,
+        text => full_path(&git_dir, from_system(&text)),
+    }
+}
+
+/// The .git folder with everything that is not about one worktree.
+pub fn common_dir(workspace: &str) -> Option<String> {
+    find_repository(workspace).map(|repository| shared_dir(repository.git_dir))
+}
+
+/// The branches in order, read like read_head. Git is asked only if it keeps
+/// them in another way.
+pub fn list_branches(workspace: &str) -> Result<Vec<String>> {
+    let dir = common_dir(workspace).context("Not a Git repository")?;
+    let mut found = BTreeSet::new();
+    if fs::exists(&join(&dir, "reftable"))
+        || add_branches(&join(&dir, "refs/heads"), "", &mut found).is_err()
+    {
+        let args = ["for-each-ref", "--format=%(refname:lstrip=2)", "refs/heads"];
+        let answer = git(workspace, &args).run()?;
+        return Ok(answer.lines().map(str::to_owned).collect());
+    }
+    let packed = fs::read_text(&join(&dir, "packed-refs"));
+    let packed = packed
+        .lines()
+        .filter_map(|line| line.split_once(" refs/heads/"));
+    found.extend(packed.map(|(_, name)| name.to_owned()));
+    Ok(found.into_iter().collect())
+}
+
+fn add_branches(dir: &str, base: &str, found: &mut BTreeSet<String>) -> Result<()> {
+    for entry in fs::list(dir)? {
+        let Ok(name) = entry.name else {
+            bail!("a name that is not text");
+        };
+        let (path, branch) = (join(dir, &name), join(base, &name));
+        if entry.stat?.is_dir() {
+            add_branches(&path, &branch, found)?;
+        } else if !name.ends_with(".lock") {
+            found.insert(branch);
+        }
+    }
+    Ok(())
 }
 
 pub fn is_commit(text: &str) -> bool {

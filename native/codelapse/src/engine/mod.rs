@@ -17,6 +17,7 @@ pub mod ignore;
 pub mod legacy;
 pub mod manifest;
 pub mod objects;
+pub mod records;
 pub mod restore;
 pub mod save;
 pub mod scan;

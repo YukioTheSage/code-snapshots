@@ -73,3 +73,46 @@ test('damage in a shared file is told for every snapshot', (t) => {
     assert.ok(text.includes(`${id}: d/shared.txt`), text);
   }
 });
+
+test('the copy of all records never says something old', async (t) => {
+  const w = workspace(t);
+  w.write('a.txt', '0');
+  const ids = Array.from({ length: 18 }, (_, i) => {
+    w.write('a.txt', `${i}`);
+    return w.create(`number ${i}`);
+  });
+  const store = '.snapshots/store';
+  const copy = `${store}/records`;
+  const record = (id) => `${store}/snapshots/${id}.json`;
+  assert.equal(w.exists(copy), false);
+  // Files that are just written are not trusted yet.
+  await new Promise((resolve) => setTimeout(resolve, 2100));
+  ids.push(w.create('one more'));
+  assert.equal(w.exists(copy), true);
+
+  const list = () => w.ok('snapshot', 'list').snapshots;
+  const check = () => {
+    const seen = list();
+    const kept = w.read(copy);
+    w.remove(copy);
+    assert.deepEqual(seen, list());
+    w.write(copy, kept);
+    return seen;
+  };
+  assert.deepEqual(
+    check().map(({ id }) => id),
+    ids,
+  );
+  w.ok('filter', 'edit-notes', ids[3], 'changed');
+  assert.equal(check()[3].notes, 'changed');
+  // The same size, by another program.
+  const text = w.read(record(ids[4])).replace('number 4', 'NUMBER 4');
+  w.write(record(ids[4]), text);
+  assert.equal(check()[4].description, 'NUMBER 4');
+  w.ok('snapshot', 'delete', ids[0]);
+  assert.equal(check().length, 18);
+  w.write(record(ids[5]), '{');
+  assert.equal(check().length, 17);
+  w.write(copy, 'not a copy');
+  assert.equal(list().length, 17);
+});
