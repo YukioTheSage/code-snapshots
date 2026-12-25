@@ -186,7 +186,7 @@ fn behind_launcher(git: &Path) -> Option<(PathBuf, OsString)> {
         return None;
     }
     let top = git.parent()?.parent()?;
-    let mut folders = ["mingw64", "clangarm64"]
+    let mut folders = ["ucrt64", "mingw64", "clangarm64"]
         .iter()
         .map(|system| top.join(system).join("bin"));
     let bin = folders.find(|bin| bin.join("git.exe").is_file())?;
