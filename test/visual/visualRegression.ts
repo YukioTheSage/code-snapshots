@@ -24,7 +24,7 @@ export class VisualRegressionRunner {
   private outDir: string;
   private childProcess: cp.ChildProcess | null = null;
   private browser: Browser | null = null;
-  private page: Page | null = null;
+  protected page: Page | null = null;
   private port = 9336;
 
   constructor() {
@@ -51,8 +51,6 @@ export class VisualRegressionRunner {
     const settings = {
       'vscode-snapshots.snapshotLocation': '.snapshots-test',
       'vscode-snapshots.maxSnapshots': 20,
-      'vscode-snapshots.ux.showWelcomeOnStartup': false,
-      'vscode-snapshots.ux.showKeyboardShortcutHints': false,
       'vscode-snapshots.ux.confirmRestoreOperations': true,
       'vscode-snapshots.git.addCommitInfo': false,
       'vscode-snapshots.git.commitFromSnapshotEnabled': false,
@@ -60,6 +58,7 @@ export class VisualRegressionRunner {
       'vscode-snapshots.autoSnapshotInterval': 0,
       'workbench.colorTheme': 'Default Dark Modern',
       'editor.glyphMargin': true,
+      'files.autoSave': 'off',
       'window.restoreWindows': 'none',
       'workbench.startupEditor': 'none',
       'workbench.welcomePage.walkthroughs.openOnInstall': false,
@@ -208,36 +207,24 @@ export class VisualRegressionRunner {
 
   async takeSnapshotInteractive(description = 'visual-baseline'): Promise<void> {
     if (!this.page) throw new Error('Page not initialized');
-    console.log(`[Action] Taking interactive snapshot: "${description}"...`);
-
-    await this.executeCommand('Snapshots: Take Snapshot');
-    await this.page.waitForTimeout(1000);
-
-    // Step 1: In the snapshot type quick pick, "Quick Snapshot" is first item and focused by default.
-    // Press Enter to select it
+    console.log(`[Action] Taking snapshot: "${description}"...`);
+    await this.executeCommand('CodeLapse: Take Snapshot');
+    await this.page.locator('.quick-input-widget:visible input.input').fill(description);
     await this.page.keyboard.press('Enter');
-    await this.page.waitForTimeout(1000);
+    await this.page
+      .locator('.statusbar', { hasText: `Saved: ${description}` })
+      .waitFor({ timeout: 15000 });
+  }
 
-    // Step 2: In the description input box, type description and submit
-    const inputSelector = '.quick-input-widget:visible input.input';
-    if (await this.page.locator(inputSelector).isVisible({ timeout: 4000 })) {
-      if (description) {
-        await this.page.locator(inputSelector).fill(description);
-        await this.page.waitForTimeout(300);
-      }
-      await this.page.keyboard.press('Enter');
-    }
-
-    // Wait for snapshot on disk
-    const storePath = path.join(this.fixtureRoot, '.snapshots-test');
-    for (let i = 0; i < 30; i++) {
-      const idx = path.join(storePath, 'index.json');
-      if (fs.existsSync(idx) && fs.readFileSync(idx, 'utf8').includes('snapshot-')) {
-        console.log('[Action] Snapshot confirmed created on disk!');
-        break;
-      }
-      await this.page.waitForTimeout(500);
-    }
+  /** The question in the middle of the window. */
+  async dialog(): Promise<{ text: string; buttons: string[] }> {
+    if (!this.page) throw new Error('Page not initialized');
+    const box = this.page.locator('.monaco-dialog-box');
+    await box.waitFor({ timeout: 8000 });
+    return {
+      text: (await box.textContent()) ?? '',
+      buttons: await box.locator('.monaco-button').allTextContents(),
+    };
   }
 
   async capture(name: string): Promise<string> {
@@ -273,38 +260,23 @@ export class VisualRegressionRunner {
       // Debounce wait (500ms in editorDecorator.ts)
       await this.page.waitForTimeout(1200);
 
-      // Check for glyph margin decoration
-      const gutterSvgFound = await this.page.evaluate(() => {
-        const glyphs = document.querySelectorAll('.glyph-margin-widgets, .cgmr, .ced-editorDecorator');
-        const svgs = Array.from(document.querySelectorAll('*')).filter((el: any) => {
-          const bg = window.getComputedStyle(el).backgroundImage;
-          return bg.includes('data:image/svg+xml');
-        });
-        return {
-          glyphCount: glyphs.length,
-          svgBackgroundCount: svgs.length,
-          hasGreenSvg: svgs.some((el: any) =>
-            window.getComputedStyle(el).backgroundImage.includes('rgba(0,%20255,%200') ||
-            window.getComputedStyle(el).backgroundImage.includes('PHN2Zy')
-          ),
-        };
-      });
-
-      result.assertions.push(
-        `Decorations rendered with SVG glyphs: ${gutterSvgFound.svgBackgroundCount > 0 || gutterSvgFound.glyphCount > 0}`
-      );
+      const marks = this.page.locator('.monaco-editor .cgmr');
+      result.assertions.push(`Marks next to the changed lines: ${await marks.count()}`);
 
       const shot1 = await this.capture('01-gutter-added-line');
       result.screenshots.push(shot1);
 
       // Step 3: Undo edit and assert cleared
-      await this.page.keyboard.press('Control+z');
+      // Each word is a step of its own.
+      for (let i = 0; i < 9; i++) {
+        await this.page.keyboard.press('Control+z');
+      }
       await this.page.waitForTimeout(1200);
 
       const shot2 = await this.capture('01-gutter-reverted');
       result.screenshots.push(shot2);
 
-      result.passed = true;
+      result.passed = result.assertions[0] !== 'Marks next to the changed lines: 0' && (await marks.count()) === 0;
     } catch (err: any) {
       result.error = err.message;
     }
@@ -317,7 +289,7 @@ export class VisualRegressionRunner {
   async testDialogsAndModals(): Promise<VisualTestResult> {
     const start = Date.now();
     const result: VisualTestResult = {
-      name: 'Dialogs & Modal Confirmations (commands.ts)',
+      name: 'Questions before a restore (commands/restore.ts)',
       passed: false,
       durationMs: 0,
       screenshots: [],
@@ -348,111 +320,23 @@ export class VisualRegressionRunner {
       });
       result.assertions.push(`Editor tab is dirty: ${isDirty}`);
 
-      // Step 3: Trigger Restore via Snapshots: View Snapshots
-      console.log('[Action] Opening View Snapshots quick pick...');
-      await this.executeCommand('Snapshots: View Snapshots');
-      await this.page.waitForTimeout(1500);
-
-      const quickInputState = await this.page.evaluate(() => {
-        const widget = document.querySelector('.quick-input-widget');
-        const rows = Array.from(document.querySelectorAll('.quick-input-widget .monaco-list-row'));
-        const title = document.querySelector('.quick-input-title')?.textContent;
-        const message = document.querySelector('.quick-input-message')?.textContent;
-        const inputVal = (document.querySelector('.quick-input-widget input.input') as any)?.value;
-        const placeholder = (document.querySelector('.quick-input-widget input.input') as any)?.placeholder;
-        const visible = widget ? window.getComputedStyle(widget).display !== 'none' : false;
-        return {
-          visible,
-          title,
-          message,
-          inputVal,
-          placeholder,
-          rowCount: rows.length,
-          rowTexts: rows.map((r: any) => r.textContent?.trim()),
-        };
-      });
-      console.log('[Debug] Quick input state after View Snapshots:', JSON.stringify(quickInputState));
-
-      // Step 3b: Press Enter to accept the selected snapshot
-      console.log('[Action] Pressing Enter to select snapshot from quick pick...');
+      // Step 3: Restore the only snapshot, which first asks about the files
+      await this.executeCommand('CodeLapse: Restore Snapshot');
       await this.page.keyboard.press('Enter');
-      await this.page.waitForTimeout(1500);
-
-      const confirmState = await this.page.evaluate(() => {
-        const title = document.querySelector('.quick-input-title')?.textContent;
-        const rows = Array.from(document.querySelectorAll('.quick-input-widget .monaco-list-row')).map((r: any) => r.textContent?.trim());
-        return { title, rows };
-      });
-      console.log('[Debug] Quick input state on confirmation step:', JSON.stringify(confirmState));
-
-      // Step 4: Confirm Restore Snapshot
-      console.log('[Action] Confirming Restore Snapshot...');
-      const restoreOption = this.page
-        .locator('.quick-input-widget:visible .monaco-list-row:has-text("Restore Snapshot"):visible')
-        .first();
-      await restoreOption.waitFor({ state: 'visible', timeout: 5000 });
-      await restoreOption.click();
+      const question = await this.dialog();
+      result.assertions.push(`Asks: ${question.text}`);
+      result.screenshots.push(await this.capture('02-dialog-restore'));
+      await this.page.locator('.monaco-dialog-box .monaco-button', { hasText: /^Restore$/ }).click();
       await this.page.waitForTimeout(1000);
 
-      const stillOpen = await this.page.evaluate(() => {
-        const widget = document.querySelector('.quick-input-widget');
-        return widget ? window.getComputedStyle(widget).display !== 'none' : false;
-      });
-      if (stillOpen) {
-        console.log('[Action] Quick pick still open after click, focusing input and pressing Enter...');
-        await this.page.locator('.quick-input-widget:visible input.input').focus();
-        await this.page.keyboard.press('Enter');
-        await this.page.waitForTimeout(1000);
-      }
-
-      const domDialogs = await this.page.evaluate(() => {
-        const dialogs = Array.from(
-          document.querySelectorAll(
-            '.monaco-dialog-box, .dialog-message-container, .dialog-container, [role="dialog"], .monaco-modal-overlay, .notification-toast'
-          )
-        );
-        return dialogs.map((d: any) => ({
-          tag: d.tagName,
-          className: d.className,
-          text: d.textContent?.trim().slice(0, 100),
-          visible: window.getComputedStyle(d).display !== 'none',
-        }));
-      });
-      console.log('[Debug] DOM Dialogs / Modals / Toasts:', JSON.stringify(domDialogs));
-
-      // Step 5: Check modal dialog box
-      const dialogSelector = '.monaco-dialog-box, .dialog-message-container';
-      await this.page.waitForSelector(dialogSelector, { state: 'visible', timeout: 8000 });
-
-      const dialogInfo = await this.page.evaluate(() => {
-        const box = document.querySelector('.monaco-dialog-box');
-        if (!box) return null;
-        const text = box.querySelector('.dialog-message-text')?.textContent || box.textContent || '';
-        const buttons = Array.from(box.querySelectorAll('.monaco-button')).map((b: any) => b.textContent?.trim());
-        return { text, buttons };
-      });
-
-      result.assertions.push(`Modal dialog detected: ${dialogInfo !== null}`);
-      if (dialogInfo) {
-        result.assertions.push(`Dialog contains unsaved warning: ${dialogInfo.text.includes('unsaved')}`);
-        result.assertions.push(`Dialog buttons: ${dialogInfo.buttons.join(', ')}`);
-      }
-
-      const shot1 = await this.capture('02-dialog-unsaved-conflict');
-      result.screenshots.push(shot1);
-
-      // Step 6: Click "Cancel" in modal dialog
-      const cancelBtn = this.page.locator('.monaco-dialog-box .monaco-button:has-text("Cancel")').first();
-      if (await cancelBtn.isVisible({ timeout: 2000 })) {
-        await cancelBtn.click({ force: true });
-      } else {
-        await this.page.keyboard.press('Escape');
-      }
+      // Step 4: ... and then about the unsaved edits. Cancel keeps them.
+      const conflict = await this.dialog();
+      result.assertions.push(`Then asks: ${conflict.text}`);
+      result.screenshots.push(await this.capture('02-dialog-unsaved-edits'));
+      await this.page.keyboard.press('Escape');
       await this.page.waitForTimeout(1000);
-
-      // Verify cancellation toast
-      const toastShot = await this.capture('02-dialog-cancelled-toast');
-      result.screenshots.push(toastShot);
+      const isKept = (await this.page.locator('.tab.dirty').count()) > 0;
+      result.assertions.push(`Unsaved edits are still there: ${isKept}`);
 
       // Step 7: Clean up edits in app.ts
       await this.focusEditor();
@@ -463,7 +347,10 @@ export class VisualRegressionRunner {
       await this.page.keyboard.press('Control+s'); // save reverted
       await this.page.waitForTimeout(500);
 
-      result.passed = dialogInfo !== null;
+      result.passed =
+        question.buttons.includes('Restore') &&
+        conflict.text.includes('unsaved edits') &&
+        isKept;
     } catch (err: any) {
       result.error = err.message;
     }
@@ -476,7 +363,7 @@ export class VisualRegressionRunner {
   async testDiffEditor(): Promise<VisualTestResult> {
     const start = Date.now();
     const result: VisualTestResult = {
-      name: 'Diff Editor (diffContentProvider.ts, vscode.diff)',
+      name: 'All differences (commands/compare.ts)',
       passed: false,
       durationMs: 0,
       screenshots: [],
@@ -493,62 +380,19 @@ export class VisualRegressionRunner {
       await this.page.keyboard.press('Control+s');
       await this.page.waitForTimeout(1000);
 
-      // Open CodeLapse tree view in sidebar
-      await this.executeCommand('Snapshots: Focus My Snapshots View');
-      await this.page.waitForTimeout(1500);
+      // Rest the mouse on the snapshot in the list, and compare it
+      await this.executeCommand('View: Show CodeLapse');
+      const row = this.page.locator('.sidebar .monaco-list-row', { hasText: 'gutter-baseline' }).last();
+      await row.hover();
+      await row.locator('[aria-label^="Compare with Current Files"]').click();
+      await this.page.waitForTimeout(2000);
 
-      // Find snapshot row in tree view
-      const treeRow = this.page.locator('.monaco-list-row').first();
-      await treeRow.waitFor({ state: 'visible', timeout: 5000 });
-      await treeRow.hover();
-      await this.page.waitForTimeout(500);
-
-      // Look for the inline action button (Compare with Current / diff icon)
-      const diffActionBtn = this.page.locator(
-        '.monaco-list-row .actions .codicon-diff, .monaco-list-row [aria-label*="Compare"]'
-      ).first();
-
-      if (await diffActionBtn.isVisible()) {
-        await diffActionBtn.click();
-        await this.page.waitForTimeout(2000);
-      } else {
-        await treeRow.click();
-        await this.executeCommand('Snapshots: Compare with Current');
-        await this.page.waitForTimeout(2000);
-      }
-
-      // If a QuickPick pops up for selecting a file, choose first
-      const quickPickVisible = await this.page.evaluate(() => {
-        return document.querySelector('.quick-input-widget') !== null;
-      });
-      if (quickPickVisible) {
-        await this.page.keyboard.press('Enter');
-        await this.page.waitForTimeout(2000);
-      }
-
-      // Check if diff editor is active
-      const diffEditorInfo = await this.page.evaluate(() => {
-        const diff = document.querySelector('.monaco-diff-editor');
-        const activeTab = document.querySelector('.tab.active');
-        const tabTitle = activeTab?.textContent?.trim() || '';
-        return {
-          diffEditorFound: diff !== null,
-          tabTitle,
-          isDiffTab: tabTitle.includes('vs Current') || tabTitle.includes('vs Workspace') || tabTitle.includes('↔'),
-        };
-      });
-
-      result.assertions.push(`Monaco Diff Editor present: ${diffEditorInfo.diffEditorFound}`);
-      result.assertions.push(`Active tab title: "${diffEditorInfo.tabTitle}"`);
-
-      const shot = await this.capture('03-diff-editor-side-by-side');
-      result.screenshots.push(shot);
-
-      // Close diff tab
+      const title = (await this.page.locator('.tab.active').textContent())?.trim() ?? '';
+      const files = await this.page.locator('.multiDiffEntry').count();
+      result.assertions.push(`Active tab: "${title}"`, `Files in it: ${files}`);
+      result.screenshots.push(await this.capture('03-all-changes'));
       await this.page.keyboard.press('Control+w');
-      await this.page.waitForTimeout(1000);
-
-      result.passed = diffEditorInfo.diffEditorFound || diffEditorInfo.isDiffTab;
+      result.passed = title.includes('Current Files') && files > 0;
     } catch (err: any) {
       result.error = err.message;
     }
@@ -557,11 +401,11 @@ export class VisualRegressionRunner {
     return result;
   }
 
-  // Suite 4: Welcome Page & Guided Tour
-  async testWelcomeAndTour(): Promise<VisualTestResult> {
+  // Suite 4: Walkthrough
+  async testWalkthrough(): Promise<VisualTestResult> {
     const start = Date.now();
     const result: VisualTestResult = {
-      name: 'Welcome Experience & Guided Tour (welcomeView.ts)',
+      name: 'Walkthrough (package.json)',
       passed: false,
       durationMs: 0,
       screenshots: [],
@@ -570,67 +414,13 @@ export class VisualRegressionRunner {
 
     try {
       if (!this.page) throw new Error('Page not initialized');
-
-      // Trigger tour
-      await this.executeCommand('Snapshots: Getting Started');
-      await this.page.waitForTimeout(1000);
-
-      // Step 1
-      const shot1 = await this.capture('04-tour-step-1');
-      result.screenshots.push(shot1);
-
-      const nextButton = this.page.locator(
-        '.notification-toast-container .monaco-button:has-text("Next"), .notifications-toasts .monaco-button:has-text("Next")'
-      ).first();
-
-      if (await nextButton.isVisible({ timeout: 4000 })) {
-        result.assertions.push('Tour Step 1 toast rendered with Next button');
-        await nextButton.click();
-        await this.page.waitForTimeout(800);
-
-        // Step 2
-        const shot2 = await this.capture('04-tour-step-2');
-        result.screenshots.push(shot2);
-        result.assertions.push('Tour Step 2 toast rendered');
-        if (await nextButton.isVisible()) {
-          await nextButton.click();
-          await this.page.waitForTimeout(800);
-        }
-
-        // Step 3
-        const shot3 = await this.capture('04-tour-step-3');
-        result.screenshots.push(shot3);
-        result.assertions.push('Tour Step 3 toast rendered');
-        if (await nextButton.isVisible()) {
-          await nextButton.click();
-          await this.page.waitForTimeout(800);
-        }
-
-        // Final Step: Start Using Snapshots
-        const startBtn = this.page.locator(
-          '.notification-toast-container .monaco-button:has-text("Start Using Snapshots"), .notifications-toasts .monaco-button:has-text("Start Using Snapshots")'
-        ).first();
-        const shot4 = await this.capture('04-tour-complete');
-        result.screenshots.push(shot4);
-
-        if (await startBtn.isVisible()) {
-          result.assertions.push('Tour completion toast rendered with Start Using Snapshots');
-          await startBtn.click();
-          await this.page.waitForTimeout(1500);
-        }
-      }
-
-      // Assert CodeLapse sidebar is focused
-      const sidebarShot = await this.capture('04-sidebar-opened');
-      result.screenshots.push(sidebarShot);
-
-      const sidebarActive = await this.page.evaluate(() => {
-        const title = document.querySelector('.sidebar .composite.title, .sidebar .title-label')?.textContent || '';
-        return title.includes('Snapshots') || document.querySelector('.snapshot-explorer') !== null;
-      });
-      result.assertions.push(`Sidebar view active: ${sidebarActive}`);
-
-      result.passed = true;
+      await this.executeCommand('CodeLapse: Get Started');
+      await this.page.waitForTimeout(2000);
+      const page = this.page.locator('.gettingStartedContainer', { hasText: 'Get Started with CodeLapse' });
+      const steps = await page.locator('.getting-started-step').count();
+      result.assertions.push(`Steps: ${steps}`);
+      result.screenshots.push(await this.capture('04-walkthrough'));
+      result.passed = steps === 4;
     } catch (err: any) {
       result.error = err.message;
     }
@@ -743,8 +533,8 @@ if (require.main === module) {
       console.log('\n--- Running Test Suite 3: Diff Editor ---');
       results.push(await runner.testDiffEditor());
 
-      console.log('\n--- Running Test Suite 4: Welcome & Guided Tour ---');
-      results.push(await runner.testWelcomeAndTour());
+      console.log('\n--- Running Test Suite 4: Walkthrough ---');
+      results.push(await runner.testWalkthrough());
 
       await runner.generateHtmlReport(results);
     } catch (err) {

@@ -125,7 +125,7 @@ const calls = [
   ['getSnapshots', { filePath }],
   ['getSnapshot', { id: last }],
   ['getChangeCounts'],
-  ['getFileSpans'],
+  ['getFileChanges'],
   ['getSnapshotChanges', { id: last }],
   ['getSnapshotFileContent', { snapshotId: last, filePath }],
   ['listSnapshotFiles', { snapshotId: last }],

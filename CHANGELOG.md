@@ -9,6 +9,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The extension has a new design. All snapshots are in one list, with their names
+  first, and automatic ones have a clock. The separate views for automatic
+  snapshots and settings are gone; settings are on the page of VS Code, in groups.
+- **Take Snapshot** asks everything in one box: `#words` become tags, and buttons
+  make it a favorite or choose files.
+- **Restore** shows the files it changes in one question, can open the differences
+  first, and offers to undo it. Unsaved edits are saved first, so they are in the
+  backup.
+- Going to the previous or next snapshot saves your work in a snapshot first, and
+  can be undone. Before, saved changes that were in no snapshot were lost.
+- **Compare** opens all changed files in one editor. Clicking a file shows what
+  the snapshot changed in it.
+- One picker for all filters. The file filter shows the snapshots that changed a
+  file, not all that have it.
+- Fewer pop-ups: what went well, and the reminder to take a snapshot, are in the
+  status bar, which has one item with links.
+- The marks in the editor are thin bars. They compare with the snapshot your files
+  are at, and show where lines are gone.
+- All commands start with "CodeLapse", and all of them work from the Command
+  Palette. `Ctrl+Alt+V` opens **Restore Snapshot**.
 - The extension and the command line now run the same program, written in Rust,
   in place of two separate engines. It keeps snapshots in `.snapshots/store` and
   moves older ones in by itself, without changing the old folders.
@@ -37,6 +57,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Rename a snapshot, delete several at once, and find the snapshots that changed
+  the open file.
+- **CodeLapse** in the right-click menu of tabs and files.
+- A walkthrough (**CodeLapse: Get Started**), and help in the list while it is empty.
+- `vscode-snapshots.editor.showChanges` turns the marks in the editor off.
 - `codelapse` works in the terminals of VS Code without installing it.
 - `codelapse api --list` shows every method and the data it takes.
 - `codelapse serve` answers many calls without starting again, and
@@ -44,6 +69,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Removed
 
+- The settings `ux.showWelcomeOnStartup`, `ux.showKeyboardShortcutHints` and
+  `ux.useAnimations`, with the pop-ups and effects they were for.
+- The shortcut `Ctrl+Alt+D`. **CodeLapse: Check Snapshots for Damage** is in the
+  Command Palette and in the menu of the list.
 - `codelapse-core`, the old engine, and the old Node command line. They stay on
   npm as they are.
 

@@ -1,134 +1,111 @@
 import * as vscode from 'vscode';
-import { SnapshotManager } from './snapshotManager';
+import type { SnapshotManager } from './snapshotManager';
+import { asMarkdown, count, nameOf, timeAgo } from './ui/describeSnapshot';
+import { VIEW_ID } from './ui/snapshotView';
 
-// Helper function to format time difference
-function formatTimeAgo(timestamp: number): string {
-  const now = Date.now();
-  const diffSeconds = Math.round((now - timestamp) / 1000);
-  const diffMinutes = Math.round(diffSeconds / 60);
-  const diffHours = Math.round(diffMinutes / 60);
-  const diffDays = Math.round(diffHours / 24);
+/** "5m ago" changes by itself, so the text is written again this often. */
+const CLOCK_MS = 60_000;
 
-  if (diffSeconds < 60) {
-    return 'now';
-  } else if (diffMinutes < 60) {
-    return `${diffMinutes}m ago`;
-  } else if (diffHours < 24) {
-    return `${diffHours}h ago`;
-  } else {
-    return `${diffDays}d ago`;
-  }
-}
+const LINKS = {
+  takeSnapshot: 'Take Snapshot',
+  previousSnapshot: 'Previous',
+  nextSnapshot: 'Next',
+  jumpToSnapshot: 'Restore...',
+};
 
-// Time-ago text is a function of the wall clock, not of snapshot events, so
-// something has to wake the controller even when nothing happens. A 60s poll is
-// the coarse compromise: the old 5s poll woke the host 12 times a minute for
-// mostly-unchanged text, while 60s keeps the "5m ago" semantics honest at worst
-// one minute stale and costs one recompute per minute while idle.
-const CLOCK_POLL_INTERVAL_MS = 60_000;
-
+/** One item: how long ago the last snapshot was. The rest is in its hover text. */
 export class StatusBarController implements vscode.Disposable {
-  private statusBarItem: vscode.StatusBarItem;
-  private snapshotManager: SnapshotManager;
-  private disposables: vscode.Disposable[] = [];
-  private clockTimer: ReturnType<typeof setInterval> | undefined;
+  private readonly statusBarItem = vscode.window.createStatusBarItem(
+    'codelapse',
+    vscode.StatusBarAlignment.Left,
+    100,
+  );
+  private readonly subscription: vscode.Disposable;
+  private readonly clock = setInterval(() => this.updateStatusBar(), CLOCK_MS);
+  private unsavedSince?: number;
 
-  constructor(snapshotManager: SnapshotManager) {
-    this.snapshotManager = snapshotManager;
-    this.statusBarItem = vscode.window.createStatusBarItem(
-      vscode.StatusBarAlignment.Left,
-      100,
+  constructor(private readonly snapshotManager: SnapshotManager) {
+    this.statusBarItem.name = 'CodeLapse';
+    this.subscription = snapshotManager.onDidChangeSnapshots(() =>
+      this.updateStatusBar(),
     );
-
-    // Register commands
-    const viewSnapshotsCommand = 'vscode-snapshots.viewSnapshots';
-    this.statusBarItem.command = viewSnapshotsCommand;
-
-    // Hybrid refresh: the subscription handles list changes exactly when they
-    // happen, and a coarse clock tick exists only so the "time ago" text does
-    // not freeze between events. Neither half is sufficient on its own -- a
-    // subscription alone leaves "5m ago" on screen forever until some unrelated
-    // event fires, and the 5-second poll this replaced rewrote the item 12
-    // times a minute whether or not anything had changed.
-    this.disposables.push(
-      this.snapshotManager.onDidChangeSnapshots(() => this.updateStatusBar()),
-    );
-
-    // Time-ago freshness only: one recompute a minute, unconditionally, so the
-    // empty state refreshes too.
-    this.clockTimer = setInterval(() => {
-      this.updateStatusBar();
-    }, CLOCK_POLL_INTERVAL_MS);
-
-    // Update the status bar immediately
     this.updateStatusBar();
-
-    // Show the status bar item
-    this.statusBarItem.show();
+    if (snapshotManager.getWorkspaceRoot()) {
+      this.statusBarItem.show();
+    }
   }
 
-  /**
-   * Update the status bar with current snapshot info
-   */
-  private updateStatusBar(): void {
-    const snapshots = this.snapshotManager.getSnapshots();
-    const totalSnapshots = snapshots.length;
+  /** Since when files were changed that are in no snapshot, or undefined. */
+  setReminder(unsavedSince: number | undefined): void {
+    if (this.unsavedSince !== unsavedSince) {
+      this.unsavedSince = unsavedSince;
+      this.updateStatusBar();
+    }
+  }
 
-    if (totalSnapshots === 0) {
-      this.statusBarItem.text = '$(history) No Snapshots';
-      this.statusBarItem.tooltip =
-        'No snapshots taken yet.\nClick to take or view snapshots.';
-      this.statusBarItem.accessibilityInformation = {
-        label: 'CodeLapse: no snapshots',
+  private updateStatusBar(): void {
+    const item = this.statusBarItem;
+    const snapshots = this.snapshotManager.getSnapshots();
+    const last = snapshots[snapshots.length - 1];
+    if (!last) {
+      item.text = '$(history) Take Snapshot';
+      item.tooltip = 'Save all files of this project as they are now';
+      item.command = 'vscode-snapshots.takeSnapshot';
+      item.accessibilityInformation = {
+        label: 'CodeLapse: no snapshots yet. Take one.',
       };
       return;
     }
 
-    const lastSnapshot = snapshots[totalSnapshots - 1];
-    const timeAgo = formatTimeAgo(lastSnapshot.timestamp);
     const active = this.snapshotManager.getActiveSnapshot();
+    const age = timeAgo(last.timestamp);
+    const position = active
+      ? `at snapshot ${
+          snapshots.findIndex(({ id }) => id === active.id) + 1
+        } of ${snapshots.length}`
+      : `not at a snapshot, ${count(snapshots.length, 'snapshot')} available`;
+    const reminder = this.unsavedSince
+      ? `Changes from ${timeAgo(this.unsavedSince)} are in no snapshot yet.`
+      : '';
 
-    if (active) {
-      const index = snapshots.findIndex((s) => s.id === active.id);
-      this.statusBarItem.text = `$(history) ${timeAgo} | snapshot ${
-        index + 1
-      }/${totalSnapshots}`;
-      this.statusBarItem.tooltip = `Last snapshot: ${timeAgo}\nWorkspace is at snapshot ${
-        index + 1
-      }/${totalSnapshots} (taken at ${new Date(
-        active.timestamp,
-      ).toLocaleTimeString()})\n${
-        active.description || 'No description'
-      }\nClick to view all snapshots`;
-      this.statusBarItem.accessibilityInformation = {
-        label: `CodeLapse: workspace is at snapshot ${
-          index + 1
-        } of ${totalSnapshots}, last snapshot ${timeAgo}`,
-      };
-    } else {
-      // Detached: snapshots exist, but the workspace does not correspond to
-      // one of them. This is the state a fresh window is in, and the state
-      // after the active snapshot is deleted or pruned.
-      this.statusBarItem.text = `$(history) ${timeAgo} | ${totalSnapshots} snapshots`;
-      this.statusBarItem.tooltip = `Last snapshot taken ${timeAgo}\nWorkspace is not at any snapshot (${totalSnapshots} available)\nClick to view all snapshots`;
-      this.statusBarItem.accessibilityInformation = {
-        label: `CodeLapse: workspace is not at a snapshot, ${totalSnapshots} snapshots available, last taken ${timeAgo}`,
-      };
+    item.text = this.unsavedSince
+      ? `$(history) Last snapshot ${age}`
+      : `$(history) ${age}`;
+    item.command = `${VIEW_ID}.focus`;
+    item.accessibilityInformation = {
+      label: `CodeLapse: last snapshot ${age}, project is ${position}. ${reminder}`,
+    };
+    const tooltip = new vscode.MarkdownString('', true);
+    tooltip.isTrusted = {
+      enabledCommands: Object.keys(LINKS).map((id) => `vscode-snapshots.${id}`),
+    };
+    const where = active
+      ? `Your files are at ${asMarkdown(nameOf(active))} (${position.replace(
+          'at snapshot ',
+          '',
+        )})`
+      : `Your files are at no snapshot (${count(
+          snapshots.length,
+          'snapshot',
+        )})`;
+    tooltip.appendMarkdown(
+      [`**${asMarkdown(nameOf(last))}**`, `Last snapshot, ${age}`, where].join(
+        '\n\n',
+      ),
+    );
+    if (reminder) {
+      tooltip.appendMarkdown(`\n\n$(info) ${reminder}`);
     }
+    const links = Object.entries(LINKS).map(
+      ([id, label]) => `[${label}](command:vscode-snapshots.${id})`,
+    );
+    tooltip.appendMarkdown(`\n\n---\n\n${links.join(' | ')}`);
+    item.tooltip = tooltip;
   }
 
-  /**
-   * Dispose of this controller
-   */
-  public dispose(): void {
-    if (this.clockTimer) {
-      clearInterval(this.clockTimer);
-      this.clockTimer = undefined;
-    }
+  dispose(): void {
+    clearInterval(this.clock);
+    this.subscription.dispose();
     this.statusBarItem.dispose();
-    for (const d of this.disposables) {
-      d.dispose();
-    }
-    this.disposables = [];
   }
 }

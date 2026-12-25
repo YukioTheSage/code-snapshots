@@ -18,7 +18,9 @@ const fails = (w, ...args) => {
 check('the default limit is the one the extension shows', (w) => {
   const manifest = new URL('../../../package.json', import.meta.url);
   const { configuration } = JSON.parse(fs.readFileSync(manifest)).contributes;
-  const shown = configuration.properties['vscode-snapshots.maxSnapshots'];
+  const name = 'vscode-snapshots.maxSnapshots';
+  const shown = configuration.find((group) => name in group.properties)
+    .properties[name];
   const limit = () => w.ok('config', 'get', 'maxSnapshots').config;
   assert.equal(limit(), shown.default);
   // One that somebody set stays.

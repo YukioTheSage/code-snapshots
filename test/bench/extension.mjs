@@ -55,7 +55,7 @@ async function compare() {
       'engine',
       'snapshotManager',
       'editorDecorator',
-      'ui/treeView',
+      'ui/snapshotTree',
       'services/codeChunker',
       'services/semanticSearchService',
     ];
@@ -142,7 +142,7 @@ async function measure(out) {
   global.benchFolder = dir;
   console.log = () => {};
   const parts = createRequire(import.meta.url)(path.join(out, 'parts.js'));
-  const { SnapshotManager, SnapshotTreeDataProvider } = parts;
+  const { SnapshotManager, SnapshotTree } = parts;
   const program =
     process.env.CODELAPSE_BIN ??
     path.join(root, 'native/codelapse/target/release/codelapse');
@@ -165,7 +165,7 @@ async function measure(out) {
   const manager = new SnapshotManager(engine());
   await manager.refresh();
   await time('read the list again', () => manager.refresh());
-  const tree = new SnapshotTreeDataProvider(manager, 'manual');
+  const tree = new SnapshotTree(manager);
   await time('show the groups', () => tree.getChildren());
   await time('show all snapshots', async () => {
     for (const group of await tree.getChildren()) {
@@ -175,9 +175,10 @@ async function measure(out) {
   const [group] = await tree.getChildren();
   const [snapshot] = await tree.getChildren(group);
   await tree.getChildren(snapshot);
-  tree.showOnlyChangedFiles = false;
+  global.benchSettings = { showOnlyChangedFiles: false };
   await time('show all files of a snapshot', () => tree.getChildren(snapshot));
-  tree.setFilter({ filePattern: '**/file1*.ts' });
+  global.benchSettings = {};
+  tree.setFilter({ file: '**/file1*.ts' });
   await tree.getChildren();
   await time('filter by file', () => tree.getChildren());
 
@@ -192,19 +193,24 @@ async function measure(out) {
   global.benchFolder = other;
   const marked = new SnapshotManager(engine(other));
   await marked.takeSnapshot('first');
-  const decorator = new parts.EditorDecorator(marked);
   const marks = async (what, lines) => {
     let shown = 0;
-    decorator.activeEditor = {
+    global.benchEditor = {
       setDecorations: (_, ranges) => (shown += ranges.length),
       document: {
         version: 1,
-        uri: { scheme: 'file', path: path.join(other, 'a.ts') },
+        uri: {
+          scheme: 'file',
+          path: path.join(other, 'a.ts'),
+          fsPath: path.join(other, 'a.ts'),
+        },
         getText: () => lines.join('\n'),
         lineAt: (i) => ({ range: { i, isEqual: (range) => range.i === i } }),
       },
     };
-    await time(what, () => decorator.updateDecorations(), 3);
+    const decorator = new parts.EditorDecorator(marked);
+    await time(what, () => decorator.update(), 3);
+    decorator.dispose();
     if (shown === 0) {
       throw new Error(`${what}: nothing was marked`);
     }

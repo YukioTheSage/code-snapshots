@@ -12,7 +12,7 @@ CodeLapse has a VS Code extension and a command-line tool. Both run the same sma
 
 | Interface             | Best for                                                                                      | What you need                                                                              |
 | --------------------- | --------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| **VS Code extension** | Creating and browsing snapshots in the editor, comparing files, and restoring through prompts | VS Code 1.85.0 or later and an open workspace folder                                       |
+| **VS Code extension** | Creating and browsing snapshots in the editor, comparing files, and restoring with a preview | VS Code 1.85.0 or later and an open workspace folder                                       |
 | **CLI**               | Snapshots in a terminal, scripts, or CI                                                       | Node.js 18.15.0 or later to install it with npm, and a project folder; VS Code is optional  |
 
 The extension and CLI can work with the same snapshot store. Some CLI features, including semantic search, analysis, and chunking, need the running extension. See the [CLI mode table](cli/API.md#mode-availability) before using those commands in automation.
@@ -35,19 +35,19 @@ The extension and CLI can work with the same snapshot store. Some CLI features, 
    ```
 
 2. Open a project folder in VS Code and **save the files** you want to capture. Snapshots read files from disk, so unsaved editor text is not included.
-3. Press `Ctrl+Alt+S` (`Cmd+Alt+S` on macOS). Choose **Quick Snapshot**, enter a description such as `Before refactoring login`, and press Enter.
-4. Edit and save a file, then take a second snapshot with a new description. You now have two points to compare or navigate between.
-5. Open **Snapshots** in the Activity Bar. In **My Snapshots**, expand a snapshot to see its files. Right-click a snapshot to **Compare with Current** or **Restore**. Right-click a file to compare or restore that file alone.
+3. Press `Ctrl+Alt+S` (`Cmd+Alt+S` on macOS), type what you are about to do, such as `Before refactoring login`, and press Enter. Words with `#` become tags.
+4. Edit and save a file.
+5. Open **CodeLapse** in the Activity Bar. All snapshots are in one list. Open one to see its files, and click a file to see what changed in it. **Compare with Current Files** and **Restore Snapshot** are on the row; the other actions are in its right-click menu.
 
-For tags, notes, task references, and favorites, choose **Detailed Snapshot**. Choose **Selective Snapshot** when you want to capture specific files. The [User Guide](docs/USER_GUIDE.md) walks through these options.
+**CodeLapse: Get Started** in the Command Palette walks through this with buttons, and the [User Guide](docs/USER_GUIDE.md) has the rest.
 
 ### Restore safely
 
-Restoring or navigating to a snapshot changes files in your workspace. `Ctrl+Alt+B` / `Ctrl+Alt+N` (`Cmd+Alt+B` / `Cmd+Alt+N` on macOS) move to the previous or next snapshot **by applying it**. These shortcuts do not show the restore preview or create a protective snapshot. Save your work and take a checkpoint first. Use **Compare with Current** when you only want to inspect changes.
+A restore changes files in your workspace. CodeLapse first shows which ones, and **Review Changes** opens the differences. If your files are in no snapshot yet, it takes one before it changes anything, so you can always go back: click **Undo** afterwards, or run **CodeLapse: Undo Last Restore** later. If open files with unsaved edits would change, it asks and saves them first.
 
-Before using **Restore**, save any editor changes you want to keep. With default settings, that action previews affected files and asks for confirmation. It creates a protective snapshot when the saved workspace has changed; if capture fails, the restore stops. A prompt may also warn about unsaved editor changes. **“Take Snapshot & Restore” does not capture unsaved editor text**, because snapshots read files from disk.
+`Ctrl+Alt+B` / `Ctrl+Alt+N` (`Cmd+Alt+B` / `Cmd+Alt+N` on macOS) go to the previous or next snapshot **by restoring it**, without a question. They also save your work in a snapshot first.
 
-Restores do not integrate with VS Code's normal Undo history: VS Code records the buffer reload a restore performs as an undoable change, so `Ctrl+Z` after a restore puts the pre-restore text back. CodeLapse takes a protective snapshot before every restore, the completion notification offers **Undo restore**, and **Snapshots: Undo Last Restore** runs the same undo later. Snapshots live in the workspace and are not a substitute for an external backup.
+`Ctrl+Z` does not undo a restore: it only changes the text of one open file. Snapshots live in the workspace and are not a substitute for an external backup.
 
 ## Get started with the CLI
 
@@ -76,7 +76,7 @@ Confirm the checkpoint command succeeded and record its returned ID so you can r
 
 ### Automatic snapshots
 
-Time-based snapshots are **off by default**. Set `vscode-snapshots.autoSnapshotInterval` to a number of minutes greater than `0` to enable them. You can also run **Snapshots: Manage Auto-Snapshot Rules** to create rules for file patterns and intervals. Automatic snapshots appear in the **Auto Snapshots** view.
+They are **off by default**. Run **CodeLapse: Automatic Snapshots...** to take one of all files every so many minutes, or of some files when they change. In the list they have a clock.
 
 CodeLapse keeps up to 1,000 snapshots by default, and deletes the oldest ones above that. The `maxSnapshots` setting changes the limit. Snapshots marked as a favorite are never deleted by a limit.
 
@@ -84,13 +84,13 @@ Files that did not change are stored once, so a long history of source code stay
 
 ### Find and compare work
 
-The Snapshots views can filter by date, tag, favorite status, and file path. Use a snapshot's **Compare with Current** action to inspect changes without restoring. You can also expand a snapshot and compare an individual file with the workspace version.
+The filter above the list shows only favorites, automatic snapshots, a few days, tags, or the snapshots that changed a file. **Compare with Current Files** opens all differences in one editor without restoring. Right-click the tab of a file and choose **CodeLapse** to compare or restore only that file.
 
 ### Work alongside Git
 
-Take a snapshot before a risky refactor or Git operation, then make normal Git commits for history you want to share. Install the Git hooks (`codelapse git install-hooks`, or **Snapshots: Install Git Hooks**) and Git itself takes a snapshot before `rebase`, `merge` and `push`, whichever tool starts them. Two gaps remain: a fast-forward `pull` or `merge` creates no merge commit, so nothing fires for it, and `--no-verify` bypasses hooks. Without the hooks, take the snapshot yourself; `codelapse git auto-commit <operation>` records a checkpoint and does not run the Git operation.
+Take a snapshot before a risky refactor or Git operation, then make normal Git commits for history you want to share. Install the Git hooks (`codelapse git install-hooks`, or **CodeLapse: Install Git Hooks**) and Git itself takes a snapshot before `rebase`, `merge` and `push`, whichever tool starts them. Two gaps remain: a fast-forward `pull` or `merge` creates no merge commit, so nothing fires for it, and `--no-verify` bypasses hooks. Without the hooks, take the snapshot yourself; `codelapse git auto-commit <operation>` records a checkpoint and does not run the Git operation.
 
-The extension's **Create Git Commit from Snapshot** command restores the chosen snapshot before committing changes to tracked files. It does not include files Git has never tracked; the CLI refuses such a run instead of committing nothing, naming the files and the `-u, --include-untracked` remedy. Review the result before pushing. See the [Git Companion Guide](docs/GIT_COMPANION.md) for the full workflow.
+The extension's **Commit Snapshot to Git** command restores the chosen snapshot before committing changes to tracked files. It does not include files Git has never tracked; the CLI refuses such a run instead of committing nothing, naming the files and the `-u, --include-untracked` remedy. Review the result before pushing. See the [Git Companion Guide](docs/GIT_COMPANION.md) for the full workflow.
 
 ## Experimental semantic search
 
@@ -105,9 +105,9 @@ Semantic search lets you ask questions such as “Where did I implement token va
 
 To try it in a workspace you are comfortable indexing:
 
-1. Open **Snapshots → Settings → API Keys** and enter your Gemini and Pinecone keys. CodeLapse can also prompt for missing keys when you start indexing.
-2. Run **Snapshots: Index All Snapshots for Search** from the Command Palette. This attempts to index every snapshot in the workspace. Check the reported outcome and the CodeLapse output channel for failures before relying on the index.
-3. Run **Snapshots: Semantic Search** or press `Ctrl+Alt+Shift+F` (`Cmd+Alt+Shift+F` on macOS), then enter a natural-language query.
+1. Run **CodeLapse: Set AI Search Key...** and enter your Gemini key. CodeLapse asks for keys that are missing when you start indexing.
+2. Run **CodeLapse: Prepare Code Search** from the Command Palette. This attempts to index every snapshot in the workspace. Check the reported outcome and the CodeLapse output channel for failures before relying on the index.
+3. Run **CodeLapse: Search Code in Snapshots** or press `Ctrl+Alt+Shift+F` (`Cmd+Alt+Shift+F` on macOS), then enter a natural-language query.
 
 The `vscode-snapshots.semanticSearch.enabled` setting is `true` by default, while `vscode-snapshots.semanticSearch.autoIndex` is `false`; simply installing the extension does not start background indexing. To stop using semantic search, set **both** settings to `false` in VS Code Settings. **Disabling it does not delete vectors already stored in Pinecone.** See the [User Guide](docs/USER_GUIDE.md#using-semantic-search) and [Security Policy](SECURITY.md) for more detail.
 
@@ -121,7 +121,7 @@ The `vscode-snapshots.semanticSearch.enabled` setting is `true` by default, whil
 
 ## Common settings
 
-Set these through VS Code Settings or the **Settings** view in the Snapshots sidebar:
+Set these in VS Code Settings. **CodeLapse: Open Settings** goes there:
 
 | Setting                                     | Default      | Purpose                                                    |
 | ------------------------------------------- | ------------ | ---------------------------------------------------------- |
@@ -137,12 +137,12 @@ The [User Guide](docs/USER_GUIDE.md#settings-reference) covers the remaining set
 
 ## Troubleshooting
 
-- **No snapshots appear:** Check that a workspace folder is open, clear active filters, and inspect your ignore patterns.
+- **No snapshots appear:** Check that a workspace folder is open, clear the filter, and inspect your ignore patterns.
 - **A file is missing from a snapshot:** Save it, check `.snapshotignore` or `.gitignore`, and confirm that it is not over the size limit.
 - **A restore did not produce the expected workspace:** Read any skipped-file or unsaved-editor warning. Compare the snapshot with the workspace and locate the protective snapshot if you need the prior saved state.
 - **A CLI command needs the extension:** Open the project in VS Code and check the [mode table](cli/API.md#mode-availability).
 
-Run **Snapshots: Run Diagnostics** (`Ctrl+Alt+D`, or `Cmd+Alt+D` on macOS) and **Snapshots: Show Extension Logs** for more detail. See the [Troubleshooting Guide](docs/TROUBLESHOOTING.md) or [report an issue](https://github.com/YukioTheSage/code-snapshots/issues).
+Run **CodeLapse: Check Snapshots for Damage** and **CodeLapse: Show Logs** for more detail. See the [Troubleshooting Guide](docs/TROUBLESHOOTING.md) or [report an issue](https://github.com/YukioTheSage/code-snapshots/issues).
 
 ## More documentation
 

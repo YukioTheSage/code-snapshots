@@ -134,9 +134,9 @@ test('a snapshot with missing content does not hide the others', (t) => {
   const { counts } = api('getChangeCounts');
   assert.equal(counts[ids[0]].modified, 0);
   assert.match(counts[ids[1]].error, /missing|not/i);
-  const { files } = api('getFileSpans');
-  assert.deepEqual(files['a/a.txt'], [[0, 2]]);
+  const { files } = api('getFileChanges');
+  assert.deepEqual(files['a/a.txt'], [0]);
   // Only in the one that cannot be read.
   assert.equal(files['b/b.txt'], undefined);
-  assert.deepEqual(files['c/c.txt'], [[2, 2]]);
+  assert.deepEqual(files['c/c.txt'], [2]);
 });

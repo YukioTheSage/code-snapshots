@@ -3,7 +3,7 @@
 
 const nothing = { dispose() {} };
 const on = () => nothing;
-const settings = global.benchSettings ?? {};
+const settings = () => global.benchSettings ?? {};
 
 class EventEmitter {
   listeners = new Set();
@@ -21,6 +21,9 @@ class EventEmitter {
 class Uri {
   constructor(scheme, path) {
     Object.assign(this, { scheme, path, fsPath: path });
+  }
+  with(change) {
+    return Object.assign(new Uri(this.scheme, this.path), change);
   }
   static file = (path) => new Uri('file', path);
   static parse = (text) => new Uri(text.split(':')[0], text);
@@ -68,6 +71,7 @@ module.exports = {
   Disposable: { from: () => nothing },
   TreeItemCollapsibleState: { None: 0, Collapsed: 1, Expanded: 2 },
   StatusBarAlignment: { Left: 1, Right: 2 },
+  OverviewRulerLane: { Left: 1 },
   ProgressLocation: { Notification: 15, Window: 10 },
   QuickPickItemKind: { Separator: -1, Default: 0 },
   ViewColumn: { One: 1, Two: 2, Active: -1 },
@@ -89,14 +93,17 @@ module.exports = {
     withProgress: (_, run) =>
       run({ report() {} }, { onCancellationRequested: on }),
     visibleTextEditors: [],
+    get activeTextEditor() {
+      return global.benchEditor;
+    },
   },
   workspace: {
     get workspaceFolders() {
       return [{ uri: Uri.file(global.benchFolder) }];
     },
     getConfiguration: () => ({
-      get: (key, fallback) => settings[key] ?? fallback,
-      inspect: (key) => ({ globalValue: settings[key] }),
+      get: (key, fallback) => settings()[key] ?? fallback,
+      inspect: (key) => ({ globalValue: settings()[key] }),
       update: async () => undefined,
     }),
     asRelativePath: ({ path }) => path.slice(global.benchFolder.length + 1),

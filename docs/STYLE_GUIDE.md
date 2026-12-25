@@ -347,7 +347,7 @@ Format shortcuts consistently:
 ```markdown
 - Windows/Linux: `Ctrl+Alt+S`
 - Mac: `Cmd+Alt+S`
-- Alternative: `Ctrl+Shift+P` → "Snapshots: Take Snapshot"
+- Alternative: `Ctrl+Shift+P` → "CodeLapse: Take Snapshot..."
 ```
 
 ## Visual Elements
