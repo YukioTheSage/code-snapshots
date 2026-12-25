@@ -8,7 +8,7 @@ function main() {
   (async () => {
     // Build a throwaway workspace fixture so the suite never touches the
     // developer's checkout, and pre-seed workspace settings that suppress every
-    // blocking modal (welcome, restore confirmation, shortcut hint, etc.).
+    // blocking question.
     const fixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "codelapse-it-"));
     fs.mkdirSync(path.join(fixtureRoot, "src"), { recursive: true });
     fs.mkdirSync(path.join(fixtureRoot, ".vscode"), { recursive: true });
@@ -22,8 +22,6 @@ function main() {
         {
           "vscode-snapshots.snapshotLocation": ".snapshots-test",
           "vscode-snapshots.maxSnapshots": 20,
-          "vscode-snapshots.ux.showWelcomeOnStartup": false,
-          "vscode-snapshots.ux.showKeyboardShortcutHints": false,
           "vscode-snapshots.ux.confirmRestoreOperations": false,
           "vscode-snapshots.git.addCommitInfo": false,
           "vscode-snapshots.git.commitFromSnapshotEnabled": false,

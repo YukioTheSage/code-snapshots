@@ -4,14 +4,15 @@ import { SnapshotManager } from './snapshotManager';
 import { log, logVerbose } from './logger';
 import { getAutoSnapshotRules } from './config';
 import { pathMatchesPattern } from './utils/pathMatching';
+import { showDone } from './ui/messages';
 import { RuleScheduleStore, shouldFireRule } from './services/ruleSchedule';
 
 const NOTIFICATION_THRESHOLD_MINUTES = 15; // Configurable? For now, 15 minutes
 const CHECK_INTERVAL_MINUTES = 5; // Check every 5 minutes
 
 /**
- * Monitors file saves and snapshot events, prompting the user
- * if changes go unsnapshotted past a threshold.
+ * Watches saved files: takes the snapshots of the rules, and tells the status
+ * bar when changes have been in no snapshot for a while.
  */
 export class ChangeNotifier implements vscode.Disposable {
   private snapshotManager: SnapshotManager;
@@ -20,7 +21,6 @@ export class ChangeNotifier implements vscode.Disposable {
 
   private lastSnapshotTimestamp: number | null = null;
   private firstSaveTimestampAfterLastSnapshot: number | null = null;
-  private notificationShownSinceLastSnapshot = false;
   private notificationTimer: NodeJS.Timeout | null = null;
   private rulesCheckTimer: NodeJS.Timeout | null = null;
 
@@ -42,6 +42,9 @@ export class ChangeNotifier implements vscode.Disposable {
   constructor(
     context: vscode.ExtensionContext,
     snapshotManager: SnapshotManager,
+    /** Gets the time of the oldest change that is in no snapshot, when it is old. */
+    private readonly remind: (since: number | undefined) => void = () =>
+      undefined,
   ) {
     this.context = context;
     this.snapshotManager = snapshotManager;
@@ -76,7 +79,7 @@ export class ChangeNotifier implements vscode.Disposable {
 
     // Start periodic check timer
     this.notificationTimer = setInterval(() => {
-      this.checkAndShowNotification();
+      this.checkAndRemind();
     }, CHECK_INTERVAL_MINUTES * 60 * 1000); // Check interval
 
     this.rulesCheckTimer = setInterval(() => {
@@ -197,19 +200,7 @@ export class ChangeNotifier implements vscode.Disposable {
 
             log(`Rule-based auto-snapshot taken for pattern: ${rule.pattern}`);
 
-            // Show unobtrusive notification
-            vscode.window
-              .showInformationMessage(
-                `Auto-snapshot taken for pattern: ${rule.pattern}`,
-                'View Rules',
-              )
-              .then((selection) => {
-                if (selection === 'View Rules') {
-                  vscode.commands.executeCommand(
-                    'vscode-snapshots.manageAutoSnapshotRules',
-                  );
-                }
-              });
+            showDone(`Snapshot of ${rule.pattern}`);
           } catch (error) {
             log(`Error taking rule-based auto-snapshot: ${error}`);
             // Don't show error to user to avoid disrupting their workflow
@@ -291,37 +282,13 @@ export class ChangeNotifier implements vscode.Disposable {
     this.checkRuleBasedAutoSnapshot(document);
   }
 
-  private checkAndShowNotification(): void {
+  private checkAndRemind(): void {
+    const since = this.firstSaveTimestampAfterLastSnapshot;
     if (
-      this.firstSaveTimestampAfterLastSnapshot &&
-      !this.notificationShownSinceLastSnapshot
+      since &&
+      Date.now() - since >= NOTIFICATION_THRESHOLD_MINUTES * 60_000
     ) {
-      const now = Date.now();
-      const minutesSinceFirstSave =
-        (now - this.firstSaveTimestampAfterLastSnapshot) / (1000 * 60);
-
-      if (minutesSinceFirstSave >= NOTIFICATION_THRESHOLD_MINUTES) {
-        log(
-          `ChangeNotifier: Threshold reached (${minutesSinceFirstSave.toFixed(
-            1,
-          )} min). Showing notification.`,
-        );
-        this.notificationShownSinceLastSnapshot = true; // Set flag to prevent repeat until next snapshot
-        // With no snapshot yet, "since your last snapshot" describes one that
-        // does not exist.
-        const message = this.lastSnapshotTimestamp
-          ? `It's been over ${NOTIFICATION_THRESHOLD_MINUTES} minutes since your last snapshot and changes were saved. Consider taking one now.`
-          : `You have changes that were saved over ${NOTIFICATION_THRESHOLD_MINUTES} minutes ago and have never been snapshotted. Consider taking your first snapshot.`;
-        vscode.window
-          .showInformationMessage(message, 'Take Snapshot')
-          .then((selection) => {
-            if (selection === 'Take Snapshot') {
-              // Execute command - assumes command is registered
-              vscode.commands.executeCommand('vscode-snapshots.takeSnapshot');
-              // Note: takeSnapshot command handler should ideally call resetNotificationState
-            }
-          });
-      }
+      this.remind(since);
     }
   }
 
@@ -425,19 +392,7 @@ export class ChangeNotifier implements vscode.Disposable {
                 `Rule-based auto-snapshot taken for pattern: ${rule.pattern}`,
               );
 
-              // Show unobtrusive notification
-              vscode.window
-                .showInformationMessage(
-                  `Auto-snapshot taken for '${relativePath}' matching pattern: ${rule.pattern}`,
-                  'View Rules',
-                )
-                .then((selection) => {
-                  if (selection === 'View Rules') {
-                    vscode.commands.executeCommand(
-                      'vscode-snapshots.manageAutoSnapshotRules',
-                    );
-                  }
-                });
+              showDone(`Snapshot of ${rule.pattern}`);
             } catch (error) {
               log(`Error taking rule-based auto-snapshot: ${error}`);
               // Don't show error to user to avoid disrupting their workflow
@@ -470,7 +425,7 @@ export class ChangeNotifier implements vscode.Disposable {
   public resetNotificationState(): void {
     log('ChangeNotifier: Resetting notification state.');
     this.firstSaveTimestampAfterLastSnapshot = null;
-    this.notificationShownSinceLastSnapshot = false;
+    this.remind(undefined);
   }
 
   dispose() {

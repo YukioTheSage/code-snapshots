@@ -115,7 +115,7 @@ Before creating bug reports, please check the [existing issues](https://github.c
 - Expected vs actual behavior
 - VS Code version and operating system
 - Extension version
-- Relevant logs (use `Snapshots: Show Extension Logs`)
+- Relevant logs (use `CodeLapse: Show Logs`)
 
 ### Suggesting features
 
@@ -177,7 +177,7 @@ We love feature suggestions! Please:
 ```text
 src/
 ├── extension.ts          # Main extension entry point
-├── commands.ts          # Command implementations
+├── commands/            # The commands, by what they are for
 ├── engine.ts           # Runs the program in native/codelapse
 ├── snapshotManager.ts   # Snapshots, asked of the program
 ├── services/           # Business logic services

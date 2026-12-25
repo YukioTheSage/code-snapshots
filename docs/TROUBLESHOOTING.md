@@ -15,9 +15,8 @@ Before diving into specific issues, run these quick checks:
 ### Quick Diagnostic Commands
 
 ```bash
-# Extension diagnostics (keyboard shortcut)
-# Windows/Linux: Ctrl+Alt+D
-# Mac: Cmd+Alt+D
+# In VS Code, from the Command Palette:
+# CodeLapse: Check Snapshots for Damage
 
 # CLI diagnostics
 codelapse status --verbose --json
@@ -48,7 +47,7 @@ codelapse --version
 3. **Manual Activation**:
    - Open Command Palette (`Ctrl+Shift+P`)
    - Run "Developer: Reload Window"
-   - Try running "Snapshots: Getting Started"
+   - Try running "CodeLapse: Get Started"
 
 4. **Compatibility Check**:
    - Verify VS Code version ≥ 1.85.0 (the floor declared in `engines.vscode`)
@@ -107,7 +106,7 @@ codelapse --version
    - Temporarily rename ignore files to test
 
 **Diagnostic Steps**:
-1. Run "Snapshots: Run Diagnostics" (`Ctrl+Alt+D`)
+1. Run "CodeLapse: Check Snapshots for Damage"
 2. Check Output panel → "CodeLapse" channel
 3. Enable verbose logging in settings
 4. Attempt snapshot creation again
@@ -168,12 +167,12 @@ codelapse --version
 
 **Solutions**:
 1. **Snapshot Verification**:
-   - Use "Compare File with Workspace" to verify snapshot content
+   - Use "Compare with Current File" to verify snapshot content
    - Check snapshot timestamp and description
    - Ensure restoring correct snapshot ID
 
 2. **Differential Storage Issues**:
-   - Run "Snapshots: Run Diagnostics" to check storage integrity
+   - Run "CodeLapse: Check Snapshots for Damage" to check storage integrity
    - Look for corruption warnings in logs
    - Consider re-creating snapshots if corruption detected
 
@@ -188,13 +187,12 @@ codelapse --version
 
 **Solutions**:
 1. **Refresh Views**:
-   - Click refresh icon in Snapshot Explorer title bar
-   - Or run "Snapshots: Focus My Snapshots View"
+   - The list follows changes by itself. Run "Developer: Reload Window" if it does not
+   - If it says that the snapshots could not be read, click "Show Logs"
 
 2. **Filter Check**:
-   - Look for active filters in view title bars
-   - Click "Clear All Filters" (`$(clear-all)`) icon
-   - Check Filter Status Bar item
+   - A line above the list says what is filtered
+   - Click the clear icon in the title bar, or run "CodeLapse: Clear Filter"
 
 3. **Storage Location**:
    - Verify `.snapshots` directory exists in workspace root
@@ -226,7 +224,7 @@ codelapse --version
 4. **Custom Keybindings**:
    - Set custom shortcuts if defaults don't work
    - File → Preferences → Keyboard Shortcuts
-   - Search for "Snapshots:" commands
+   - Search for "CodeLapse" commands
 
 ### Performance Issues
 
@@ -414,13 +412,13 @@ system from the release.
 
 The Gemini API key is set, but Google did not answer the question. The message says why. Results are still shown.
 
-- "400" or "403": the key is wrong or may not be used for this. Enter it again.
+- "400" or "403": the key is wrong or may not be used for this. Enter it again with "CodeLapse: Set AI Search Key...".
 - "404": the model is retired. Change `vscode-snapshots.semanticSearch.embedding.model`; see the [list of retired models](https://ai.google.dev/gemini-api/docs/deprecations).
 - "429": the limit of your Google account is reached.
 
 #### Problem: Preparing snapshots takes long or stops
 
-This only concerns the Gemini model. If Google says it is asked too often, CodeLapse waits and tries again some times. What was read already is kept, so run "Snapshots: Index All Snapshots for Search" again to go on.
+This only concerns the Gemini model. If Google says it is asked too often, CodeLapse waits and tries again some times. What was read already is kept, so run "CodeLapse: Prepare Code Search" again to go on.
 
 ---
 
@@ -598,7 +596,7 @@ expected, because Git runs no hook for an operation that creates no commit.
    (`vscode-snapshots.git.autoSnapshotBeforeOperation`) never fired, and both it
    and its dead registration have been removed. Git's own hooks do work, and
    CodeLapse writes them:
-   `codelapse git install-hooks`, or **Snapshots: Install Git Hooks**.
+   `codelapse git install-hooks`, or **CodeLapse: Install Git Hooks**.
    `pre-rebase`, `pre-merge-commit` and `pre-push` then snapshot by themselves,
    including for operations started from the VS Code Git UI.
    `git status`-visible results: run `codelapse snapshot list --json` and look
@@ -657,7 +655,7 @@ expected, because Git runs no hook for an operation that creates no commit.
 
 #### Comprehensive Health Check
 1. **Run Built-in Diagnostics**:
-   - Command: `Ctrl+Alt+D` (or `Cmd+Alt+D` on Mac)
+   - Command: "CodeLapse: Check Snapshots for Damage"
    - Review all diagnostic results
    - Note any warnings or errors
 
@@ -753,7 +751,7 @@ npm --version
 ```
 
 #### Extension Information
-- Run "Snapshots: Run Diagnostics" and save output
+- Run "CodeLapse: Check Snapshots for Damage" and save output
 - Check Output panel → "CodeLapse" for recent logs
 - Note any error messages or warnings
 - Document steps to reproduce the issue

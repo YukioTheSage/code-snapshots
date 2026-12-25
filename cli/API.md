@@ -97,7 +97,7 @@ extension answers in the same folder.
 | `getConfigSchema` | `config list` |  |
 | `getCurrentState` |  | Answered by VS Code |
 | `getFileHistory` | `files history` | **filePath**, limit, since, includeContent, sortOrder |
-| `getFileSpans` |  |  |
+| `getFileChanges` |  |  |
 | `getGitBranchInfo` | `git info` |  |
 | `getHistory` |  |  |
 | `getLogs` | `diagnostics logs` | lines, level, since |

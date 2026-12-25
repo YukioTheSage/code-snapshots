@@ -12,7 +12,7 @@ use super::commands::snapshots::run_preview;
 use super::extension::{self, Failure};
 use super::show;
 use crate::diff::{LineDiff, as_text};
-use crate::engine::compare::{Counts, changes, count_changes, file_spans};
+use crate::engine::compare::{Counts, changes, count_changes, file_changes};
 use crate::engine::{Access, Snapshot};
 use crate::json::{self, Object, get_path};
 use crate::path;
@@ -233,7 +233,7 @@ static METHODS: &[Method] = &[
     Method::new("getConfigSchema", "config list"),
     Method::of_extension("getCurrentState"),
     Method::new("getFileHistory", "files history").fields(&[arg(0, "filePath"), option("limit", "limit"), option("since", "since"), option("content", "includeContent"), option("sort-order", "sortOrder")]),
-    Method::own("getFileSpans", &SPANS),
+    Method::own("getFileChanges", &FILE_CHANGES),
     Method::new("getGitBranchInfo", "git info"),
     Method::own("getHistory", &HISTORY),
     Method::new("getLogs", "diagnostics logs").fields(&[option("lines", "lines"), option("level", "level"), option("since", "since")]),
@@ -425,7 +425,7 @@ static FILTER: Command = Command::new("filterSnapshots", "", "", run_filter);
 static PREVIEW: Command = Command::new("previewRestore", "", "", run_preview);
 static CHANGES: Command = Command::new("getSnapshotChanges", "", "", run_changes);
 static COUNTS: Command = Command::new("getChangeCounts", "", "", run_counts);
-static SPANS: Command = Command::new("getFileSpans", "", "", run_spans);
+static FILE_CHANGES: Command = Command::new("getFileChanges", "", "", run_file_changes);
 static HISTORY: Command = Command::new("getHistory", "", "", run_history);
 static LINES: Command = Command::new("getChangedLines", "", "", run_lines);
 static FILE_TEXT: Command = Command::new("getSnapshotFileContent", "", "", run_file_text);
@@ -471,16 +471,16 @@ fn run_counts(call: &Call) -> Result<Reply> {
     Ok(Reply::new().with("counts", Object::from_iter(ids.zip(counts))))
 }
 
-/// In which full snapshots each path has a file, as pairs of positions in the
-/// list of their ids. The snapshot a file went away with is included.
-fn run_spans(call: &Call) -> Result<Reply> {
+/// In which full snapshots each path was added, changed or deleted, as positions
+/// in the list of their ids.
+fn run_file_changes(call: &Call) -> Result<Reply> {
     let store = call.open(Access::Read)?;
     let is_full = |snapshot: &&Snapshot| !snapshot.is_selective;
     let full: Vec<_> = store.snapshots().iter().filter(is_full).collect();
     let ids: Vec<_> = full.iter().map(|snapshot| snapshot.id.as_str()).collect();
     Ok(Reply::new()
         .with("ids", ids)
-        .with("files", json!(file_spans(&store, &full))))
+        .with("files", json!(file_changes(&store, &full))))
 }
 
 /// Null when it is not there, or not text. getSnapshotFile returns any file.
@@ -490,7 +490,7 @@ fn run_file_text(call: &Call) -> Result<Reply> {
 }
 
 /// Which lines of a text are new since a snapshot, as ranges without their end,
-/// and after which lines others are gone. Null when the snapshot has no text to
+/// and after which lines others are gone, with -1 for before the first. Null when the snapshot has no text to
 /// compare with. An editor asks this while someone types.
 fn run_lines(call: &Call) -> Result<Reply> {
     let data = file_data(call)?;
@@ -501,7 +501,7 @@ fn run_lines(call: &Call) -> Result<Reply> {
         let gone = hunks.iter().filter(|hunk| !hunk.old.is_empty());
         json!({
             "added": Vec::from_iter(added.map(|new| [new.start, new.end])),
-            "goneAfter": Vec::from_iter(gone.filter_map(|hunk| hunk.new.start.checked_sub(1))),
+            "goneAfter": Vec::from_iter(gone.map(|hunk| hunk.new.start as i64 - 1)),
         })
     });
     Ok(Reply::new().with("lines", lines))

@@ -1,4 +1,4 @@
-import { stageAndCommit } from '../commands';
+import { stageAndCommit } from '../commands/git';
 
 describe('stageAndCommit', () => {
   it('asks git to commit all changes rather than calling add([])', async () => {

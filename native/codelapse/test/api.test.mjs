@@ -91,13 +91,13 @@ test('api: the lines of a text that changed since a snapshot', (t) => {
     ],
     goneAfter: [0, 2],
   });
-  assert.deepEqual(lines('two\nthree\nfour\nfive\n').goneAfter, []);
-  assert.deepEqual(lines(''), { added: [], goneAfter: [] });
+  assert.deepEqual(lines('two\nthree\nfour\nfive\n').goneAfter, [-1]);
+  assert.deepEqual(lines(''), { added: [], goneAfter: [-1] });
   assert.equal(lines('x', 'none.txt'), null);
   assert.equal(lines('x', 'b.bin'), null);
 });
 
-test('api: change counts and file spans agree with the lists', (t) => {
+test('api: change counts and changed files agree with the lists', (t) => {
   const w = workspace(t);
   w.write('a.txt', 'a');
   w.write('dir/b.txt', 'b');
@@ -127,14 +127,14 @@ test('api: change counts and file spans agree with the lists', (t) => {
   assert.deepEqual(some, { [part]: counts[part] });
   assert.deepEqual(api(w, 'getChangeCounts', { ids: [] }).counts, {});
 
-  const spans = api(w, 'getFileSpans');
-  assert.deepEqual(spans.ids, ids);
+  const changes = api(w, 'getFileChanges');
+  assert.deepEqual(changes.ids, ids);
   ids.forEach((id, i) => {
-    const listed = api(w, 'listSnapshotFiles', { id }).files;
-    const found = Object.keys(spans.files).filter((path) =>
-      spans.files[path].some(([from, to]) => from <= i && i <= to),
+    const { added, modified, deleted } = api(w, 'getSnapshotChanges', { id });
+    const found = Object.keys(changes.files).filter((path) =>
+      changes.files[path].includes(i),
     );
-    assert.deepEqual(found.sort(), listed.map(({ path }) => path).sort());
+    assert.deepEqual(found.sort(), [...added, ...modified, ...deleted].sort());
   });
 });
 

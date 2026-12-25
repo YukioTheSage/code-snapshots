@@ -203,74 +203,64 @@ fn count_one(trees: &mut Trees, snapshot: &Snapshot) -> Result<Counts> {
     Ok(counts)
 }
 
-/// For every path, from which to which of some snapshots there was a file. The
-/// snapshot that a file went away with is the last one.
-pub type Spans = BTreeMap<String, Vec<(usize, usize)>>;
+/// For every path, in which of some snapshots it was added, changed or deleted.
+pub type Changes = BTreeMap<String, Vec<usize>>;
 
 /// The snapshots must be full ones, oldest first. One that cannot be read counts
 /// as equal to the one before it.
-pub fn file_spans(store: &Store, snapshots: &[&Snapshot]) -> Spans {
-    let roots: Vec<Hash> = snapshots.iter().map(|snapshot| snapshot.root).collect();
-    let steps = steps(store, &roots).unwrap_or_else(|_| steps_past_damage(store, &roots));
-    let mut spans = Spans::new();
+pub fn file_changes(store: &Store, snapshots: &[&Snapshot]) -> Changes {
+    let steps = steps(store, snapshots).unwrap_or_else(|_| steps_past_damage(store, snapshots));
+    let mut changes = Changes::new();
     for (i, found) in steps.into_iter().enumerate() {
-        for (path, difference) in found {
-            match difference {
-                Difference::Added => spans
-                    .entry(path)
-                    .or_default()
-                    .push((i, snapshots.len() - 1)),
-                Difference::Deleted => {
-                    if let Some(last) = spans.get_mut(&path).and_then(|spans| spans.last_mut()) {
-                        last.1 = i;
-                    }
-                }
-                Difference::Modified => {}
-            }
+        for path in found {
+            changes.entry(path).or_default().push(i);
         }
     }
-    spans
+    changes
 }
 
-/// What was added or deleted with one snapshot.
-type Step = Vec<(String, Difference)>;
+/// The paths that changed with one snapshot.
+type Step = Vec<String>;
 
-fn step(trees: &mut Trees, before: Hash, root: Hash) -> Result<Step> {
+fn step(trees: &mut Trees, before: Option<&Snapshot>, now: &Snapshot) -> Result<Step> {
     let mut found = Step::new();
+    let old = before.map_or(NO_HASH, |before| before.root);
+    let imported = now.imported || before.is_some_and(|before| before.imported);
     trees.next();
-    each_difference(trees, (before, root), false, "", &mut |path, difference| {
-        if difference != Difference::Modified {
-            found.push((path, difference));
-        }
+    each_difference(trees, (old, now.root), imported, "", &mut |path, _| {
+        found.push(path);
     })?;
     Ok(found)
 }
 
-fn steps(store: &Store, roots: &[Hash]) -> Result<Vec<Step>> {
+fn steps(store: &Store, snapshots: &[&Snapshot]) -> Result<Vec<Step>> {
     start_threads();
-    let part = |(number, part): (usize, &[Hash])| {
+    let part = |(number, part): (usize, &[&Snapshot])| {
         let mut trees = Trees::new(store);
         let first = number * STEPS;
-        let mut before = first.checked_sub(1).map_or(NO_HASH, |i| roots[i]);
-        let step = |root: &Hash| {
-            let old = std::mem::replace(&mut before, *root);
-            step(&mut trees, old, *root)
-        };
-        part.iter().map(step).collect::<Vec<_>>()
+        let mut before = first.checked_sub(1).map(|i| snapshots[i]);
+        let mut found = Vec::with_capacity(part.len());
+        for now in part {
+            found.push(step(&mut trees, before.replace(now), now));
+        }
+        found
     };
-    let parts = roots.par_chunks(STEPS).enumerate();
+    let parts = snapshots.par_chunks(STEPS).enumerate();
     parts.flat_map_iter(part).collect()
 }
 
-fn steps_past_damage(store: &Store, roots: &[Hash]) -> Vec<Step> {
+fn steps_past_damage(store: &Store, snapshots: &[&Snapshot]) -> Vec<Step> {
     let mut trees = Trees::new(store);
-    let mut before = NO_HASH;
-    let step = |root: &Hash| match step(&mut trees, before, *root) {
-        Ok(found) => {
-            before = *root;
-            found
-        }
-        Err(_) => Step::new(),
-    };
-    roots.iter().map(step).collect()
+    let mut before = None;
+    let mut found = Vec::with_capacity(snapshots.len());
+    for now in snapshots {
+        found.push(match step(&mut trees, before, now) {
+            Ok(changed) => {
+                before = Some(*now);
+                changed
+            }
+            Err(_) => Step::new(),
+        });
+    }
+    found
 }

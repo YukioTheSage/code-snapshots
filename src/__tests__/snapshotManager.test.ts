@@ -92,14 +92,11 @@ describe('the list of snapshots', () => {
   it('finds the snapshots with a file, and asks once until the list changes', async () => {
     const engine = fakeEngine(
       {
-        getFileSpans: {
+        getFileChanges: {
           ids: ['a', 'b', 'c'],
           files: {
-            'src/x.ts': [
-              [0, 0],
-              [2, 2],
-            ],
-            'y.md': [[1, 2]],
+            'src/x.ts': [0, 2],
+            'y.md': [1, 2],
           },
         },
       },
@@ -107,16 +104,16 @@ describe('the list of snapshots', () => {
     );
     const manager = await managerFor(engine);
     const find = async (text: string) => [
-      ...(await manager.findSnapshotsWithFile((file) => file.includes(text))),
+      ...(await manager.findSnapshotsChanging((file) => file.includes(text))),
     ];
     expect(await find('.ts')).toEqual(['a', 'c']);
     expect(await find('y')).toEqual(['b', 'c']);
     expect(await find('z')).toEqual([]);
-    expect(asked(engine, 'getFileSpans')).toHaveLength(1);
+    expect(asked(engine, 'getFileChanges')).toHaveLength(1);
     engine.store.snapshots = [snapshot('a', 1)];
     await manager.refresh();
     await find('y');
-    expect(asked(engine, 'getFileSpans')).toHaveLength(2);
+    expect(asked(engine, 'getFileChanges')).toHaveLength(2);
   });
 
   it('reads another store after the settings changed', async () => {

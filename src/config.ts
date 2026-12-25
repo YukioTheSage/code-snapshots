@@ -95,54 +95,14 @@ export function getShowOnlyChangedFiles(): boolean {
   return resolveSetting('showOnlyChangedFiles', true).value;
 }
 
-export interface UxSettings {
-  showWelcomeOnStartup: boolean;
-  confirmRestoreOperations: boolean;
-  useAnimations: boolean;
-  showKeyboardShortcutHints: boolean;
-}
-
 /**
- * Reads a boolean setting, ignoring a stored value of the wrong type.
- *
- * settings.json can be hand-edited, and a truthy string or a 0 would otherwise
- * decide whether a confirmation dialog appears.
+ * Whether to ask before a restore. A value of the wrong type, which someone can
+ * write by hand, must not turn the question off.
  */
-function asBoolean(value: unknown, fallback: boolean): boolean {
-  return typeof value === 'boolean' ? value : fallback;
+export function getConfirmRestore(): boolean {
+  return (
+    vscode.workspace
+      .getConfiguration(CONFIG_SECTION)
+      .get<boolean>('ux.confirmRestoreOperations', true) !== false
+  );
 }
-
-/**
- * The `ux.*` settings.
- *
- * All four were declared, documented in the user guide and surfaced as editable
- * rows in the Settings tree while no code read any of them, so turning off the
- * restore confirmation still prompted.
- *
- * Read at call time rather than cached, so toggling a setting takes effect on
- * the next action instead of requiring a window reload. The keys are written
- * inline so the manifest-consistency guard can see each one being read.
- */
-export function getUxSettings(): UxSettings {
-  const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
-  return {
-    showWelcomeOnStartup: asBoolean(
-      config.get<boolean>('ux.showWelcomeOnStartup', true),
-      true,
-    ),
-    confirmRestoreOperations: asBoolean(
-      config.get<boolean>('ux.confirmRestoreOperations', true),
-      true,
-    ),
-    useAnimations: asBoolean(
-      config.get<boolean>('ux.useAnimations', true),
-      true,
-    ),
-    showKeyboardShortcutHints: asBoolean(
-      config.get<boolean>('ux.showKeyboardShortcutHints', true),
-      true,
-    ),
-  };
-}
-
-// Add functions for any other configuration settings as needed

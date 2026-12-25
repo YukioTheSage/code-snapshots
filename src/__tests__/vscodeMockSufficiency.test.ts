@@ -109,7 +109,7 @@ describe('vscode mock surface', () => {
     expect(() => item.dispose()).not.toThrow();
   });
 
-  it('provides the TreeItem subclass surface treeView.ts relies on', () => {
+  it('provides the TreeItem subclass surface the rows rely on', () => {
     const item = new vscode.TreeItem(
       'label',
       vscode.TreeItemCollapsibleState.None,

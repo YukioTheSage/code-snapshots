@@ -368,17 +368,7 @@ suite("snapshot navigation", function () {
   /**
    * The two navigation COMMANDS, executed as the keybindings do.
    *
-   * `src/commands.ts:1364-1497` (`previousSnapshot`) and `:1499-1624`
-   * (`nextSnapshot`) are not interactive: each resolves its target with
-   * `snapshotManager.getNavigationTargetIndex(direction)` -- no quick pick, no
-   * modal -- returns early when that is `ACTIVE_NONE`, and otherwise runs the
-   * very same `navigateTo*Snapshot()` call the tests above drive directly,
-   * wrapped in a `withProgress` notification. They therefore run in this
-   * headless host, and `CODELAPSE_DISABLE_INTERACTIVE_UI` cannot turn them into
-   * silent no-ops: neither handler reaches the guarded picker in
-   * `src/ui/quickPick.ts`.
-   *
-   * Both handlers return `undefined` (they report through notifications), so
+   * They ask nothing unless there are unsaved edits, and return nothing, so
    * these tests assert the EFFECT on the manager -- index, active id and active
    * flags -- and never the command's return value.
    */
@@ -416,7 +406,7 @@ suite("snapshot navigation", function () {
       "precondition: the newest and the one before it must differ",
     );
 
-    // No return value is asserted: the handler reports through notifications and
+    // No return value is asserted: the handler reports in the status bar and
     // resolves to `undefined`, so the only thing that proves it navigated is the
     // manager state below.
     await vscode.commands.executeCommand("vscode-snapshots.previousSnapshot");

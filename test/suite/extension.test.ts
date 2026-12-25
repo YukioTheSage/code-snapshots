@@ -192,18 +192,17 @@ suite("CodeLapse Integration", function () {
     assert.ok(rejected, "delete of unknown id silently reported success");
   });
 
-  test("viewSnapshots returns without an interactive picker", async function () {
+  test("a command that asks for a snapshot returns without an interactive picker", async function () {
     this.timeout(30000);
     const outcome = await Promise.race([
-      vscode.commands.executeCommand("vscode-snapshots.viewSnapshots").then(() => "returned"),
+      vscode.commands.executeCommand("vscode-snapshots.jumpToSnapshot").then(() => "returned"),
       new Promise((r) => setTimeout(() => r("hung"), 15000)),
     ]);
-    assert.equal(outcome, "returned", "viewSnapshots never returned (headless picker hang)");
+    assert.equal(outcome, "returned", "the command never returned (headless picker hang)");
   });
 
-  test("tree views and diagnostics execute without throwing", async function () {
+  test("diagnostics executes without throwing", async function () {
     this.timeout(120000);
-    await vscode.commands.executeCommand("vscode-snapshots.viewSnapshots");
     await vscode.commands.executeCommand("vscode-snapshots.diagnostics");
   });
 

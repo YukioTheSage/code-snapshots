@@ -98,13 +98,10 @@ export interface ChangeSummary {
 /** How many snapshots' file lists are kept in memory. */
 const FILE_LISTS_KEPT = 8;
 
-/**
- * In which full snapshots each path has a file: from which to which position in
- * ids. The snapshot that a file went away with is included.
- */
-interface FileSpans {
+/** In which full snapshots each path changed, as positions in ids. */
+interface FileChanges {
   ids: string[];
-  files: Record<string, [from: number, to: number][]>;
+  files: Record<string, number[]>;
 }
 
 /** Lines count from 0. */
@@ -148,8 +145,12 @@ export class SnapshotManager implements vscode.Disposable {
   /** The list is shown, but what its snapshots changed is not known yet. */
   private countsAreMissing = false;
   private fileLists = new Map<string, Promise<SnapshotFiles>>();
-  private fileSpans?: Promise<FileSpans>;
+  private fileChanges?: Promise<FileChanges>;
   private damagedFiles: Record<string, string[]> = {};
+  /** Done when the list was read for the first time, or could not be. */
+  public readonly loaded: Promise<void>;
+  /** Why the list could not be read when the window opened. */
+  public loadError?: string;
   private refreshing: Promise<void> = Promise.resolve();
   private storeWatcher?: vscode.Disposable;
   private storeEventTimer?: NodeJS.Timeout;
@@ -164,13 +165,24 @@ export class SnapshotManager implements vscode.Disposable {
       vscode.workspace.workspaceFolders?.[0]?.uri.fsPath ?? null;
     if (engine) {
       this.watchStore();
-      void this.refresh().catch((error) => {
-        const message = describe(error);
-        log(`Could not read the snapshots: ${message}`);
+      // Counting changes takes longer than the list, so the list is enough.
+      const listed = new Promise<void>((resolve) => {
+        const first = this.onDidChangeSnapshots(() => {
+          first.dispose();
+          resolve();
+        });
+      });
+      const read = this.refresh().catch((error) => {
+        this.loadError = describe(error);
+        log(`Could not read the snapshots: ${this.loadError}`);
+        this._onDidChangeSnapshots.fire();
         vscode.window.showErrorMessage(
-          `CodeLapse could not read the snapshots: ${message}`,
+          `CodeLapse could not read the snapshots: ${this.loadError}`,
         );
       });
+      this.loaded = Promise.race([listed, read]);
+    } else {
+      this.loaded = Promise.resolve();
     }
   }
 
@@ -212,6 +224,7 @@ export class SnapshotManager implements vscode.Disposable {
     const before = this.snapshots;
     const activeBefore = this.activeSnapshotId;
     const changed =
+      this.loadError !== undefined ||
       this.countsAreMissing ||
       active !== activeBefore ||
       JSON.stringify(snapshots) !== JSON.stringify(before);
@@ -270,10 +283,11 @@ export class SnapshotManager implements vscode.Disposable {
     active: string | null,
     summaries: Map<string, ChangeSummary>,
   ): void {
+    this.loadError = undefined;
     this.snapshots = snapshots;
     this.activeSnapshotId = active;
     this.summaries = summaries;
-    this.fileSpans = undefined;
+    this.fileChanges = undefined;
     this._onDidChangeSnapshots.fire();
   }
 
@@ -378,34 +392,44 @@ export class SnapshotManager implements vscode.Disposable {
   }
 
   /**
-   * The ids of the full snapshots with a file that matches. A file that went
-   * away with a snapshot counts for it too.
+   * The ids of the full snapshots in which a file that matches was added,
+   * changed or deleted.
    */
-  public async findSnapshotsWithFile(
+  public async findSnapshotsChanging(
     matches: (file: string) => boolean,
   ): Promise<Set<string>> {
-    const asked = (this.fileSpans ??= this.ask<FileSpans>('getFileSpans'));
-    let spans: FileSpans;
+    const asked = (this.fileChanges ??=
+      this.ask<FileChanges>('getFileChanges'));
     try {
-      spans = await asked;
+      const { ids, files } = await asked;
+      const found = new Set<number>();
+      for (const [file, positions] of Object.entries(files)) {
+        if (found.size === ids.length) {
+          break;
+        }
+        if (matches(file)) {
+          positions.forEach((position) => found.add(position));
+        }
+      }
+      return new Set([...found].map((position) => ids[position]));
     } catch (error) {
-      if (this.fileSpans === asked) {
-        this.fileSpans = undefined;
+      if (this.fileChanges === asked) {
+        this.fileChanges = undefined;
       }
       throw error;
     }
-    const found = new Set<string>();
-    for (const [file, ranges] of Object.entries(spans.files)) {
-      if (found.size === spans.ids.length) {
-        break;
-      }
-      if (matches(file)) {
-        for (const [from, to] of ranges) {
-          spans.ids.slice(from, to + 1).forEach((id) => found.add(id));
-        }
-      }
-    }
-    return found;
+  }
+
+  /**
+   * The snapshot that the changes of this one are counted from. One with only
+   * some files says nothing about the others, so it is passed over.
+   */
+  public getSnapshotBefore(snapshotId: string): Snapshot | undefined {
+    const index = this.snapshots.findIndex(({ id }) => id === snapshotId);
+    return this.snapshots
+      .slice(0, Math.max(index, 0))
+      .reverse()
+      .find(({ isSelective }) => !isSelective);
   }
 
   /** The files of a snapshot, and the ones that went away with it. */
@@ -561,8 +585,8 @@ export class SnapshotManager implements vscode.Disposable {
     // `skipConfirm` is for callers that cannot answer a dialog.
     if (!options?.skipConfirm) {
       const confirmation = await vscode.window.showWarningMessage(
-        `Are you sure you want to delete snapshot "${name}"? This cannot be undone.`,
-        { modal: true },
+        `Delete "${name}"?`,
+        { modal: true, detail: 'This cannot be undone.' },
         'Delete',
       );
       if (confirmation !== 'Delete') {
@@ -574,7 +598,6 @@ export class SnapshotManager implements vscode.Disposable {
     await this.ask('deleteSnapshot', { id: snapshotId });
     log(`Snapshot ${snapshotId} deleted.`);
     await this.refreshAfterChange();
-    vscode.window.showInformationMessage(`Snapshot "${name}" deleted.`);
     return true;
   }
 
@@ -704,7 +727,10 @@ export class SnapshotManager implements vscode.Disposable {
       log(`No ${direction} snapshot available to navigate to.`);
       return false;
     }
-    await this.applySnapshotRestore(this.snapshots[targetIndex].id);
+    // Work that is in no snapshot yet must not be lost by a key press.
+    await this.applySnapshotRestore(this.snapshots[targetIndex].id, {
+      backup: true,
+    });
     return true;
   }
 

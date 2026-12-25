@@ -35,11 +35,16 @@ the store, saving, restoring and the crash safety.
 | `extension.ts` | Starts and connects everything |
 | `engine.ts` | Finds the program, runs one per workspace and asks it things |
 | `snapshotManager.ts` | Snapshots for the rest of the extension, with an event when they change |
-| `commands.ts` | The commands in the palette and the menus |
+| `commands/` | The commands, by what they are for. `register()` in `context.ts` names them and shows what fails |
+| `editorDecorator.ts`, `statusBarController.ts` | The marks in the editor, and the status bar item |
+| `changeNotifier.ts`, `intervalSnapshots.ts` | The reminder, and automatic snapshots |
 | `gitHooks.ts` | Installs the Git hooks and renews them after an update |
 | `terminalCommand.ts` | Makes `codelapse` work in the terminals of VS Code |
 | `config.ts`, `configSource.ts` | Settings, and where each value comes from |
-| `ui/` | Tree views, pickers and the search page |
+| `ui/snapshotView.ts`, `snapshotTree.ts`, `snapshotRows.ts` | The list in the sidebar: the view, what is in it, and the rows |
+| `ui/describeSnapshot.ts` | How names, times and changes are written, the same everywhere |
+| `ui/snapshotInput.ts`, `filterPicker.ts` and other pickers | What the commands ask |
+| `ui/semanticSearchWebview.ts` | The search page |
 | `services/semanticSearchService.ts` and others | Search, chunks and analysis (experimental) |
 | `services/cliConnectorService.ts` | Answers `codelapse search` and the other commands that need VS Code |
 
@@ -56,6 +61,18 @@ the extension, and `native/codelapse/target/release/`. So after `cargo build
 **Restoring.** The program compares and writes files. The extension shows the
 preview, asks for confirmation, refuses to overwrite unsaved editors without a
 yes, and reloads open editors afterwards.
+
+**How the extension should feel.** These keep it consistent:
+
+- A command about a snapshot uses the row it was started from, or lets people
+  pick one. So all of them work from the Command Palette.
+- Ask at most one question, and only before something that is hard to undo. Closing
+  a question always means no.
+- What went well is said in the status bar (`showDone`). A pop-up is only for a
+  failure, or when there is a choice to make.
+- Colors and icons are the ones of VS Code, and everything they say is also in
+  words for screen readers.
+- A row has at most two buttons. The rest is in its right-click menu.
 
 **Settings.** What is set in VS Code wins, then `.vscode/codelapse.json`, then the
 default. The program gets the settings of VS Code when it starts, and is started

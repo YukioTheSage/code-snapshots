@@ -4,7 +4,7 @@ import * as path from 'path';
 import * as vscode from 'vscode';
 import { findProgram, ProgramEngine } from '../engine';
 import { SnapshotManager } from '../snapshotManager';
-import { listSelectableFiles } from '../ui/snapshotContextInput';
+import { listSelectableFiles } from '../ui/snapshotInput';
 
 let root: string;
 const engines: ProgramEngine[] = [];
@@ -179,10 +179,10 @@ function programIsBuilt(): boolean {
       linesRemoved: 1,
     });
     expect(files['logo.png']).toMatchObject({ deleted: true });
-    const holding = (name: string) =>
-      manager.findSnapshotsWithFile((file) => file === name);
-    expect(await holding('logo.png')).toEqual(new Set([first, second]));
-    expect(await holding('new.ts')).toEqual(new Set([second]));
+    const changing = (name: string) =>
+      manager.findSnapshotsChanging((file) => file === name);
+    expect(await changing('logo.png')).toEqual(new Set([first, second]));
+    expect(await changing('new.ts')).toEqual(new Set([second]));
     expect(await manager.getSnapshotFileContentPublic(first, 'src/a.ts')).toBe(
       'one\n',
     );

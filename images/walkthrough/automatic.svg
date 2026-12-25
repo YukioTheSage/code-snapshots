@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 320" font-family="var(--vscode-font-family, sans-serif)" font-size="15">
+  <rect x="1" y="1" width="518" height="318" rx="8" fill="var(--vscode-editorWidget-background)" stroke="var(--vscode-widget-border, var(--vscode-editorWidget-border))"/>
+  <text x="28" y="42" fill="var(--vscode-foreground)" font-weight="600">Automatic Snapshots</text>
+  <circle cx="44" cy="81" r="5" fill="none" stroke="var(--vscode-descriptionForeground)" stroke-width="1.5"/>
+  <text x="62" y="86" fill="var(--vscode-foreground)" >All files</text>
+  <text x="490" y="86" fill="var(--vscode-descriptionForeground)" font-size="13" text-anchor="end">every 15 minutes</text>
+  <circle cx="44" cy="117" r="5" fill="none" stroke="var(--vscode-descriptionForeground)" stroke-width="1.5"/>
+  <text x="62" y="122" fill="var(--vscode-foreground)" >src/**/*.ts</text>
+  <text x="490" y="122" fill="var(--vscode-descriptionForeground)" font-size="13" text-anchor="end">at most every 5 minutes</text>
+  <path d="M28 150H492" stroke="var(--vscode-widget-border, var(--vscode-editorWidget-border))"/>
+  <circle cx="44" cy="187" r="5" fill="none" stroke="var(--vscode-descriptionForeground)" stroke-width="1.5"/>
+  <text x="62" y="192" fill="var(--vscode-foreground)" >Auto snapshot at 10:45</text>
+  <text x="490" y="192" fill="var(--vscode-descriptionForeground)" font-size="13" text-anchor="end">10:45 AM</text>
+  <circle cx="44" cy="223" r="5" fill="none" stroke="var(--vscode-descriptionForeground)" stroke-width="1.5"/>
+  <text x="62" y="228" fill="var(--vscode-foreground)" >Auto snapshot at 10:30</text>
+  <text x="490" y="228" fill="var(--vscode-descriptionForeground)" font-size="13" text-anchor="end">10:30 AM</text>
+  <circle cx="44" cy="259" r="5" fill="var(--vscode-charts-blue)" stroke="var(--vscode-charts-blue)" stroke-width="1.5"/>
+  <text x="62" y="264" fill="var(--vscode-foreground)" >Count items in the total</text>
+  <text x="490" y="264" fill="var(--vscode-descriptionForeground)" font-size="13" text-anchor="end">10:22 AM · #cart</text>
+</svg>
