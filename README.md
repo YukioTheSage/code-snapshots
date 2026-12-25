@@ -35,9 +35,9 @@ The extension and CLI can work with the same snapshot store. Some CLI features, 
    ```
 
 2. Open a project folder in VS Code and **save the files** you want to capture. Snapshots read files from disk, so unsaved editor text is not included.
-3. Press `Ctrl+Alt+S` (`Cmd+Alt+S` on macOS), type what you are about to do, such as `Before refactoring login`, and press Enter. Words with `#` become tags.
-4. Edit and save a file.
-5. Open **CodeLapse** in the Activity Bar. All snapshots are in one list. Open one to see its files, and click a file to see what changed in it. **Compare with Current Files** and **Restore Snapshot** are on the row; the other actions are in its right-click menu.
+3. Open **CodeLapse** in the Activity Bar, type what you are about to do, such as `Before refactoring login`, and press Enter. Words with `#` become tags. `Ctrl+Alt+S` (`Cmd+Alt+S` on macOS) does the same from anywhere.
+4. Edit and save a file. The panel shows which files are in no snapshot yet.
+5. Click a snapshot to see its files, and click a file to see what changed in it. **Compare with Current Files** and **Restore...** are on the row; the other actions are in its right-click menu.
 
 **CodeLapse: Get Started** in the Command Palette walks through this with buttons, and the [User Guide](docs/USER_GUIDE.md) has the rest.
 
@@ -84,7 +84,7 @@ Files that did not change are stored once, so a long history of source code stay
 
 ### Find and compare work
 
-The filter above the list shows only favorites, automatic snapshots, a few days, tags, or the snapshots that changed a file. **Compare with Current Files** opens all differences in one editor without restoring. Right-click the tab of a file and choose **CodeLapse** to compare or restore only that file.
+Type above the list to filter by name, tag, note or task. The buttons next to it show only favorites, hide automatic snapshots, or filter by day, tag or changed file. **Compare with Current Files** opens all differences in one editor without restoring. Right-click the tab of a file and choose **CodeLapse** to compare or restore only that file.
 
 ### Work alongside Git
 
@@ -147,5 +147,7 @@ Run **CodeLapse: Check Snapshots for Damage** and **CodeLapse: Show Logs** for m
 | [Git Companion Guide](docs/GIT_COMPANION.md) | [Releasing](docs/RELEASING.md)             |
 | [Troubleshooting](docs/TROUBLESHOOTING.md)   | [Changelog](CHANGELOG.md)                  |
 | [Security Policy](SECURITY.md)               | [Roadmap](docs/ROADMAP.md)                 |
+
+The icons in the panel are [Codicons](https://github.com/microsoft/vscode-codicons) by Microsoft, under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
 
 CodeLapse supports Windows, macOS, and Linux. The extension requires VS Code 1.85.0 or later. The CLI requires Node.js 18.15.0 or later.

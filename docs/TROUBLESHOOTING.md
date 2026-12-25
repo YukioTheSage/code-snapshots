@@ -191,8 +191,8 @@ codelapse --version
    - If it says that the snapshots could not be read, click "Show Logs"
 
 2. **Filter Check**:
-   - A line above the list says what is filtered
-   - Click the clear icon in the title bar, or run "CodeLapse: Clear Filter"
+   - A line below the filter says what is filtered
+   - Click "Clear" there, or run "CodeLapse: Clear Filter"
 
 3. **Storage Location**:
    - Verify `.snapshots` directory exists in workspace root
@@ -404,7 +404,7 @@ system from the release.
 #### Problem: Something is not found
 
 - Try a name from the code, or other words. Without a Gemini API key, search only finds words that are in the code or in its path.
-- Remove the language filter and set the lowest match to 0.
+- Remove the language filter.
 - Binary files, and files that snapshots leave out, are not searched. `codelapse files list <snapshot-id>` shows what a snapshot has.
 - If the index seems wrong, delete `store/search` in the snapshot folder. The next search makes it again. This also removes what an AI model made, which then has to read the code again.
 

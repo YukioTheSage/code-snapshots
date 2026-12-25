@@ -70,7 +70,7 @@ function harness({
   registerCommands({
     context: { subscriptions: [] },
     snapshotManager: manager,
-    view: { reveal: jest.fn() },
+    panel: { reveal: jest.fn() },
   } as never);
   return { run, manager, warning, documents };
 }

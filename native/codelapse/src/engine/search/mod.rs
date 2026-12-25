@@ -27,6 +27,7 @@ use index::Index;
 use question::Question;
 use rank::{Meaning, Ranked, Ranking};
 use segment::Key;
+use std::cmp::Reverse;
 use vectors::Vectors;
 
 pub struct Search<'a> {
@@ -64,11 +65,15 @@ pub struct Answer {
     pub pieces: usize,
     /// Whether vectors were used.
     pub by_meaning: bool,
+    /// What the snapshots are written in, whatever was asked for. The one with
+    /// the most files is first.
+    pub languages: Vec<&'static str>,
 }
 
 /// Snapshots are given with the newest first.
 pub fn search(store: &Store, snapshots: &[&Snapshot], asked: &Search) -> Result<Answer> {
     let mut states = list_states(store, snapshots);
+    let languages = list_languages(&states);
     if !asked.languages.is_empty() {
         states.retain(|state| {
             let mut languages = asked.languages.iter();
@@ -93,6 +98,7 @@ pub fn search(store: &Store, snapshots: &[&Snapshot], asked: &Search) -> Result<
         found: without_older_versions(store, &ranked, asked.limit),
         pieces,
         by_meaning: vectors.is_some(),
+        languages,
     })
 }
 
@@ -101,6 +107,17 @@ pub fn prepare(store: &Store, snapshots: &[&Snapshot]) -> Result<Added> {
     let states = list_states(store, snapshots);
     let (_, added) = Index::open(store, &hashes(&states))?;
     Ok(added)
+}
+
+fn list_languages(states: &[FileState]) -> Vec<&'static str> {
+    let mut files: HashMap<&str, usize> = HashMap::new();
+    for state in states {
+        *files.entry(language(&state.path)).or_default() += 1;
+    }
+    files.remove("unknown");
+    let mut languages: Vec<_> = files.into_iter().collect();
+    languages.sort_by_key(|&(name, files)| (Reverse(files), name));
+    languages.into_iter().map(|(name, _)| name).collect()
 }
 
 fn hashes(states: &[FileState]) -> Vec<Hash> {

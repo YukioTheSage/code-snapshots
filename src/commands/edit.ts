@@ -95,28 +95,24 @@ export function registerEditCommands(deps: CommandDependencies): void {
     removeFavorite: ['Could not change the snapshot', setFavorite(false)],
     deleteSnapshot: [
       'Could not delete the snapshot',
-      (argument?: SnapshotArgument, selected?: SnapshotArgument[]) =>
-        deleteSnapshots(deps, argument, selected),
+      (argument?: SnapshotArgument) => deleteSnapshots(deps, argument),
     ],
   });
 }
 
-/** The Delete key gives no row, so then it is about the selected ones. */
+/** On one of several selected snapshots, it is about all of them. */
 async function deleteSnapshots(
   deps: CommandDependencies,
   argument?: SnapshotArgument,
-  selected?: SnapshotArgument[],
 ): Promise<void> {
-  const { snapshotManager, view } = deps;
-  const rows = selected?.length ? selected : argument ? [argument] : undefined;
-  let snapshots = rows
-    ? rows.flatMap(({ snapshot, ...row }) =>
-        // The rows of files have a snapshot too, but were not meant.
-        snapshot && !('relativePath' in row) ? [snapshot] : [],
-      )
-    : view.selected;
+  const { snapshotManager, panel } = deps;
+  const { selected } = panel;
+  const id = argument?.snapshot?.id ?? argument?.snapshotId;
+  let snapshots = selected.some((snapshot) => snapshot.id === id)
+    ? selected
+    : [];
   if (snapshots.length === 0) {
-    const picked = await snapshotFor(deps, undefined, 'Delete Snapshot');
+    const picked = await snapshotFor(deps, argument, 'Delete Snapshot');
     snapshots = picked ? [picked] : [];
   }
   if (snapshots.length === 0) {

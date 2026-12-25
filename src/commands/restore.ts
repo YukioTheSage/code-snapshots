@@ -251,7 +251,7 @@ async function navigate(
       target,
     )}${isSaved ? '. Your changes were saved as a snapshot first' : ''}`,
   );
-  await deps.view.reveal(target);
+  await deps.panel.reveal(target);
 }
 
 async function restoreFile(

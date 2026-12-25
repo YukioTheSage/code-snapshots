@@ -32,16 +32,16 @@ function harness() {
     updateSnapshotContext: jest.fn(),
     deleteSnapshot: jest.fn(),
   };
-  const view = { reveal: jest.fn(), selected: [] as unknown[] };
+  const panel = { reveal: jest.fn(), selected: [] as unknown[] };
   const changeNotifier = { resetNotificationState: jest.fn() };
   registerCommands({
     context: { subscriptions: [] },
     snapshotManager: manager,
-    view,
+    panel,
     changeNotifier,
   } as never);
   const rows = snapshots.map((snapshot) => ({ snapshot }));
-  return { run, manager, view, changeNotifier, rows, snapshots };
+  return { run, manager, panel, changeNotifier, rows, snapshots };
 }
 
 const answer = (
@@ -51,7 +51,7 @@ const answer = (
 
 describe('Take Snapshot', () => {
   it('asks nothing when a keyboard shortcut gives the description', async () => {
-    const { run, manager, view, changeNotifier } = harness();
+    const { run, manager, panel, changeNotifier } = harness();
     const outcome = await run.takeSnapshot({ description: 'wip', tags: ['a'] });
     expect(manager.takeSnapshot).toHaveBeenCalledWith('wip', {
       tags: ['a'],
@@ -61,20 +61,20 @@ describe('Take Snapshot', () => {
     });
     expect(outcome).toMatchObject({ created: true });
     expect(changeNotifier.resetNotificationState).toHaveBeenCalled();
-    expect(view.reveal).toHaveBeenCalled();
+    expect(panel.reveal).toHaveBeenCalled();
     // That it went well is no reason for a pop-up.
     expect(vscode.window.showInformationMessage).not.toHaveBeenCalled();
   });
 
   it('says so when nothing changed', async () => {
-    const { run, manager, view } = harness();
+    const { run, manager, panel } = harness();
     manager.takeSnapshot.mockResolvedValue({ created: false });
     await run.takeSnapshot({ description: '' });
     expect(vscode.window.setStatusBarMessage).toHaveBeenCalledWith(
       expect.stringContaining('Nothing changed'),
       expect.any(Number),
     );
-    expect(view.reveal).not.toHaveBeenCalled();
+    expect(panel.reveal).not.toHaveBeenCalled();
   });
 
   it('needs a folder', async () => {
@@ -107,9 +107,10 @@ describe('Delete', () => {
   });
 
   it('asks once for all selected ones, and names favorites', async () => {
-    const { run, manager, rows } = harness();
+    const { run, manager, panel, snapshots } = harness();
+    panel.selected = snapshots;
     answer('showWarningMessage', 'Delete');
-    await run.deleteSnapshot(rows[0], rows);
+    await run.deleteSnapshot({ snapshotId: 'one' });
     const { calls } = (vscode.window.showWarningMessage as jest.Mock).mock;
     expect(calls).toHaveLength(1);
     expect(calls[0][0]).toBe('Delete 2 snapshots?');
@@ -117,19 +118,11 @@ describe('Delete', () => {
     expect(ids(manager)).toEqual(['one', 'two']);
   });
 
-  it('takes the selected ones when a key was pressed', async () => {
-    const { run, manager, view, snapshots } = harness();
-    view.selected = [snapshots[1]];
+  it('leaves the selected ones alone when it is about another', async () => {
+    const { run, manager, panel, snapshots } = harness();
+    panel.selected = [snapshots[1]];
     answer('showWarningMessage', 'Delete');
-    await run.deleteSnapshot();
-    expect(ids(manager)).toEqual(['two']);
-  });
-
-  it('does not delete a snapshot for a selected file of it', async () => {
-    const { run, manager, rows, snapshots } = harness();
-    const file = { snapshot: snapshots[1], relativePath: 'a.ts' };
-    answer('showWarningMessage', 'Delete');
-    await run.deleteSnapshot(rows[0], [rows[0], file]);
+    await run.deleteSnapshot({ snapshotId: 'one' });
     expect(ids(manager)).toEqual(['one']);
   });
 });

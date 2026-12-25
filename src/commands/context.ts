@@ -9,15 +9,15 @@ import type { API as GitAPI } from '../types/git.d';
 import type { SemanticSearchWebview } from '../ui/semanticSearchWebview';
 import { showFailure } from '../ui/messages';
 import { pickSnapshot } from '../ui/snapshotPicker';
-import type { SnapshotTree } from '../ui/snapshotTree';
-import type { SnapshotView } from '../ui/snapshotView';
+import type { SnapshotList } from '../ui/snapshotList';
+import type { SnapshotPanel } from '../ui/snapshotPanel';
 
 /** What the commands work with. */
 export interface CommandDependencies {
   context: vscode.ExtensionContext;
   snapshotManager: SnapshotManager;
-  tree: SnapshotTree;
-  view: SnapshotView;
+  list: SnapshotList;
+  panel: SnapshotPanel;
   changeNotifier: ChangeNotifier;
   gitApi: GitAPI | null;
   terminalApi: Pick<TerminalApiService, 'runDiagnostics'>;

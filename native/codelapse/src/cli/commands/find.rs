@@ -53,6 +53,7 @@ pub fn run_find(call: &Call) -> Result<Reply> {
                 "snapshotsSearched": snapshots.len(),
                 "piecesSearched": answer.pieces,
                 "byMeaning": answer.by_meaning,
+                "languages": answer.languages,
             }),
         ))
 }

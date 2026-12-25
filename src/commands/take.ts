@@ -18,7 +18,7 @@ export function registerTakeCommands(deps: CommandDependencies): void {
 }
 
 async function takeSnapshot(
-  { snapshotManager, changeNotifier, view }: CommandDependencies,
+  { snapshotManager, changeNotifier, panel }: CommandDependencies,
   given?: TakeArguments,
 ): Promise<TakeSnapshotOutcome | undefined> {
   if (!snapshotManager.getWorkspaceRoot()) {
@@ -47,7 +47,7 @@ async function takeSnapshot(
   if (outcome.created) {
     changeNotifier.resetNotificationState();
     showDone(`Saved: ${nameOf(outcome.snapshot)}`);
-    await view.reveal(outcome.snapshot);
+    await panel.reveal(outcome.snapshot);
   } else {
     showDone('Nothing changed since the last snapshot');
   }

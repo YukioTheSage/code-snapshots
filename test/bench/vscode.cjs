@@ -90,6 +90,7 @@ module.exports = {
     createTextEditorDecorationType: item,
     registerTreeDataProvider: on,
     createTreeView: item,
+    registerWebviewViewProvider: item,
     registerWebviewViewProvider: on,
     onDidChangeActiveTextEditor: on,
     onDidChangeVisibleTextEditors: on,

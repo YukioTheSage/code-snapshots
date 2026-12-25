@@ -145,6 +145,7 @@ test('vectors of an AI model are kept once and change the order', (t) => {
   const ask = { query: 'zebra', model, vector: encode([0, 2, 0]) };
   const { results, metadata } = api(w, 'searchCode', ask);
   assert.equal(metadata.byMeaning, true);
+  assert.ok(metadata.languages.includes('markdown'));
   assert.equal(results[0].filePath, 'README.md');
   assert.ok(results[0].score > 0.9);
 

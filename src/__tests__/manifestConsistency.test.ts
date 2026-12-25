@@ -2,7 +2,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as vscode from 'vscode';
 import { registerCommands } from '../commands';
-import { VIEW_ID } from '../ui/snapshotView';
+import { VIEW_ID } from '../ui/snapshotPanel';
 
 const repoRoot = path.join(__dirname, '..', '..');
 const srcRoot = path.join(repoRoot, 'src');
@@ -188,18 +188,13 @@ describe('manifest consistency', () => {
     expect(unread).toEqual([]);
   });
 
-  it('matches no menu entry against a row that only says something', () => {
-    // Such a row has no snapshot for the actions to work with.
-    const itemMenus = manifest.contributes.menus['view/item/context'] ?? [];
-    const matching = itemMenus.filter((entry) => {
-      const when = entry.when ?? '';
-      if (when.includes('message')) {
-        return true;
-      }
-      // An entry with no `viewItem` condition applies to every row.
-      return !when.includes('viewItem');
-    });
-
-    expect(matching).toEqual([]);
+  it('shows each menu entry of the panel only on what it can work with', () => {
+    // Anywhere else in the panel there is no snapshot for the actions.
+    const entries = manifest.contributes.menus['webview/context'] ?? [];
+    expect(entries.length).toBeGreaterThan(0);
+    for (const { when = '' } of entries) {
+      expect(when).toContain('webviewId == codelapseSnapshots');
+      expect(when).toMatch(/webviewSection (== snapshot|== file|=~ )/);
+    }
   });
 });

@@ -22,6 +22,8 @@ export interface SemanticSearchOptions {
   languages?: string[];
   /** The lowest score that is still shown, from 0 to 1. */
   scoreThreshold?: number;
+  /** Does not send the question to the AI model, even if there is a key. */
+  onlyWords?: boolean;
 }
 
 export interface SemanticSearchResult {
@@ -49,6 +51,14 @@ export interface SemanticSearchResult {
   qualityMetrics?: QualityMetrics;
 }
 
+/** What a search found, the best first. */
+export interface SearchAnswer {
+  results: SemanticSearchResult[];
+  byMeaning: boolean;
+  /** What the snapshots are written in, the most used first. */
+  languages: string[];
+}
+
 /** What preparing for search did. */
 export interface PreparedSearch {
   snapshots: number;
@@ -63,7 +73,11 @@ interface Answer {
   results: (Omit<SemanticSearchResult, 'snapshot'> & {
     snapshotId: string;
   })[];
-  metadata: { piecesSearched: number; byMeaning: boolean };
+  metadata: {
+    piecesSearched: number;
+    byMeaning: boolean;
+    languages: string[];
+  };
 }
 interface Unread {
   total: number;
@@ -136,6 +150,10 @@ export class SemanticSearchService implements vscode.Disposable {
   async searchCode(
     options: SemanticSearchOptions,
   ): Promise<SemanticSearchResult[]> {
+    return (await this.search(options)).results;
+  }
+
+  async search(options: SemanticSearchOptions): Promise<SearchAnswer> {
     const started = Date.now();
     const { query, snapshotIds, languages, limit, scoreThreshold } = options;
     const { results, metadata } = await this.snapshotManager.ask<Answer>(
@@ -146,7 +164,7 @@ export class SemanticSearchService implements vscode.Disposable {
         languages,
         limit: limit || DEFAULT_LIMIT,
         scoreThreshold: Math.min(1, Math.max(0, scoreThreshold || 0)),
-        ...(await this.readQuestion(query)),
+        ...(options.onlyWords ? {} : await this.readQuestion(query)),
       },
     );
     logVerbose(
@@ -154,10 +172,21 @@ export class SemanticSearchService implements vscode.Disposable {
         Date.now() - started
       } ms, by ${metadata.byMeaning ? 'words and meaning' : 'words'}`,
     );
-    return results.flatMap((result) => {
-      const snapshot = this.snapshotManager.getSnapshotById(result.snapshotId);
-      return snapshot ? [{ ...result, snapshot }] : [];
-    });
+    return {
+      results: results.flatMap((result) => {
+        const snapshot = this.snapshotManager.getSnapshotById(
+          result.snapshotId,
+        );
+        return snapshot ? [{ ...result, snapshot }] : [];
+      }),
+      byMeaning: metadata.byMeaning,
+      languages: metadata.languages,
+    };
+  }
+
+  /** Whether there is a key for the AI model. */
+  async canGoByMeaning(): Promise<boolean> {
+    return await this.embeddingService.isSetUp();
   }
 
   /** The same, with what AI agents want to know about each result. */
