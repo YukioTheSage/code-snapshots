@@ -2,7 +2,7 @@ import * as cp from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { chromium, Browser, Page } from 'playwright-core';
+import { chromium, Browser, Frame, Page } from 'playwright-core';
 
 // Declare DOM globals for page.evaluate closures
 declare const document: any;
@@ -216,6 +216,19 @@ export class VisualRegressionRunner {
       .waitFor({ timeout: 15000 });
   }
 
+  /** The page in the sidebar. It is a frame of its own. */
+  async panel(): Promise<Frame> {
+    for (let i = 0; i < 40; i++) {
+      for (const frame of this.page?.frames() ?? []) {
+        if (await frame.locator('.composer').count().catch(() => 0)) {
+          return frame;
+        }
+      }
+      await new Promise((r) => setTimeout(r, 250));
+    }
+    throw new Error('The CodeLapse panel did not open');
+  }
+
   /** The question in the middle of the window. */
   async dialog(): Promise<{ text: string; buttons: string[] }> {
     if (!this.page) throw new Error('Page not initialized');
@@ -382,7 +395,7 @@ export class VisualRegressionRunner {
 
       // Rest the mouse on the snapshot in the list, and compare it
       await this.executeCommand('View: Show CodeLapse');
-      const row = this.page.locator('.sidebar .monaco-list-row', { hasText: 'gutter-baseline' }).last();
+      const row = (await this.panel()).locator('.snapshot', { hasText: 'gutter-baseline' }).last();
       await row.hover();
       await row.locator('[aria-label^="Compare with Current Files"]').click();
       await this.page.waitForTimeout(2000);

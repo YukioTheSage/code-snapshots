@@ -4,7 +4,7 @@ import { NO_FILTER } from '../ui/snapshotFilter';
 import { projectPath, register, type CommandDependencies } from './context';
 
 export function registerFilterCommands(deps: CommandDependencies): void {
-  const { snapshotManager, tree, view } = deps;
+  const { snapshotManager, list, panel } = deps;
   const showOnlyChanged = (only: boolean) =>
     vscode.workspace
       .getConfiguration('vscode-snapshots')
@@ -15,19 +15,19 @@ export function registerFilterCommands(deps: CommandDependencies): void {
       'Could not filter the snapshots',
       async () => {
         const filter = await askForFilter(
-          tree.getFilter(),
+          list.getFilter(),
           snapshotManager.getSnapshots(),
           projectPath(deps, vscode.window.activeTextEditor?.document.uri),
         );
         if (filter) {
-          tree.setFilter(filter);
-          await view.focus();
+          list.setFilter(filter);
+          await panel.focus();
         }
       },
     ],
     clearAllFilters: [
       'Could not clear the filter',
-      () => tree.setFilter({ ...NO_FILTER }),
+      () => list.setFilter({ ...NO_FILTER }),
     ],
     showFileSnapshots: [
       'Could not show the snapshots of the file',
@@ -42,8 +42,8 @@ export function registerFilterCommands(deps: CommandDependencies): void {
           );
           return;
         }
-        tree.setFilter({ ...NO_FILTER, file });
-        await view.focus();
+        list.setFilter({ ...NO_FILTER, file });
+        await panel.focus();
       },
     ],
     showAllFiles: ['Could not change the list', () => showOnlyChanged(false)],

@@ -55,9 +55,12 @@ async function compare() {
       'engine',
       'snapshotManager',
       'editorDecorator',
-      'ui/snapshotTree',
       'services/codeChunker',
       'services/semanticSearchService',
+      // The panel took the place of a tree.
+      fs.existsSync(path.join(src, 'ui/snapshotList.ts'))
+        ? 'ui/snapshotList'
+        : 'ui/snapshotTree',
     ];
     await build({
       ...options,
@@ -142,7 +145,7 @@ async function measure(out) {
   global.benchFolder = dir;
   console.log = () => {};
   const parts = createRequire(import.meta.url)(path.join(out, 'parts.js'));
-  const { SnapshotManager, SnapshotTree } = parts;
+  const { SnapshotManager, SnapshotTree, SnapshotList } = parts;
   const program =
     process.env.CODELAPSE_BIN ??
     path.join(root, 'native/codelapse/target/release/codelapse');
@@ -165,22 +168,39 @@ async function measure(out) {
   const manager = new SnapshotManager(engine());
   await manager.refresh();
   await time('read the list again', () => manager.refresh());
-  const tree = new SnapshotTree(manager);
-  await time('show the groups', () => tree.getChildren());
-  await time('show all snapshots', async () => {
-    for (const group of await tree.getChildren()) {
-      await tree.getChildren(group);
-    }
-  });
-  const [group] = await tree.getChildren();
-  const [snapshot] = await tree.getChildren(group);
-  await tree.getChildren(snapshot);
-  global.benchSettings = { showOnlyChangedFiles: false };
-  await time('show all files of a snapshot', () => tree.getChildren(snapshot));
-  global.benchSettings = {};
-  tree.setFilter({ file: '**/file1*.ts' });
-  await tree.getChildren();
-  await time('filter by file', () => tree.getChildren());
+  const showOnlyChangedFiles = false;
+  if (SnapshotList) {
+    const list = new SnapshotList(manager);
+    await time('show all snapshots', () => list.getGroups());
+    const [{ snapshots }] = await list.getGroups();
+    await list.getDetails(snapshots[0].id);
+    global.benchSettings = { showOnlyChangedFiles };
+    await time('show all files of a snapshot', () =>
+      list.getDetails(snapshots[0].id),
+    );
+    global.benchSettings = {};
+    list.setFilter({ file: '**/file1*.ts' });
+    await list.getGroups();
+    await time('filter by file', () => list.getGroups());
+  } else {
+    const tree = new SnapshotTree(manager);
+    await time('show all snapshots', async () => {
+      for (const group of await tree.getChildren()) {
+        await tree.getChildren(group);
+      }
+    });
+    const [group] = await tree.getChildren();
+    const [snapshot] = await tree.getChildren(group);
+    await tree.getChildren(snapshot);
+    global.benchSettings = { showOnlyChangedFiles };
+    await time('show all files of a snapshot', () =>
+      tree.getChildren(snapshot),
+    );
+    global.benchSettings = {};
+    tree.setFilter({ file: '**/file1*.ts' });
+    await tree.getChildren();
+    await time('filter by file', () => tree.getChildren());
+  }
 
   // An editor with a file that changed since the last snapshot.
   const line = (i, seed) => `  const v${i} = work(${(i * seed) % 7919});`;

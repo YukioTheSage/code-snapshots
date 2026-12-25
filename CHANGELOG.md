@@ -9,11 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
-- The extension has a new design. All snapshots are in one list, with their names
-  first, and automatic ones have a clock. The separate views for automatic
-  snapshots and settings are gone; settings are on the page of VS Code, in groups.
-- **Take Snapshot** asks everything in one box: `#words` become tags, and buttons
-  make it a favorite or choose files.
+- The extension has a new design. One panel has the box to save a snapshot, the
+  files that are in none yet, and all snapshots on a line of time, with how much
+  changed in each and their tags. The separate views for automatic snapshots and
+  settings are gone; settings are on the page of VS Code, in groups.
+- **Take Snapshot** asks everything in one box, in the panel or with a shortcut:
+  `#words` become tags, and buttons make it a favorite or choose files.
 - **Restore** shows the files it changes in one question, can open the differences
   first, and offers to undo it. Unsaved edits are saved first, so they are in the
   backup.
@@ -21,7 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can be undone. Before, saved changes that were in no snapshot were lost.
 - **Compare** opens all changed files in one editor. Clicking a file shows what
   the snapshot changed in it.
-- One picker for all filters. The file filter shows the snapshots that changed a
+- Type above the list to filter by name, tag, note or task. The file filter shows the snapshots that changed a
   file, not all that have it.
 - Fewer pop-ups: what went well, and the reminder to take a snapshot, are in the
   status bar, which has one item with links.
@@ -60,7 +61,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Rename a snapshot, delete several at once, and find the snapshots that changed
   the open file.
 - **CodeLapse** in the right-click menu of tabs and files.
-- A walkthrough (**CodeLapse: Get Started**), and help in the list while it is empty.
+- A walkthrough (**CodeLapse: Get Started**), and help in the panel while it is empty.
 - `vscode-snapshots.editor.showChanges` turns the marks in the editor off.
 - `codelapse` works in the terminals of VS Code without installing it.
 - `codelapse api --list` shows every method and the data it takes.

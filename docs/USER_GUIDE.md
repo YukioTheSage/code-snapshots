@@ -25,51 +25,60 @@ On a Mac, press `Cmd` where this guide says `Ctrl`.
 ## First steps
 
 1. Open a project folder.
-2. Press `Ctrl+Alt+S`, type what you are about to do, and press Enter.
-3. Change something and save it.
-4. Click the history icon in the Activity Bar. Your snapshot is in the list.
-   Rest the mouse on it and click **Compare with Current Files** to see what you
-   changed, or **Restore Snapshot** to go back.
+2. Click the history icon in the Activity Bar.
+3. Type what you are about to do and press Enter, or click **Save Snapshot**.
+4. Change something and save it. The panel now says which files changed.
+5. Rest the mouse on your snapshot and click **Compare with Current Files** to see
+   what you changed, or **Restore...** to go back.
 
 **CodeLapse: Get Started** in the Command Palette shows the same in four short
 steps with buttons.
 
 ## The list of snapshots
 
-All snapshots are in one list, newest first, grouped by day, and by month for
-older ones. The icon says what kind it is:
+The panel has three parts, from top to bottom: the box to save a snapshot, the
+filter, and all snapshots, newest first. They are grouped by day, and by month for
+older ones.
 
-| Icon | Means |
+A line runs through the snapshots, with a mark for each:
+
+| Mark | Means |
 | --- | --- |
-| Blue dot | Your files are at this snapshot |
+| Blue dot, or a blue ring | Your files are at this snapshot |
 | Yellow star | A favorite |
-| Clock | Taken automatically |
+| Clock | Taken automatically. These take one line, so your own stand out |
 | Empty circle | Any other |
-| Warning sign | Some of its files are damaged. The hover text names them |
 
-Next to the name are the time and the tags. Rest the mouse on a row for the rest:
-what changed, the Git branch and commit, the task and the notes.
+Below the name are how many files changed, a bar, and the tags. More blocks of the
+bar are filled when more files changed, in the colors of Source Control: added,
+modified and deleted.
 
-Open a snapshot to see the files that changed in it, marked **A** (added), **M**
-(modified) or **D** (deleted). Click a file to see what changed. **Show All Files
-of Snapshots** in the **...** menu of the list also shows the files that stayed
-the same.
+Click a snapshot to open it. It shows its files with the lines that were added and
+removed, and the notes, the task and the Git branch if it has them. Click a file to
+see what changed, or **Open all changes** to see all of them in one editor. **Show
+All Files of Snapshots** in the **...** menu of the panel also shows the files that
+stayed the same.
 
-Rest the mouse on a row for its two main actions, or right-click it for all of
+Rest the mouse on a row for its main actions. **...** or a right-click has all of
 them.
+
+With the keyboard, the arrow keys go through the list and open and close rows,
+Enter does what a click does, `F2` renames, and Delete deletes.
 
 ## Taking snapshots
 
-Press `Ctrl+Alt+S`, or click **+** above the list. One box opens:
+Type what changed in the box at the top of the panel and press Enter. Or press
+`Ctrl+Alt+S` anywhere: the same box opens above the editor.
 
-- Type what changed, or leave it empty. Words with `#` become tags: `Fix the
-  total #cart`. Numbers such as `#42` stay in the text, because they are issues.
-- The star button makes it a favorite.
-- The list button lets you choose files, if you do not want to save all.
-- If open files are not saved yet, the box says so, and a button saves them. A
-  snapshot has the files as they are on the disk.
+- You can leave it empty. Words with `#` become tags: `Fix the total #cart`.
+  Numbers such as `#42` stay in the text, because they are issues.
+- The star makes it a favorite.
+- A snapshot has the files as they are on the disk. If open files are not saved
+  yet, the box says so, and a button saves them.
+- To save only some files, press `Ctrl+Alt+S` and click the list button.
 
-Press Enter to save, or Escape to stop.
+Below the box, the panel says how many files changed since the snapshot your files
+are at. Open that line to see them, and click one to see what changed.
 
 To save without the box, give a shortcut the text in `keybindings.json`:
 
@@ -115,11 +124,13 @@ or under **CodeLapse** in the right-click menu of its tab.
 
 ## Finding a snapshot
 
-Click the filter icon above the list and tick what you want to see: favorites,
-made by you or automatic, the last days, tags. Type part of a path to see only
-the snapshots that changed those files; patterns such as `src/**/*.ts` work too.
-The line above the list says what is filtered. The same icon clears the filter
-again.
+Type in the filter above the list to search in names, tags, notes and tasks. With
+several words, all of them must be there; `#cart` finds the tag. The buttons in it
+show only favorites, or hide the automatic ones.
+
+The last button has more: the last days, tags, and the snapshots that changed a
+file. Type part of a path for that; patterns such as `src/**/*.ts` work too. The
+line below says what is filtered, and **Clear** shows everything again.
 
 **Show Snapshots That Changed This File**, under **CodeLapse** in the right-click
 menu of a tab, does this for one file.

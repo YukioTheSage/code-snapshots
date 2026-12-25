@@ -14,29 +14,44 @@ const LATER = {
 };
 
 async function main() {
-  const ctx = await esbuild.context({
-    entryPoints: { extension: 'src/extension.ts', ...LATER },
+  const shared = {
     bundle: true,
-    format: 'cjs',
     minify: production,
     sourcemap: !production,
     sourcesContent: false,
-    platform: 'node',
-    outdir: 'dist',
-    // import() becomes require(), which finds the names a library exports.
-    supported: { 'dynamic-import': false },
-    external: ['vscode'],
     logLevel: 'warning',
-    plugins: [
-      ownFilePlugin,
-      esbuildProblemMatcherPlugin
-    ]
-  });
-  if (watch) {
-    await ctx.watch();
-  } else {
-    await ctx.rebuild();
-    await ctx.dispose();
+  };
+  const contexts = await Promise.all([
+    esbuild.context({
+      ...shared,
+      entryPoints: { extension: 'src/extension.ts', ...LATER },
+      format: 'cjs',
+      platform: 'node',
+      outdir: 'dist',
+      // import() becomes require(), which finds the names a library exports.
+      supported: { 'dynamic-import': false },
+      external: ['vscode'],
+      plugins: [ownFilePlugin, esbuildProblemMatcherPlugin]
+    }),
+    // The page in the sidebar runs in a browser, not in Node.
+    esbuild.context({
+      ...shared,
+      entryPoints: ['src/panel/main.ts'],
+      format: 'iife',
+      platform: 'browser',
+      outdir: 'dist/panel',
+      loader: { '.ttf': 'file' },
+      assetNames: '[name]',
+      plugins: [esbuildProblemMatcherPlugin]
+    })
+  ]);
+  for (const context of contexts) {
+    if (watch) {
+      await context.watch();
+    } else {
+      await context.rebuild();
+      await context.dispose();
+    }
   }
 }
 

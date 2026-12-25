@@ -414,12 +414,6 @@
         "key": "ctrl+alt+shift+f",
         "mac": "cmd+alt+shift+f",
         "when": "workspaceFolderCount > 0"
-      },
-      {
-        "command": "vscode-snapshots.deleteSnapshot",
-        "key": "delete",
-        "mac": "cmd+backspace",
-        "when": "focusedView == codelapseSnapshots && listFocus && !inputFocus"
       }
     ],
     "viewsContainers": {
@@ -434,34 +428,13 @@
     "views": {
       "snapshot-explorer": [
         {
+          "type": "webview",
           "id": "codelapseSnapshots",
           "name": "Snapshots",
           "icon": "$(history)"
         }
       ]
     },
-    "viewsWelcome": [
-      {
-        "view": "codelapseSnapshots",
-        "contents": "Open a folder to take snapshots of it.\n[Open Folder](command:vscode.openFolder)",
-        "when": "workspaceFolderCount == 0"
-      },
-      {
-        "view": "codelapseSnapshots",
-        "contents": "A snapshot saves all files of your project as they are now, so you can compare with them or go back at any time.\n[Take Snapshot](command:vscode-snapshots.takeSnapshot)\nYou can also [take them automatically](command:vscode-snapshots.manageAutoSnapshotRules), or [see how it works](command:vscode-snapshots.gettingStarted).",
-        "when": "workspaceFolderCount > 0 && vscode-snapshots.state == empty"
-      },
-      {
-        "view": "codelapseSnapshots",
-        "contents": "No snapshots match the filter.\n[Clear Filter](command:vscode-snapshots.clearAllFilters)\nYou can also [change the filter](command:vscode-snapshots.filterSnapshots).",
-        "when": "vscode-snapshots.state == ready && vscode-snapshots.filtered"
-      },
-      {
-        "view": "codelapseSnapshots",
-        "contents": "The snapshots could not be read.\n[Show Logs](command:vscode-snapshots.showLogs)",
-        "when": "vscode-snapshots.state == failed"
-      }
-    ],
     "walkthroughs": [
       {
         "id": "codelapse",
@@ -530,29 +503,14 @@
     "menus": {
       "view/title": [
         {
-          "command": "vscode-snapshots.takeSnapshot",
-          "when": "view == codelapseSnapshots && workspaceFolderCount > 0",
-          "group": "navigation@1"
-        },
-        {
-          "command": "vscode-snapshots.filterSnapshots",
-          "when": "view == codelapseSnapshots && vscode-snapshots.state == ready && !vscode-snapshots.filtered",
-          "group": "navigation@2"
-        },
-        {
-          "command": "vscode-snapshots.clearAllFilters",
-          "when": "view == codelapseSnapshots && vscode-snapshots.filtered",
-          "group": "navigation@2"
-        },
-        {
           "command": "vscode-snapshots.searchSnapshots",
           "when": "view == codelapseSnapshots && vscode-snapshots.state == ready",
-          "group": "navigation@3"
+          "group": "navigation@2"
         },
         {
           "command": "vscode-snapshots.undoRestore",
           "when": "view == codelapseSnapshots && vscode-snapshots.canUndoRestore",
-          "group": "1_go@1"
+          "group": "navigation@1"
         },
         {
           "command": "vscode-snapshots.previousSnapshot",
@@ -563,11 +521,6 @@
           "command": "vscode-snapshots.nextSnapshot",
           "when": "view == codelapseSnapshots && vscode-snapshots.state == ready",
           "group": "1_go@3"
-        },
-        {
-          "command": "vscode-snapshots.filterSnapshots",
-          "when": "view == codelapseSnapshots && vscode-snapshots.filtered",
-          "group": "2_show@1"
         },
         {
           "command": "vscode-snapshots.showAllFiles",
@@ -598,98 +551,6 @@
           "command": "vscode-snapshots.diagnostics",
           "when": "view == codelapseSnapshots && vscode-snapshots.state == ready",
           "group": "4_help@2"
-        }
-      ],
-      "view/item/context": [
-        {
-          "command": "vscode-snapshots.compareWithCurrent",
-          "when": "view == codelapseSnapshots && viewItem =~ /^snapshotItem/",
-          "group": "inline@1"
-        },
-        {
-          "command": "vscode-snapshots.jumpToSnapshot",
-          "when": "view == codelapseSnapshots && viewItem =~ /^snapshotItem/",
-          "group": "inline@2"
-        },
-        {
-          "command": "vscode-snapshots.showSnapshotChanges",
-          "when": "view == codelapseSnapshots && viewItem =~ /^snapshotItem/ && !listMultiSelection",
-          "group": "1_open@1"
-        },
-        {
-          "command": "vscode-snapshots.compareWithCurrent",
-          "when": "view == codelapseSnapshots && viewItem =~ /^snapshotItem/ && !listMultiSelection",
-          "group": "1_open@2"
-        },
-        {
-          "command": "vscode-snapshots.jumpToSnapshot",
-          "when": "view == codelapseSnapshots && viewItem =~ /^snapshotItem/ && !listMultiSelection",
-          "group": "2_restore@1"
-        },
-        {
-          "command": "vscode-snapshots.createGitCommitFromSnapshot",
-          "when": "view == codelapseSnapshots && viewItem =~ /^snapshotItem/ && !listMultiSelection && config.vscode-snapshots.git.commitFromSnapshotEnabled",
-          "group": "2_restore@2"
-        },
-        {
-          "command": "vscode-snapshots.addFavorite",
-          "when": "view == codelapseSnapshots && viewItem == snapshotItem && !listMultiSelection",
-          "group": "3_edit@1"
-        },
-        {
-          "command": "vscode-snapshots.removeFavorite",
-          "when": "view == codelapseSnapshots && viewItem == snapshotItem.favorite && !listMultiSelection",
-          "group": "3_edit@1"
-        },
-        {
-          "command": "vscode-snapshots.renameSnapshot",
-          "when": "view == codelapseSnapshots && viewItem =~ /^snapshotItem/ && !listMultiSelection",
-          "group": "3_edit@2"
-        },
-        {
-          "command": "vscode-snapshots.editSnapshotTags",
-          "when": "view == codelapseSnapshots && viewItem =~ /^snapshotItem/ && !listMultiSelection",
-          "group": "3_edit@3"
-        },
-        {
-          "command": "vscode-snapshots.editSnapshotNotes",
-          "when": "view == codelapseSnapshots && viewItem =~ /^snapshotItem/ && !listMultiSelection",
-          "group": "3_edit@4"
-        },
-        {
-          "command": "vscode-snapshots.editTaskReference",
-          "when": "view == codelapseSnapshots && viewItem =~ /^snapshotItem/ && !listMultiSelection",
-          "group": "3_edit@5"
-        },
-        {
-          "command": "vscode-snapshots.deleteSnapshot",
-          "when": "view == codelapseSnapshots && viewItem =~ /^snapshotItem/",
-          "group": "4_delete@1"
-        },
-        {
-          "command": "vscode-snapshots.compareFileWithWorkspace",
-          "when": "view == codelapseSnapshots && viewItem == snapshotFile",
-          "group": "inline@1"
-        },
-        {
-          "command": "vscode-snapshots.restoreFileFromSnapshot",
-          "when": "view == codelapseSnapshots && viewItem == snapshotFile",
-          "group": "inline@2"
-        },
-        {
-          "command": "vscode-snapshots.showFileChange",
-          "when": "view == codelapseSnapshots && viewItem =~ /^snapshotFile/ && !listMultiSelection",
-          "group": "1_open@1"
-        },
-        {
-          "command": "vscode-snapshots.compareFileWithWorkspace",
-          "when": "view == codelapseSnapshots && viewItem == snapshotFile && !listMultiSelection",
-          "group": "1_open@2"
-        },
-        {
-          "command": "vscode-snapshots.restoreFileFromSnapshot",
-          "when": "view == codelapseSnapshots && viewItem == snapshotFile && !listMultiSelection",
-          "group": "2_restore@1"
         }
       ],
       "explorer/context": [
@@ -845,6 +706,78 @@
           "command": "vscode-snapshots.getApi",
           "when": "false"
         }
+      ],
+      "webview/context": [
+        {
+          "command": "vscode-snapshots.showSnapshotChanges",
+          "when": "webviewId == codelapseSnapshots && webviewSection == snapshot && !severalSelected",
+          "group": "1_open@1"
+        },
+        {
+          "command": "vscode-snapshots.compareWithCurrent",
+          "when": "webviewId == codelapseSnapshots && webviewSection == snapshot && !severalSelected",
+          "group": "1_open@2"
+        },
+        {
+          "command": "vscode-snapshots.jumpToSnapshot",
+          "when": "webviewId == codelapseSnapshots && webviewSection == snapshot && !severalSelected",
+          "group": "2_restore@1"
+        },
+        {
+          "command": "vscode-snapshots.createGitCommitFromSnapshot",
+          "when": "webviewId == codelapseSnapshots && webviewSection == snapshot && !severalSelected && config.vscode-snapshots.git.commitFromSnapshotEnabled",
+          "group": "2_restore@2"
+        },
+        {
+          "command": "vscode-snapshots.addFavorite",
+          "when": "webviewId == codelapseSnapshots && webviewSection == snapshot && !isFavorite && !severalSelected",
+          "group": "3_edit@1"
+        },
+        {
+          "command": "vscode-snapshots.removeFavorite",
+          "when": "webviewId == codelapseSnapshots && webviewSection == snapshot && isFavorite && !severalSelected",
+          "group": "3_edit@1"
+        },
+        {
+          "command": "vscode-snapshots.renameSnapshot",
+          "when": "webviewId == codelapseSnapshots && webviewSection == snapshot && !severalSelected",
+          "group": "3_edit@2"
+        },
+        {
+          "command": "vscode-snapshots.editSnapshotTags",
+          "when": "webviewId == codelapseSnapshots && webviewSection == snapshot && !severalSelected",
+          "group": "3_edit@3"
+        },
+        {
+          "command": "vscode-snapshots.editSnapshotNotes",
+          "when": "webviewId == codelapseSnapshots && webviewSection == snapshot && !severalSelected",
+          "group": "3_edit@4"
+        },
+        {
+          "command": "vscode-snapshots.editTaskReference",
+          "when": "webviewId == codelapseSnapshots && webviewSection == snapshot && !severalSelected",
+          "group": "3_edit@5"
+        },
+        {
+          "command": "vscode-snapshots.deleteSnapshot",
+          "when": "webviewId == codelapseSnapshots && webviewSection == snapshot",
+          "group": "4_delete@1"
+        },
+        {
+          "command": "vscode-snapshots.showFileChange",
+          "when": "webviewId == codelapseSnapshots && webviewSection =~ /ile$/",
+          "group": "1_open@1"
+        },
+        {
+          "command": "vscode-snapshots.compareFileWithWorkspace",
+          "when": "webviewId == codelapseSnapshots && webviewSection == file",
+          "group": "1_open@2"
+        },
+        {
+          "command": "vscode-snapshots.restoreFileFromSnapshot",
+          "when": "webviewId == codelapseSnapshots && webviewSection == file",
+          "group": "2_restore@1"
+        }
       ]
     }
   },
@@ -852,7 +785,7 @@
     "vscode:prepublish": "node native/vsix/check.mjs && npm run esbuild-prod",
     "prepublishOnly": "node -e \"console.error('BLOCKED: this is the CodeLapse VS Code extension. It ships to the VS Code Marketplace, not npm. Use: npx vsce publish --no-dependencies'); process.exit(1)\"",
     "compile": "npm run check-types && node esbuild.js",
-    "check-types": "tsc --noEmit",
+    "check-types": "tsc --noEmit && tsc -p src/panel",
     "watch": "npm-run-all -p watch:*",
     "watch:esbuild": "node esbuild.js --watch",
     "watch:tsc": "tsc --noEmit --watch --project tsconfig.json",
@@ -876,12 +809,14 @@
     "@types/vscode": "1.85.0",
     "@typescript-eslint/eslint-plugin": "^5.0.0",
     "@typescript-eslint/parser": "^5.0.0",
+    "@vscode/codicons": "^0.0.36",
     "@vscode/test-electron": "^3.1.0",
     "esbuild": "^0.25.3",
     "eslint": "^8.0.0",
     "eslint-config-prettier": "^8.0.0",
     "eslint-plugin-prettier": "^4.0.0",
     "jest": "^29.0.0",
+    "jest-environment-jsdom": "^29.7.0",
     "jest-util": "^29.7.0",
     "mocha": "^12.0.0",
     "npm-run-all": "^4.1.5",

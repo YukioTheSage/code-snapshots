@@ -1,7 +1,7 @@
 import type { ChangeSummary, Snapshot } from '../snapshotManager';
 
 let formats: Record<
-  'month' | 'time' | 'dayAndTime' | 'full',
+  'month' | 'time' | 'day' | 'dayAndTime' | 'full',
   Intl.DateTimeFormat
 >;
 
@@ -11,6 +11,7 @@ function dateFormats(): typeof formats {
   return (formats ??= {
     month: new Intl.DateTimeFormat([], { month: 'long', year: 'numeric' }),
     time: new Intl.DateTimeFormat([], time),
+    day: new Intl.DateTimeFormat([], { month: 'short', day: 'numeric' }),
     dayAndTime: new Intl.DateTimeFormat([], {
       month: 'short',
       day: 'numeric',
@@ -42,6 +43,14 @@ export function shortTime(timestamp: number): string {
   return ['Today', 'Yesterday'].includes(dayGroup(timestamp))
     ? time.format(timestamp)
     : dayAndTime.format(timestamp);
+}
+
+/** The time today and yesterday, else the day: a row has little room. */
+export function rowTime(timestamp: number): string {
+  const { time, day } = dateFormats();
+  return ['Today', 'Yesterday'].includes(dayGroup(timestamp))
+    ? time.format(timestamp)
+    : day.format(timestamp);
 }
 
 export function fullTime(timestamp: number): string {

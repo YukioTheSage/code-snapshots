@@ -9,6 +9,7 @@ const APP_REL = "src/app.ts";
 const APP_FILE = path.join(FIXTURE_ROOT ?? "", APP_REL);
 
 const NO_FILTER = {
+  text: "",
   days: null,
   tags: [],
   favorites: false,
@@ -24,20 +25,17 @@ suite("the list of snapshots", function () {
   this.timeout(60000);
 
   let api: any;
-  let tree: any;
+  let list: any;
   let mine: string;
   let automatic: string;
 
-  /** The rows of the snapshots. They are one level below the days. */
+  /** The rows of the snapshots, without the days they are under. */
   async function rows(): Promise<any[]> {
-    const groups: any[] = await tree.getChildren();
-    const found = await Promise.all(
-      groups.map((group) => tree.getChildren(group)),
-    );
-    return found.flat();
+    const groups: any[] = await list.getGroups();
+    return groups.flatMap(({ snapshots }) => snapshots);
   }
 
-  const ids = async () => (await rows()).map(({ snapshot }) => snapshot.id);
+  const ids = async () => (await rows()).map(({ id }) => id);
 
   async function take(description: string, tags: string[] = []) {
     fs.appendFileSync(APP_FILE, `// ${description}\n`);
@@ -53,41 +51,43 @@ suite("the list of snapshots", function () {
   suiteSetup(async () => {
     await (vscode.extensions.getExtension(EXPECTED_ID) as any).activate();
     api = await vscode.commands.executeCommand("vscode-snapshots.getApi");
-    tree = api.testHooks.tree;
+    list = api.testHooks.list;
     for (const { id } of await api.getSnapshots()) {
       await api.deleteSnapshot(id, { skipConfirm: true });
     }
   });
 
   // The other suites use the same list.
-  teardown(() => tree?.setFilter(NO_FILTER));
+  teardown(() => list?.setFilter(NO_FILTER));
 
-  test("is empty without snapshots, so that VS Code shows the welcome text", async () => {
-    assert.deepStrictEqual(await tree.getChildren(), []);
+  test("is empty without snapshots", async () => {
+    assert.deepStrictEqual(await list.getGroups(), []);
   });
 
   test("has new snapshots first, both one's own and automatic ones", async () => {
     mine = await take("list-mine", ["list-tag"]);
     automatic = await take("list-automatic", ["auto"]);
     assert.deepStrictEqual(await ids(), [automatic, mine]);
-    const [group] = await tree.getChildren();
-    assert.strictEqual(group.label, "Today");
-    assert.strictEqual(group.description, "2");
+    const [group] = await list.getGroups();
+    assert.strictEqual(group.name, "Today");
     const [newest, older] = await rows();
-    assert.strictEqual(newest.label, "list-automatic");
-    assert.match(newest.description, /^current · /);
-    assert.match(older.description, /#list-tag$/);
+    assert.strictEqual(newest.name, "list-automatic");
+    assert.strictEqual(newest.isAutomatic, true);
+    assert.strictEqual(newest.isCurrent, true);
+    assert.deepStrictEqual(newest.changes, { added: 0, modified: 1, deleted: 0 });
+    assert.deepStrictEqual(older.tags, ["list-tag"]);
   });
 
   test("shows the files a snapshot changed, and opens what changed in one", async () => {
-    const [row] = await rows();
-    const files: any[] = await tree.getChildren(row);
+    const { files } = await list.getDetails(automatic);
     assert.deepStrictEqual(
-      files.map(({ relativePath }) => relativePath),
+      files.map(({ path: file }: { path: string }) => file),
       [APP_REL],
     );
-    const { command, arguments: args } = files[0].command;
-    await vscode.commands.executeCommand(command, ...args);
+    await vscode.commands.executeCommand("vscode-snapshots.showFileChange", {
+      snapshotId: automatic,
+      relativePath: APP_REL,
+    });
     const tab = vscode.window.tabGroups.activeTabGroup.activeTab;
     const input = tab?.input as vscode.TabInputTextDiff;
     assert.strictEqual(tab?.label, "app.ts (list-automatic)");
@@ -102,7 +102,7 @@ suite("the list of snapshots", function () {
 
   test("filters by who made it, tag and favorite, and forgets it again", async () => {
     const only = async (filter: object) => {
-      tree.setFilter({ ...NO_FILTER, ...filter });
+      list.setFilter({ ...NO_FILTER, ...filter });
       return await ids();
     };
     assert.deepStrictEqual(await only({ madeBy: "me" }), [mine]);

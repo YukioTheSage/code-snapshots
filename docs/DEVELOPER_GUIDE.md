@@ -41,7 +41,8 @@ the store, saving, restoring and the crash safety.
 | `gitHooks.ts` | Installs the Git hooks and renews them after an update |
 | `terminalCommand.ts` | Makes `codelapse` work in the terminals of VS Code |
 | `config.ts`, `configSource.ts` | Settings, and where each value comes from |
-| `ui/snapshotView.ts`, `snapshotTree.ts`, `snapshotRows.ts` | The list in the sidebar: the view, what is in it, and the rows |
+| `ui/snapshotPanel.ts`, `snapshotList.ts`, `pendingChanges.ts` | The panel in the sidebar: the view, what is in its list, and which files are in no snapshot yet |
+| `panel/` | The page in that panel. It runs in a browser and is bundled into `dist/panel` |
 | `ui/describeSnapshot.ts` | How names, times and changes are written, the same everywhere |
 | `ui/snapshotInput.ts`, `filterPicker.ts` and other pickers | What the commands ask |
 | `ui/semanticSearchWebview.ts` | The search page |
@@ -72,7 +73,9 @@ yes, and reloads open editors afterwards.
   failure, or when there is a choice to make.
 - Colors and icons are the ones of VS Code, and everything they say is also in
   words for screen readers.
-- A row has at most two buttons. The rest is in its right-click menu.
+- A snapshot has at most three buttons, and the last one opens its menu. They never
+  cover its name.
+- What people do most is always in sight: saving a snapshot, and what is in none.
 
 **Settings.** What is set in VS Code wins, then `.vscode/codelapse.json`, then the
 default. The program gets the settings of VS Code when it starts, and is started
@@ -80,6 +83,13 @@ again when they change.
 
 **API keys** are only kept in the `SecretStorage` of VS Code
 (`services/credentialsManager.ts`). They are never logged or put in a snapshot.
+
+**The panel.** The page in the sidebar only draws. The extension sends it what to
+show, and a click sends back the name of a command, which must be in
+`PAGE_COMMANDS`. `panel/messages.ts` has the types of both. Text goes in as text,
+never as HTML, and all colors come from the theme. We use a page and not a tree of
+VS Code, because a tree has one line for each row, and cuts off the time and tags.
+The price is that the first look at it takes about a quarter of a second longer.
 
 **Search in the page.** The search view is a webview with a content security
 policy. Everything shown in it is escaped, and it only takes messages with a known

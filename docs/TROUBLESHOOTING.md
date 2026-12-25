@@ -191,8 +191,8 @@ codelapse --version
    - If it says that the snapshots could not be read, click "Show Logs"
 
 2. **Filter Check**:
-   - A line above the list says what is filtered
-   - Click the clear icon in the title bar, or run "CodeLapse: Clear Filter"
+   - A line below the filter says what is filtered
+   - Click "Clear" there, or run "CodeLapse: Clear Filter"
 
 3. **Storage Location**:
    - Verify `.snapshots` directory exists in workspace root

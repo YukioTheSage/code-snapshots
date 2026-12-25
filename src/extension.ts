@@ -16,10 +16,9 @@ import { SnapshotManager } from './snapshotManager';
 import { StatusBarController } from './statusBarController';
 import { addCommandToTerminals } from './terminalCommand';
 import type { API as GitAPI, GitExtension } from './types/git.d';
-import { ChangeDecorations } from './ui/changeDecorations';
 import { SemanticSearchWebview } from './ui/semanticSearchWebview';
-import { SnapshotTree } from './ui/snapshotTree';
-import { SnapshotView } from './ui/snapshotView';
+import { SnapshotList } from './ui/snapshotList';
+import { SnapshotPanel } from './ui/snapshotPanel';
 
 /** Settings that the program works with. */
 const PROGRAM_SETTINGS = [
@@ -55,8 +54,8 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   const snapshotManager = new SnapshotManager(
     root ? new ProgramEngine(root, getProgramSettings) : null,
   );
-  const tree = new SnapshotTree(snapshotManager);
-  const view = new SnapshotView(tree, snapshotManager);
+  const list = new SnapshotList(snapshotManager);
+  const panel = new SnapshotPanel(context.extensionUri, list, snapshotManager);
   const statusBarController = new StatusBarController(snapshotManager);
   const changeNotifier = new ChangeNotifier(
     context,
@@ -66,13 +65,12 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   const editorDecorator = new EditorDecorator(snapshotManager);
   context.subscriptions.push(
     snapshotManager,
-    tree,
-    view,
+    list,
+    panel,
     statusBarController,
     changeNotifier,
     editorDecorator,
     new IntervalSnapshots(snapshotManager),
-    vscode.window.registerFileDecorationProvider(new ChangeDecorations()),
     vscode.workspace.registerTextDocumentContentProvider(
       'snapshot-diff',
       new SnapshotContentProvider(snapshotManager),
@@ -104,8 +102,8 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   const deps = {
     context,
     snapshotManager,
-    tree,
-    view,
+    list,
+    panel,
     changeNotifier,
     gitApi,
     terminalApi,
@@ -148,7 +146,7 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
       options?: Parameters<TerminalApiService['searchSnapshots']>[1],
     ) => terminalApi.searchSnapshots(query, options),
     /** For the tests in the editor, which have no other way to these. */
-    testHooks: { tree, snapshotManager, editorDecorator, statusBarController },
+    testHooks: { list, snapshotManager, editorDecorator, statusBarController },
   };
   context.subscriptions.push(
     vscode.commands.registerCommand('vscode-snapshots.getApi', () => api),

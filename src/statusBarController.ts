@@ -1,7 +1,7 @@
 import * as vscode from 'vscode';
 import type { SnapshotManager } from './snapshotManager';
 import { asMarkdown, count, nameOf, timeAgo } from './ui/describeSnapshot';
-import { VIEW_ID } from './ui/snapshotView';
+import { VIEW_ID } from './ui/snapshotPanel';
 
 /** "5m ago" changes by itself, so the text is written again this often. */
 const CLOCK_MS = 60_000;
