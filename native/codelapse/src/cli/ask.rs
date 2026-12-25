@@ -1,9 +1,9 @@
 //! Commands that the extension answers. A table describes each: which option
 //! goes where in the question, and which part of the answer is shown.
 
+use super::api::call_method;
 use super::call::{Advice, Call, Reply, split_list};
 use super::command::Opt;
-use super::extension;
 use crate::json::{self, get_path, merge, set_path};
 use anyhow::{Result, bail};
 use serde_json::{Value, json};
@@ -300,7 +300,7 @@ impl Source {
 pub fn run(call: &Call) -> Result<Reply> {
     let ask = call.command.ask.expect("the command has a table");
     let data = build_question(call, ask)?;
-    let answer = extension::ask(call.session, ask.method, data.clone())?;
+    let answer = call_method(call.session, ask.method, &data)?.result;
     check_answer(&answer)?;
     Ok(show_answer(call, ask, &data, &answer))
 }

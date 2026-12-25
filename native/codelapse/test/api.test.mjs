@@ -229,7 +229,7 @@ test('api: what cannot be done says why', (t) => {
   assert.match(error('noSuchMethod'), /not allowed/);
   assert.match(error('getSnapshot', {}), /"id"/);
   assert.match(error('getSnapshot', { id: 'nope' }), /nope/);
-  assert.match(error('enhancedSearch', { query: 'x' }), /VS Code/);
+  assert.match(error('analyzeChunk', { chunkId: 'x' }), /VS Code/);
   assert.match(w.run(['api', 'getStatus', '-d', '{']).out.error, /JSON/);
 });
 
@@ -245,8 +245,8 @@ test('api: lists its methods', (t) => {
       { name: 'snapshotId2', required: true },
     ],
   });
-  assert.deepEqual(find('searchSnapshots'), {
-    name: 'searchSnapshots',
+  assert.deepEqual(find('analyzeChunk'), {
+    name: 'analyzeChunk',
     needsExtension: true,
   });
   assert.equal(w.run(['api']).code, 1);

@@ -227,6 +227,7 @@ static BATCH: Batch = Batch {
         "metadata.processingTime",
     ],
     concurrency: 5,
+    otherwise: None,
 };
 
 fn run_batch(call: &Call) -> Result<Reply> {

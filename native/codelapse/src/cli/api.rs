@@ -6,9 +6,10 @@ use super::ask::error_text;
 use super::call::{Call, Given, Reply, Session};
 use super::command::Command;
 use super::commands::filter::run_filter;
+use super::commands::find::{run_find, run_prepare, run_save_vectors, run_unread};
 use super::commands::find_command;
 use super::commands::snapshots::run_preview;
-use super::extension;
+use super::extension::{self, Failure};
 use super::show;
 use crate::diff::as_text;
 use crate::engine::compare::{Counts, changes, count_changes, file_spans};
@@ -33,6 +34,8 @@ enum Work {
     /// One that only the API has.
     Own(&'static Command),
     Extension,
+    /// The extension if it is there, or else this program.
+    ExtensionOr(&'static Command),
 }
 
 impl Method {
@@ -46,6 +49,10 @@ impl Method {
 
     const fn of_extension(name: &'static str) -> Method {
         Method::of(name, Work::Extension)
+    }
+
+    const fn extension_or(name: &'static str, command: &'static Command) -> Method {
+        Method::of(name, Work::ExtensionOr(command))
     }
 
     const fn of(name: &'static str, work: Work) -> Method {
@@ -72,7 +79,7 @@ impl Method {
         match self.work {
             Work::Named(command) => about.insert("command".into(), command.into()),
             Work::Extension => about.insert("needsExtension".into(), true.into()),
-            Work::Own(_) => None,
+            Work::Own(_) | Work::ExtensionOr(_) => None,
         };
         if !matches!(self.work, Work::Extension) {
             let data: Value = self.fields.iter().map(Field::describe).collect();
@@ -211,7 +218,7 @@ static METHODS: &[Method] = &[
     Method::new("editSnapshotTags", "filter edit-tags").fields(&[SNAPSHOT_ID, option("tags", "tags")]),
     Method::new("editTaskReference", "filter edit-task").fields(&[SNAPSHOT_ID, optional_arg(1, "taskReference")]),
     Method::of_extension("enhancedChunkFile"),
-    Method::of_extension("enhancedSearch"),
+    Method::extension_or("enhancedSearch", &FIND).fields(FIND_FIELDS),
     Method::new("exportConfig", "config export").fields(&[arg(0, "filePath"), option("format", "format")]),
     Method::new("exportSnapshot", "utility export").pick("export").fields(&[SNAPSHOT_ID, option("format", "format"), option("output", "outputPath")]),
     Method::new("exportSnapshotFile", "files export").fields(&[arg(0, "snapshotId|id"), arg(1, "filePath"), arg(2, "outputPath"), option("format", "format"), option("metadata", "includeMetadata")]),
@@ -228,6 +235,7 @@ static METHODS: &[Method] = &[
     Method::own("getFileSpans", &SPANS),
     Method::new("getGitBranchInfo", "git info"),
     Method::new("getLogs", "diagnostics logs").fields(&[option("lines", "lines"), option("level", "level"), option("since", "since")]),
+    Method::own("getPiecesWithoutVector", &UNREAD).fields(&[arg(0, "model"), option("snapshots", "snapshotIds"), option("limit", "limit")]),
     Method::new("getPerformanceMetrics", "diagnostics performance").fields(&[option("history", "includeHistory"), option("time-range", "timeRange")]),
     Method::new("getSnapshot", "snapshot show").pick("snapshot").fields(&[SNAPSHOT_ID]),
     Method::own("getSnapshotChanges", &CHANGES).pick("changes").fields(&[SNAPSHOT_ID]),
@@ -240,19 +248,22 @@ static METHODS: &[Method] = &[
     Method::new("getWorkspaceInfo", "workspace info").pick("workspace"),
     Method::new("healthCheck", "diagnostics health"),
     Method::new("importConfig", "config import").fields(&[arg(0, "filePath"), option("merge", "merge")]),
-    Method::of_extension("indexSnapshots"),
+    Method::extension_or("indexSnapshots", &PREPARE).fields(&[option("snapshots", "snapshotIds")]),
     Method::new("installGitHooks", "git install-hooks").fields(&[option("upgrade", "upgrade")]),
     Method::new("listBranches", "git branches"),
     Method::of_extension("listChunks"),
     Method::new("listSnapshotFiles", "files list").fields(&[arg(0, "snapshotId|id"), option("changed-only", "changedOnly"), option("content", "includeContent"), option("pattern", "pattern"), option("sort-by", "sortBy"), option("sort-order", "sortOrder")]),
     Method::new("navigateSnapshot", "snapshot navigate").pick("navigation").fields(&[arg(0, "direction")]),
+    Method::own("prepareSearch", &PREPARE).fields(&[option("snapshots", "snapshotIds")]),
     Method::own("previewRestore", &PREVIEW).fields(&[SNAPSHOT_ID, option("files", "selectedFiles|files")]),
     Method::new("removeAutoSnapshotRule", "rules remove").fields(&[RULE_ID]),
     Method::new("resetConfig", "config reset").fields(&[optional_arg(0, "key")]),
     Method::new("restoreSnapshot", "snapshot restore").fields(&[SNAPSHOT_ID, option("backup", "options.backup|options.createBackupSnapshot|backup|createBackupSnapshot"), option("files", "options.selectedFiles|options.files|selectedFiles|files")]),
     Method::new("restoreSnapshotFile", "files restore").fields(&[arg(0, "snapshotId|id"), arg(1, "filePath"), option("to", "targetPath"), option("backup", "createBackup")]),
     Method::new("runDiagnostics", "diagnostics run").fields(&[option("system", "includeSystemInfo"), option("snapshots", "checkSnapshots"), option("git", "checkGit"), option("config", "checkConfiguration")]),
-    Method::of_extension("searchSnapshots"),
+    Method::own("saveVectors", &SAVE_VECTORS).fields(&[arg(0, "model"), option("keys", "keys"), option("vectors", "vectors")]),
+    Method::own("searchCode", &FIND).fields(FIND_FIELDS),
+    Method::extension_or("searchSnapshots", &FIND).pick("results").fields(FIND_FIELDS),
     Method::new("setConfig", "config set").fields(&[arg(0, "key"), arg(1, "value").may_be_blank()]),
     Method::own("streamLogs", &STREAM_LOGS),
     Method::new("switchBranch", "git checkout").fields(&[arg(0, "name")]),
@@ -265,6 +276,16 @@ static METHODS: &[Method] = &[
     Method::new("updateSnapshotMetadata", "snapshot edit").fields(&[SNAPSHOT_ID, option("description", "updates.description|metadata.description|description"), option("tags", "updates.tags|metadata.tags|tags"), option("notes", "updates.notes|metadata.notes|notes"), option("task-ref", "updates.taskReference|metadata.taskReference|taskReference"), option("favorite", "updates.isFavorite|metadata.isFavorite|isFavorite")]),
     Method::new("validateConfig", "config validate"),
     Method::new("validateSnapshot", "utility validate").pick("validation").fields(&[SNAPSHOT_ID]),
+];
+
+const FIND_FIELDS: &[Field] = &[
+    arg(0, "query"),
+    option("snapshots", "snapshotIds"),
+    option("languages", "languages"),
+    option("limit", "limit"),
+    option("threshold", "scoreThreshold"),
+    option("model", "model"),
+    option("vector", "vector"),
 ];
 
 fn find_method(name: &str) -> Result<&'static Method> {
@@ -346,16 +367,33 @@ pub struct Outcome {
     pub failed: bool,
 }
 
+/// Only the extension can judge the quality of code.
+fn wants_filter(data: &Value) -> bool {
+    let filter = data.get("filterCriteria").and_then(Value::as_object);
+    filter.is_some_and(|filter| !filter.is_empty())
+}
+
 /// Does one thing.
 pub fn call_method(session: &Session, name: &str, data: &Value) -> Result<Outcome> {
     let method = find_method(name)?;
+    let mut answer = None;
     let command = match method.work {
         Work::Named(name) => find_command(&name.split(' ').collect::<Vec<_>>()),
         Work::Own(command) => Some(command),
-        Work::Extension => None,
+        Work::Extension => {
+            answer = Some(extension::ask(session, name, data.clone())?);
+            None
+        }
+        Work::ExtensionOr(command) => match extension::ask(session, name, data.clone()) {
+            Err(Failure::NotThere(_)) if !wants_filter(data) => Some(command),
+            result => {
+                answer = Some(result?);
+                None
+            }
+        },
     };
     let Some(command) = command else {
-        let result = extension::ask(session, name, data.clone())?;
+        let result = answer.unwrap_or_default();
         return Ok(Outcome {
             failed: result.get("success") == Some(&Value::Bool(false)),
             result,
@@ -377,6 +415,10 @@ pub fn call_method(session: &Session, name: &str, data: &Value) -> Result<Outcom
 
 // ---- Methods without a command ----
 
+static FIND: Command = Command::new("searchCode", "", "", run_find);
+static PREPARE: Command = Command::new("prepareSearch", "", "", run_prepare);
+static UNREAD: Command = Command::new("getPiecesWithoutVector", "", "", run_unread);
+static SAVE_VECTORS: Command = Command::new("saveVectors", "", "", run_save_vectors);
 static FILTER: Command = Command::new("filterSnapshots", "", "", run_filter);
 static PREVIEW: Command = Command::new("previewRestore", "", "", run_preview);
 static CHANGES: Command = Command::new("getSnapshotChanges", "", "", run_changes);
