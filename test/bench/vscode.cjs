@@ -49,6 +49,11 @@ class TreeItem {
     Object.assign(this, { label, collapsibleState });
   }
 }
+class CancellationTokenSource {
+  token = { isCancellationRequested: false };
+  cancel() {}
+  dispose() {}
+}
 class Named {
   constructor(id, color) {
     Object.assign(this, { id, color });
@@ -62,6 +67,7 @@ module.exports = {
   Range,
   MarkdownString,
   TreeItem,
+  CancellationTokenSource,
   ThemeIcon: Object.assign(Named, { File: new Named('file') }),
   ThemeColor: Named,
   RelativePattern: Named,

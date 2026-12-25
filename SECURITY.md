@@ -62,7 +62,8 @@ When reporting a security vulnerability, please include:
 - Configuration files may contain sensitive settings
 
 **Experimental Features:**
-- Semantic search features may send code to external APIs
+- Search is local. If you add a Gemini API key and let it read your snapshots, code and
+  questions are sent to Google
 - Users must explicitly enable and configure these features
 - Clear warnings are provided about data privacy implications
 

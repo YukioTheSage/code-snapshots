@@ -8,8 +8,6 @@ const watch = process.argv.includes('--watch');
  * that VS Code does not have to read them all to start the extension.
  */
 const LATER = {
-  genai: '@google/genai',
-  pinecone: '@pinecone-database/pinecone',
   'java-parser': 'java-parser',
 };
 

@@ -2,7 +2,7 @@
 
 CodeLapse saves local snapshots of your project so you can compare work, recover a file, or return to an earlier state. It fits between ordinary saves and Git commits: use snapshots for personal checkpoints and Git for versioned, shareable history.
 
-CodeLapse has a VS Code extension and a command-line tool. Both run the same small program, so they save and restore in the same way. Basic snapshots work without an account or network connection. Semantic search is optional and uses external services.
+CodeLapse has a VS Code extension and a command-line tool. Both run the same small program, so they save and restore in the same way. Basic snapshots work without an account or network connection. So does search. An AI model from Google can improve search, but only if you add a key for it.
 
 [![VS Code Marketplace](https://img.shields.io/visual-studio-marketplace/v/YukioTheSage.vscode-snapshots)](https://marketplace.visualstudio.com/items?itemName=YukioTheSage.vscode-snapshots)
 [![Downloads](https://img.shields.io/visual-studio-marketplace/d/YukioTheSage.vscode-snapshots)](https://marketplace.visualstudio.com/items?itemName=YukioTheSage.vscode-snapshots)
@@ -15,7 +15,7 @@ CodeLapse has a VS Code extension and a command-line tool. Both run the same sma
 | **VS Code extension** | Creating and browsing snapshots in the editor, comparing files, and restoring through prompts | VS Code 1.85.0 or later and an open workspace folder                                       |
 | **CLI**               | Snapshots in a terminal, scripts, or CI                                                       | Node.js 18.15.0 or later to install it with npm, and a project folder; VS Code is optional  |
 
-The extension and CLI can work with the same snapshot store. Some CLI features, including semantic search, analysis, and chunking, need the running extension. See the [CLI mode table](cli/API.md#mode-availability) before using those commands in automation.
+The extension and CLI can work with the same snapshot store. Some CLI features, such as analysis and chunking, need the running extension. See the [CLI mode table](cli/API.md#mode-availability) before using those commands in automation.
 
 ## Requirements
 
@@ -92,31 +92,25 @@ Take a snapshot before a risky refactor or Git operation, then make normal Git c
 
 The extension's **Create Git Commit from Snapshot** command restores the chosen snapshot before committing changes to tracked files. It does not include files Git has never tracked; the CLI refuses such a run instead of committing nothing, naming the files and the `-u, --include-untracked` remedy. Review the result before pushing. See the [Git Companion Guide](docs/GIT_COMPANION.md) for the full workflow.
 
-## Experimental semantic search
+## Search in snapshots
 
-Semantic search lets you ask questions such as “Where did I implement token validation?” across indexed snapshots. **This feature is experimental:** results may be incomplete or inaccurate, indexing can fail, and its behavior may change. Use the normal snapshot views and file comparisons when you need to verify a result.
+Ask for code in your own words, such as “where are old sessions removed”, or type a name such as `computeTotal`. CodeLapse looks through all snapshots at once, so it also finds code you deleted.
 
-**Before you use it:**
+- In VS Code, run **Snapshots: Semantic Search** or press `Ctrl+Alt+Shift+F` (`Cmd+Alt+Shift+F` on macOS).
+- In a terminal, run `codelapse search query "where are old sessions removed"`. VS Code does not have to be open.
 
-- Semantic search runs through the VS Code extension. The standalone CLI cannot index or search on its own.
-- It requires **both** a Gemini API key for embeddings and a Pinecone API key for vector storage. There is no offline search mode.
-- Indexing sends code text to Gemini. Pinecone receives the resulting vectors plus metadata such as file paths and snapshot IDs. Search queries also use these external services. Provider usage may incur charges.
-- Avoid indexing sensitive or proprietary code unless you have reviewed the providers' data handling and your organization's requirements. API keys are stored in VS Code SecretStorage, not in the snapshot files.
+This works on your computer, without an account or a key. Code that many snapshots share is looked at once and shown in its newest version. The index is made when you first search, and kept in the snapshot store.
 
-To try it in a workspace you are comfortable indexing:
+**Optional: search by meaning.** With a Gemini API key, search also finds code that uses other words than your question. The key goes under **Snapshots → Settings → API Keys**. Then run **Snapshots: Index All Snapshots for Search**. This **sends the text of your code to Google**, and later the questions you type, which may cost money. Each piece of code is sent once. The result is kept on your computer. Without that command, or `semanticSearch.autoIndex`, nothing is sent.
 
-1. Open **Snapshots → Settings → API Keys** and enter your Gemini and Pinecone keys. CodeLapse can also prompt for missing keys when you start indexing.
-2. Run **Snapshots: Index All Snapshots for Search** from the Command Palette. This attempts to index every snapshot in the workspace. Check the reported outcome and the CodeLapse output channel for failures before relying on the index.
-3. Run **Snapshots: Semantic Search** or press `Ctrl+Alt+Shift+F` (`Cmd+Alt+Shift+F` on macOS), then enter a natural-language query.
-
-The `vscode-snapshots.semanticSearch.enabled` setting is `true` by default, while `vscode-snapshots.semanticSearch.autoIndex` is `false`; simply installing the extension does not start background indexing. To stop using semantic search, set **both** settings to `false` in VS Code Settings. **Disabling it does not delete vectors already stored in Pinecone.** See the [User Guide](docs/USER_GUIDE.md#using-semantic-search) and [Security Policy](SECURITY.md) for more detail.
+See the [User Guide](docs/USER_GUIDE.md#using-semantic-search) for more.
 
 ## Storage, exclusions, and privacy
 
 - Snapshots are stored in `.snapshots/` inside the workspace by default. You can change the location with `vscode-snapshots.snapshotLocation`.
 - Snapshot contents come from saved files, binary ones included. Files over 100 MB are left out and reported; `maxFileBytes` in `.vscode/codelapse.json` changes that limit.
 - Default exclusions include the snapshot store, `.git`, `node_modules`, and Python virtual environments. If a `.snapshotignore` file exists, its patterns take the place of `.gitignore` patterns for snapshots; otherwise CodeLapse reads `.gitignore`.
-- Basic snapshot operations are local. Semantic indexing and search use Gemini and Pinecone. API keys are held in VS Code SecretStorage.
+- Snapshots and search are local. Only with a Gemini API key, code and questions are sent to Google. The key is held in VS Code SecretStorage.
 - When the extension starts, it writes `.vscode/codelapse-connection.json` for CLI communication. That file contains a session token. Keep it out of version control and treat a committed copy as a leaked credential.
 
 ## Common settings
@@ -130,8 +124,8 @@ Set these through VS Code Settings or the **Settings** view in the Snapshots sid
 | `vscode-snapshots.maxSnapshotStoreBytes`    | `0`          | Maximum store size in bytes; `0` disables the size limit   |
 | `vscode-snapshots.autoSnapshotInterval`     | `0`          | Minutes between automatic snapshots; `0` disables them     |
 | `vscode-snapshots.showOnlyChangedFiles`     | `true`       | Show changed files rather than all files in snapshot views |
-| `vscode-snapshots.semanticSearch.enabled`   | `true`       | Make experimental semantic search available                |
-| `vscode-snapshots.semanticSearch.autoIndex` | `false`      | Automatically index snapshots for semantic search          |
+| `vscode-snapshots.semanticSearch.enabled`   | `true`       | Make search available in the extension                     |
+| `vscode-snapshots.semanticSearch.autoIndex` | `false`      | Prepare new snapshots for search in the background         |
 
 The [User Guide](docs/USER_GUIDE.md#settings-reference) covers the remaining settings and the [CLI Guide](cli/README.md#settings) explains CLI configuration.
 

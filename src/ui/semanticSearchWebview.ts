@@ -51,7 +51,7 @@ export class SemanticSearchWebview {
 
     this.panel = vscode.window.createWebviewPanel(
       'semanticSearchPanel',
-      'CodeLapse Semantic Search',
+      'CodeLapse Search',
       vscode.ViewColumn.One,
       {
         enableScripts: true,
@@ -115,7 +115,7 @@ export class SemanticSearchWebview {
                     snapshotIds: message.snapshotIds,
                     languages: message.languages,
                     limit: message.limit || 20,
-                    scoreThreshold: message.scoreThreshold || 0.65,
+                    scoreThreshold: message.scoreThreshold,
                   });
                 },
               );
@@ -334,7 +334,7 @@ export class SemanticSearchWebview {
       <meta charset="UTF-8">
       <meta name="viewport" content="width=device-width, initial-scale=1.0">
       <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src ${webview.cspSource} https: data:; style-src ${webview.cspSource} 'nonce-${nonce}'; script-src 'nonce-${nonce}'; font-src ${webview.cspSource};">
-      <title>CodeLapse Semantic Search</title>
+      <title>CodeLapse Search</title>
       <style nonce="${nonce}">
         /* VS Code Theme Variables */
         :root {
@@ -383,10 +383,6 @@ export class SemanticSearchWebview {
           gap: 8px;
         }
 
-        .logo {
-          font-size: 1.4em;
-        }
-
         .app-header h1 {
           font-size: 1.2em;
           margin: 0;
@@ -426,6 +422,7 @@ export class SemanticSearchWebview {
 
         .search-input-container input {
           width: 100%;
+          box-sizing: border-box;
           padding: 8px 32px 8px 12px;
           border-radius: var(--border-radius);
           border: 1px solid var(--vscode-input-border);
@@ -732,6 +729,14 @@ export class SemanticSearchWebview {
           white-space: nowrap;
         }
 
+        .result-gone {
+          margin-left: auto;
+          padding: 0 8px;
+          font-size: 0.8em;
+          color: var(--vscode-descriptionForeground);
+          white-space: nowrap;
+        }
+
         .result-meta {
           padding: 8px 16px;
           display: grid;
@@ -817,12 +822,6 @@ export class SemanticSearchWebview {
           color: var(--vscode-descriptionForeground);
         }
 
-        .empty-icon {
-          font-size: 32px;
-          margin-bottom: 16px;
-          opacity: 0.7;
-        }
-
         .empty-state h3 {
           margin: 0;
           margin-bottom: 8px;
@@ -883,10 +882,6 @@ export class SemanticSearchWebview {
             grid-template-columns: 1fr;
           }
           
-          .button-text {
-            display: none;
-          }
-          
           .primary-button {
             padding: 8px;
           }
@@ -897,12 +892,11 @@ export class SemanticSearchWebview {
       <div class="app-container">
         <header class="app-header">
           <div class="logo-container">
-            <div class="logo">🔍</div>
-            <h1>CodeLapse Semantic Search</h1>
+            <h1>CodeLapse Search</h1>
           </div>
           <div class="header-actions">
             <button id="helpButton" class="icon-button" title="Help">
-              <span class="icon">❔</span>
+              <span class="icon">?</span>
             </button>
           </div>
         </header>
@@ -922,7 +916,6 @@ export class SemanticSearchWebview {
               </div>
               <button id="searchButton" class="primary-button">
                 <span class="button-text">Search</span>
-                <span class="button-icon">🔍</span>
               </button>
             </div>
 
@@ -941,18 +934,18 @@ export class SemanticSearchWebview {
                   </div>
 
                   <div class="option-group">
-                    <label for="thresholdInput">Relevance Threshold</label>
+                    <label for="thresholdInput">Lowest match (0 shows all)</label>
                     <div class="range-input-container">
                       <input 
                         type="range" 
                         id="thresholdInput" 
-                        min="0.1" 
-                        max="0.99" 
+                        min="0" 
+                        max="0.95" 
                         step="0.05" 
-                        value="0.65"
+                        value="0"
                         class="range-input"
                       >
-                      <span id="thresholdValue" class="range-value">0.65</span>
+                      <span id="thresholdValue" class="range-value">0</span>
                     </div>
                   </div>
 
@@ -997,9 +990,8 @@ export class SemanticSearchWebview {
             </div>
             
             <div class="empty-state" id="emptyState">
-              <div class="empty-icon">🔍</div>
               <h3>No results found</h3>
-              <p>Try adjusting your search query or lowering the relevance threshold.</p>
+              <p>Try other words, or lower the lowest match in the search options.</p>
             </div>
           </section>
         </main>
@@ -1018,7 +1010,7 @@ export class SemanticSearchWebview {
             lastQuery: '',
             lastOptions: {
               limit: 20,
-              scoreThreshold: 0.65,
+              scoreThreshold: 0,
               languages: []
             }
           };
@@ -1051,7 +1043,7 @@ export class SemanticSearchWebview {
             tooltip: document.getElementById('tooltip')
           };
           Object.entries(elements).forEach(([k, el]) => {
-  if (!el) console.error(\`⚠️ Missing element: \${k}\`);
+  if (!el) console.error(\`Missing element: \${k}\`);
 });
           // Initialize the UI
           function initializeUI() {
@@ -1064,8 +1056,8 @@ export class SemanticSearchWebview {
             // Restore last options
             if (state.lastOptions) {
               elements.limitSelect.value = state.lastOptions.limit || 20;
-              elements.thresholdInput.value = state.lastOptions.scoreThreshold || 0.65;
-              elements.thresholdValue.textContent = state.lastOptions.scoreThreshold || 0.65;
+              elements.thresholdInput.value = state.lastOptions.scoreThreshold || 0;
+              elements.thresholdValue.textContent = state.lastOptions.scoreThreshold || 0;
               
               // Restore selected languages
               if (state.lastOptions.languages && state.lastOptions.languages.length > 0) {
@@ -1194,13 +1186,15 @@ export class SemanticSearchWebview {
             
             if (!results || results.length === 0) {
               // Show empty state
+              elements.resultsSection.style.display = 'flex';
+              elements.resultsHeader.style.display = 'none';
               elements.emptyState.style.display = 'flex';
-              elements.resultsSection.style.display = 'none';
               return;
             }
             
             // Show results section
             elements.resultsSection.style.display = 'flex';
+            elements.resultsHeader.style.display = 'flex';
             elements.emptyState.style.display = 'none';
             
             // Update stats
@@ -1223,7 +1217,7 @@ export class SemanticSearchWebview {
             });
             
             // Highlight search terms after rendering
-            highlightSearchTerms(elements.searchInput.value.trim());
+            highlightSearchTerms(results);
           }
           
           /**
@@ -1255,6 +1249,7 @@ export class SemanticSearchWebview {
             resultElement.innerHTML = \`
               <div class="result-header">
                 <h3 class="result-title">\${escapeHtml(fileName)}</h3>
+                \${result.isGone ? '<div class="result-gone">Not in the newest version</div>' : ''}
                 <div class="result-score">\${scorePercent}% match</div>
               </div>
               
@@ -1274,7 +1269,7 @@ export class SemanticSearchWebview {
                   
                   <div class="result-detail">
                     <span class="result-detail-label">Lines:</span>
-                    <span>\${result.startLine + 1}-\${result.endLine + 1}</span>
+                    <span>\${result.startLine}-\${result.endLine}</span>
                   </div>
                 </div>
               </div>
@@ -1284,13 +1279,11 @@ export class SemanticSearchWebview {
               </div>
               
               <div class="result-actions">
-                <button class="action-button open-button" data-file="\${escapeHtml(result.filePath)}" data-snapshot="\${escapeHtml(result.snapshotId)}" data-line="\${result.startLine}">
-                  <span class="button-icon">📄</span>
+                <button class="action-button open-button" data-file="\${escapeHtml(result.filePath)}" data-snapshot="\${escapeHtml(result.snapshotId)}" data-line="\${result.startLine - 1}">
                   <span>Open File</span>
                 </button>
                 
                 <button class="action-button compare-button" data-file="\${escapeHtml(result.filePath)}" data-snapshot="\${escapeHtml(result.snapshotId)}">
-                  <span class="button-icon">⟷</span>
                   <span>Compare with Current</span>
                 </button>
               </div>
@@ -1389,30 +1382,24 @@ export class SemanticSearchWebview {
           }
           
           /**
-           * Highlights search terms in the result content
-           * @param {string} query - The search query
+           * Marks the words of the question in each result. They come without
+           * their endings, so the rest of each word is marked too.
+           * @param {Array} results - What was found, in the order shown
            */
-          function highlightSearchTerms(query) {
-            if (!query) return;
-            
-            // Extract meaningful terms (3+ characters)
-            const terms = query
-              .toLowerCase()
-              .split(/\\s+/)
-              .filter(term => term.length > 2)
-              .map(term => escapeRegExpChars(term));
-            
-            if (terms.length === 0) return;
-            
-            // Create regex pattern and apply highlighting
-            const pattern = new RegExp(\`(\${terms.join('|')})\`, 'gi');
-            
-            document.querySelectorAll('.result-content').forEach(element => {
-              const content = element.textContent || '';
-              element.innerHTML = escapeHtml(content).replace(
-                pattern,
-                match => \`<span class="highlighter">\${match}</span>\`
-              );
+          function highlightSearchTerms(results) {
+            document.querySelectorAll('.result-content').forEach((element, i) => {
+              const terms = (results[i].matchedWords || []).map(escapeRegExpChars);
+              if (terms.length === 0) return;
+              const pattern = new RegExp(\`(\${terms.join('|')})\\\\w*\`, 'gi');
+              const text = element.textContent || '';
+              let end = 0;
+              let html = '';
+              for (const match of text.matchAll(pattern)) {
+                html += escapeHtml(text.slice(end, match.index));
+                html += \`<span class="highlighter">\${escapeHtml(match[0])}</span>\`;
+                end = match.index + match[0].length;
+              }
+              element.innerHTML = html + escapeHtml(text.slice(end));
             });
           }
           

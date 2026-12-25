@@ -35,6 +35,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The Snapshots view opens quickly with a long history, also with a file filter.
   Snapshots from before last week are grouped by month and show their day.
 
+- Search works on your own computer, without an account or a key, and in the command
+  line without VS Code. It finds names, parts of names and words in any order, looks
+  at code that snapshots share once, and marks code that was deleted later.
+- A Gemini API key is optional now. With it, search also goes by meaning. Each piece
+  of code is sent once, not again for every snapshot, and the default size of a
+  vector is 768, not 3072.
+- Search no longer uses Pinecone, and CodeLapse forgets the key. You can delete the
+  index `codelapse-snapshots` in your Pinecone account.
+- Lines in search results count from 1, and there is no lowest score by default.
+  `search index --force` and `--purge` have no effect any more.
+
 ### Added
 
 - `codelapse` works in the terminals of VS Code without installing it.

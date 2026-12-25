@@ -169,6 +169,8 @@ pub struct Unread {
 pub struct Unreads {
     /// How many there are in all.
     pub total: usize,
+    /// How many have one.
+    pub known: usize,
     pub first: Vec<Unread>,
 }
 
@@ -184,12 +186,17 @@ pub fn list_without_vector(
     let vectors = Vectors::open(store, model);
     let mut seen = HashSet::new();
     let mut wanted = Vec::new();
+    let mut known = 0;
     for state in &states {
         for place in index.places(&state.hash).unwrap_or_default() {
             let key = index.piece(place.piece).key;
             let is_known = vectors.as_ref().is_some_and(|vectors| vectors.has(&key));
-            if !is_known && seen.insert(key) {
-                wanted.push((key, state, place));
+            if seen.insert(key) {
+                if is_known {
+                    known += 1;
+                } else {
+                    wanted.push((key, state, place));
+                }
             }
         }
     }
@@ -207,7 +214,11 @@ pub fn list_without_vector(
             text: index::text_to_read(&texts[&state.hash], *place),
         });
     }
-    Ok(Unreads { total, first })
+    Ok(Unreads {
+        total,
+        known,
+        first,
+    })
 }
 
 /// Keeps the vectors that a model made of pieces, by their keys.

@@ -13,8 +13,8 @@ use crate::path::join;
 use anyhow::{Context, Result, bail};
 use hashbrown::{HashMap, HashSet};
 use rayon::prelude::*;
-use std::fs::OpenOptions;
-use std::io::{Seek, SeekFrom, Write};
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::sync::{Arc, Mutex};
 use xxhash_rust::xxh3::{xxh3_64, xxh3_128};
 
@@ -27,6 +27,7 @@ const LARGEST: usize = 1 << 14;
 
 /// Each number is kept as one byte. That is a quarter of the size, and the
 /// order of what is found hardly changes.
+#[derive(Clone)]
 pub struct Vectors {
     length: usize,
     /// Key, then the numbers, for each.
@@ -52,11 +53,17 @@ impl Vectors {
         let path = path_of(store, model);
         let size = fs::stat(&path).ok()?.size as u64;
         let mut cache = CACHE.lock().unwrap_or_else(|err| err.into_inner());
-        if let Some((cached, vectors)) = &*cache
+        if let Some((cached, vectors)) = &mut *cache
             && *cached == path
-            && vectors.bytes == size
         {
-            return Some(vectors.clone());
+            if vectors.bytes < size
+                && let Ok(added) = read_from(&path, vectors.bytes)
+            {
+                Arc::make_mut(vectors).add_batches(&added);
+            }
+            if vectors.bytes == size {
+                return Some(vectors.clone());
+            }
         }
         let vectors = Arc::new(Vectors::decode(&fs::read(&path).ok()?)?);
         *cache = Some((path, vectors.clone()));
@@ -69,7 +76,6 @@ impl Vectors {
         if length == 0 || length > LARGEST {
             return None;
         }
-        let row = size_of::<Key>() + length;
         let mut vectors = Vectors {
             length,
             rows: Vec::with_capacity(data.len()),
@@ -77,7 +83,14 @@ impl Vectors {
             scales: Vec::new(),
             bytes: HEAD as u64,
         };
-        let mut rest = &data[HEAD..];
+        vectors.add_batches(&data[HEAD..]);
+        Some(vectors)
+    }
+
+    /// Up to the first that is not right.
+    fn add_batches(&mut self, mut rest: &[u8]) {
+        let row = size_of::<Key>() + self.length;
+        let known = self.rows.len();
         while let Some((head, after)) = rest.split_first_chunk::<BATCH_HEAD>() {
             let count = u32::from_le_bytes([head[0], head[1], head[2], head[3]]) as usize;
             let bytes = count.checked_mul(row);
@@ -87,18 +100,17 @@ impl Vectors {
             if head[4..] != xxh3_64(rows).to_le_bytes() {
                 break;
             }
-            vectors.rows.extend_from_slice(rows);
-            vectors.bytes += (BATCH_HEAD + rows.len()) as u64;
+            self.rows.extend_from_slice(rows);
+            self.bytes += (BATCH_HEAD + rows.len()) as u64;
             rest = after;
         }
-        for (i, row) in vectors.rows.chunks_exact(row).enumerate() {
+        for (i, row) in (known / row..).zip(self.rows[known..].chunks_exact(row)) {
             let (key, numbers) = row.split_first_chunk().expect("a row starts with a key");
-            vectors.by_key.insert(*key, i as u32);
+            self.by_key.insert(*key, i as u32);
             let numbers: &[i8] = bytemuck::cast_slice(numbers);
             let square = numbers.iter().map(|n| i32::from(*n).pow(2)).sum::<i32>();
-            vectors.scales.push(1.0 / (square as f32).sqrt().max(1.0));
+            self.scales.push(1.0 / (square as f32).sqrt().max(1.0));
         }
-        Some(vectors)
     }
 
     pub fn has(&self, key: &Key) -> bool {
@@ -129,6 +141,14 @@ impl Vectors {
             pieces.par_iter().filter_map(compare).collect()
         }
     }
+}
+
+fn read_from(path: &str, start: u64) -> std::io::Result<Vec<u8>> {
+    let mut file = File::open(path)?;
+    file.seek(SeekFrom::Start(start))?;
+    let mut data = Vec::new();
+    file.read_to_end(&mut data)?;
+    Ok(data)
 }
 
 fn multiply(a: &[i8], b: &[i8]) -> i32 {

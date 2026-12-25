@@ -113,6 +113,7 @@ pub fn run_unread(call: &Call) -> Result<Reply> {
         .collect();
     Ok(Reply::new()
         .with("total", unread.total)
+        .with("known", unread.known)
         .with("pieces", pieces))
 }
 

@@ -295,32 +295,32 @@
         "vscode-snapshots.semanticSearch.enabled": {
           "type": "boolean",
           "default": true,
-          "description": "Enable semantic code search across snapshots. Requires a Gemini API key and a Pinecone API key; there is no offline mode, so indexing prompts for a missing key and fails if you decline."
+          "description": "Search the code of all snapshots. This works on this computer and needs no account or key. With a Gemini API key, which is optional, search also goes by meaning, and code from your snapshots is sent to Google for that."
         },
         "vscode-snapshots.semanticSearch.chunkSize": {
           "type": "number",
           "default": 200,
-          "description": "Maximum lines per code chunk"
+          "description": "Most lines in one chunk, for the commands that split code into chunks. Search does not use this."
         },
         "vscode-snapshots.semanticSearch.chunkOverlap": {
           "type": "number",
           "default": 50,
-          "description": "Overlap between adjacent chunks in lines, clamped to chunkSize minus 5"
+          "description": "Lines that neighbouring chunks have in common, at most chunkSize minus 5. Search does not use this."
         },
         "vscode-snapshots.semanticSearch.autoIndex": {
           "type": "boolean",
           "default": false,
-          "description": "Automatically index snapshots in the background"
+          "description": "Prepare every new snapshot for search in the background. With a Gemini API key this sends new code to Google without asking."
         },
         "vscode-snapshots.semanticSearch.embedding.model": {
           "type": "string",
           "default": "gemini-embedding-2",
-          "description": "Embedding model id used for indexing and search. Google retires model ids on a published schedule; if indexing starts failing, check https://ai.google.dev/gemini-api/docs/deprecations and update this value."
+          "description": "Gemini model that reads the code. Only used with a Gemini API key. After a change it reads all code again. Google retires models on a schedule: https://ai.google.dev/gemini-api/docs/deprecations"
         },
         "vscode-snapshots.semanticSearch.embedding.dimension": {
           "type": "number",
-          "default": 3072,
-          "description": "Embedding vector dimension. Must match the dimension the vector index was created with; changing it requires clearing and rebuilding the index."
+          "default": 768,
+          "description": "How many numbers the model describes a piece of code with. More take more space and time and hardly find more. After a change it reads all code again."
         }
       }
     },
@@ -656,7 +656,7 @@
   "devDependencies": {
     "@types/jest": "^29.0.0",
     "@types/mocha": "^10.0.10",
-    "@types/node": "14.x",
+    "@types/node": "^18.19.130",
     "@types/vscode": "1.85.0",
     "@typescript-eslint/eslint-plugin": "^5.0.0",
     "@typescript-eslint/parser": "^5.0.0",
@@ -676,9 +676,6 @@
     "vsce": "^2.15.0"
   },
   "dependencies": {
-    "@google/genai": "^0.10.0",
-    "@google/generative-ai": "^0.24.0",
-    "@pinecone-database/pinecone": "^5.1.2",
     "java-parser": "^2.3.3",
     "minimatch": "^10.0.1"
   }

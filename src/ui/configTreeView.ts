@@ -98,14 +98,8 @@ export class ConfigTreeDataProvider
     },
     // API key configurations
     {
-      key: 'pineconeApiKey',
-      label: 'Pinecone API Key',
-      type: 'api-key',
-      section: 'API Keys',
-    },
-    {
       key: 'geminiApiKey',
-      label: 'Gemini API Key',
+      label: 'Gemini API Key (optional)',
       type: 'api-key',
       section: 'API Keys',
     },
@@ -189,21 +183,7 @@ export class ConfigTreeDataProvider
               if (str === undefined) return;
 
               try {
-                if (key === 'pineconeApiKey') {
-                  await this.credentialsManager.setFPineconeApiKey(str);
-                  vscode.window.showInformationMessage(
-                    'Pinecone API key updated successfully. Reinitializing services...',
-                  );
-                  // Reinitialize vector database service for indexing
-                  await this.reinitializeServices('pinecone');
-                } else if (key === 'geminiApiKey') {
-                  await this.credentialsManager.setGeminiApiKey(str);
-                  vscode.window.showInformationMessage(
-                    'Gemini API key updated successfully. Reinitializing services...',
-                  );
-                  // Reinitialize embedding service for semantic search
-                  await this.reinitializeServices('gemini');
-                }
+                await this.credentialsManager.setGeminiApiKey(str);
                 // No need to update config since we store in SecretStorage
                 this.refresh();
                 return;
@@ -224,97 +204,6 @@ export class ConfigTreeDataProvider
 
   refresh(): void {
     this._onDidChangeTreeData.fire(undefined);
-  }
-
-  /**
-   * Reinitialize services when API keys are updated
-   * @param keyType The type of API key that was updated ('pinecone' or 'gemini')
-   */
-  /**
-   * Reinitialize services when API keys are updated
-   * @param keyType The type of API key that was updated ('pinecone' or 'gemini')
-   */
-  async reinitializeServices(keyType: 'pinecone' | 'gemini'): Promise<void> {
-    try {
-      // Get services registered in the extension context
-      const vectorDbService = this.context.globalState.get(
-        'vectorDatabaseService',
-      ) as {
-        initialize?: (force?: boolean) => Promise<void>;
-      };
-      const embeddingService = this.context.globalState.get(
-        'embeddingService',
-      ) as {
-        initialize?: (force?: boolean) => Promise<void>;
-      };
-      const indexingService = this.context.globalState.get(
-        'indexingService',
-      ) as {
-        initialize?: (force?: boolean) => Promise<void>;
-      };
-
-      if (keyType === 'pinecone') {
-        // Reinitialize vector database service (for indexing)
-        if (
-          vectorDbService &&
-          typeof vectorDbService.initialize === 'function'
-        ) {
-          try {
-            await vectorDbService.initialize(true); // Force reinitialization
-            vscode.window.showInformationMessage(
-              'Vector database service reinitialized with new API key',
-            );
-          } catch (e) {
-            console.error('Failed to reinitialize vector database service:', e);
-          }
-        }
-
-        // Also reinitialize indexing service if available
-        if (
-          indexingService &&
-          typeof indexingService.initialize === 'function'
-        ) {
-          try {
-            await indexingService.initialize(true);
-            vscode.window.showInformationMessage(
-              'Indexing service reinitialized with new API key',
-            );
-          } catch (e) {
-            console.error('Failed to reinitialize indexing service:', e);
-          }
-        }
-      } else if (keyType === 'gemini') {
-        // Reinitialize embedding service (for semantic search)
-        if (
-          embeddingService &&
-          typeof embeddingService.initialize === 'function'
-        ) {
-          try {
-            await embeddingService.initialize(true); // Force reinitialization
-            vscode.window.showInformationMessage(
-              'Embedding service reinitialized with new API key',
-            );
-          } catch (e) {
-            console.error('Failed to reinitialize embedding service:', e);
-          }
-        }
-      }
-
-      // Notice about potential restart requirement
-      vscode.window
-        .showInformationMessage(
-          'API key updated. Some services may require a restart to fully apply changes.',
-          'Restart Now',
-        )
-        .then((selection) => {
-          if (selection === 'Restart Now') {
-            vscode.commands.executeCommand('workbench.action.reloadWindow');
-          }
-        });
-    } catch (error) {
-      vscode.window.showErrorMessage(`Error reinitializing services: ${error}`);
-      console.error('Error reinitializing services:', error);
-    }
   }
 
   getTreeItem(element: ConfigTreeItem): vscode.TreeItem {
@@ -384,13 +273,8 @@ export class ConfigTreeDataProvider
       let value = '';
 
       if (item.type === 'api-key') {
-        if (item.key === 'pineconeApiKey') {
-          const key = await this.credentialsManager.getPineconeApiKey();
-          value = key ? '●●●●●●●●●●●●' : 'Not set';
-        } else if (item.key === 'geminiApiKey') {
-          const key = await this.credentialsManager.getGeminiApiKey();
-          value = key ? '●●●●●●●●●●●●' : 'Not set';
-        }
+        const key = await this.credentialsManager.getGeminiApiKey();
+        value = key ? '●●●●●●●●●●●●' : 'Not set';
       } else if (item.type === 'json') {
         // An array rendered with String() is "[object Object]".
         const raw = config.get<unknown[]>(item.key);

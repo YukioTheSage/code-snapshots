@@ -26,8 +26,8 @@ Groups, each with its own --help:
   utility, util                        Check or export a snapshot
   diagnostics, diag                    Health checks and logs
   store                                The folder all snapshots are kept in
-  search                               Search in snapshots (needs VS Code)
-  search-enhanced, se                  Search in snapshots, with more detail (needs VS Code)
+  search                               Search in snapshots
+  search-enhanced, se                  Search in snapshots, with more detail
   analyze, an                          Analyse code (needs VS Code)
   chunk, ch                            Split code into parts (needs VS Code)
 
@@ -782,7 +782,7 @@ Search by meaning
 
 Options:
   -l, --limit <number>       Limit results (default 20)
-  -t, --threshold <number>   Lowest score, from 0 to 1 (default 0.65)
+  -t, --threshold <number>   Lowest score, from 0 to 1
   --snapshots <text>         Only these comma-separated snapshot ids
   --languages <text>         Only these comma-separated languages
   -m, --mode <text>          semantic, behavioral, pattern or hybrid (default semantic)
@@ -811,7 +811,7 @@ Search by what code does
 
 Options:
   -l, --limit <number>       Limit results (default 20)
-  -t, --threshold <number>   Lowest score, from 0 to 1 (default 0.6)
+  -t, --threshold <number>   Lowest score, from 0 to 1
   --snapshots <text>         Only these comma-separated snapshot ids
   --languages <text>         Only these comma-separated languages
   --no-relationships         Leave out related code
@@ -834,7 +834,7 @@ Search for a design pattern
 
 Options:
   -l, --limit <number>       Limit results (default 15)
-  -t, --threshold <number>   Lowest score, from 0 to 1 (default 0.7)
+  -t, --threshold <number>   Lowest score, from 0 to 1
   --snapshots <text>         Only these comma-separated snapshot ids
   --languages <text>         Only these comma-separated languages
   -c, --context <number>     Lines to show around a result (default 8)
@@ -869,8 +869,8 @@ Prepare snapshots for search
 Options:
   --all                      Every snapshot (the default)
   --snapshots <text>         Only these comma-separated snapshot ids
-  --force                    Also those that are ready
-  --purge                    Remove what is there first
+  --force                    Has no effect any more
+  --purge                    Has no effect any more
 ```
 
 ## search-enhanced
@@ -884,7 +884,7 @@ Search by meaning
 
 Options:
   -l, --limit <number>       Limit results (default 20)
-  -t, --threshold <number>   Lowest score, from 0 to 1 (default 0.65)
+  -t, --threshold <number>   Lowest score, from 0 to 1
   --snapshots <text>         Only these comma-separated snapshot ids
   --languages <text>         Only these comma-separated languages
   -m, --mode <text>          semantic, behavioral, pattern or hybrid (default semantic)
@@ -913,7 +913,7 @@ Search by what code does
 
 Options:
   -l, --limit <number>       Limit results (default 20)
-  -t, --threshold <number>   Lowest score, from 0 to 1 (default 0.6)
+  -t, --threshold <number>   Lowest score, from 0 to 1
   --snapshots <text>         Only these comma-separated snapshot ids
   --languages <text>         Only these comma-separated languages
   --no-relationships         Leave out related code
@@ -929,7 +929,7 @@ Search for a design pattern
 
 Options:
   -l, --limit <number>       Limit results (default 15)
-  -t, --threshold <number>   Lowest score, from 0 to 1 (default 0.7)
+  -t, --threshold <number>   Lowest score, from 0 to 1
   --snapshots <text>         Only these comma-separated snapshot ids
   --languages <text>         Only these comma-separated languages
   -c, --context <number>     Lines to show around a result (default 8)

@@ -119,30 +119,13 @@ describe('the list of snapshots', () => {
     expect(asked(engine, 'getFileSpans')).toHaveLength(2);
   });
 
-  it('removes every snapshot that went away from the search index', async () => {
-    const engine = fakeEngine({}, [snapshot('a', 1), snapshot('b', 2)]);
-    const manager = await managerFor(engine);
-    const deleteSnapshotIndexing = jest
-      .fn()
-      .mockRejectedValueOnce(new Error('offline'))
-      .mockResolvedValue(undefined);
-    manager.setSemanticSearchService({ deleteSnapshotIndexing });
-    // By the limits, or by the command line: nobody told the extension.
-    engine.store.snapshots = [snapshot('c', 3)];
-    await manager.refresh();
-    expect(deleteSnapshotIndexing.mock.calls).toEqual([['a'], ['b']]);
-  });
-
-  it('does not take another store for deleted snapshots', async () => {
+  it('reads another store after the settings changed', async () => {
     const engine = fakeEngine({}, [snapshot('a', 1)]);
     const manager = await managerFor(engine);
-    const deleteSnapshotIndexing = jest.fn();
-    manager.setSemanticSearchService({ deleteSnapshotIndexing });
     engine.store.snapshots = [];
     await manager.reloadSettings();
     expect(engine.restart).toHaveBeenCalled();
     expect(manager.getSnapshots()).toEqual([]);
-    expect(deleteSnapshotIndexing).not.toHaveBeenCalled();
   });
 
   it('works without a folder, and says so when asked to do something', async () => {

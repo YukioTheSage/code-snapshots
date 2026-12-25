@@ -163,13 +163,11 @@ export async function activate(context: vscode.ExtensionContext) {
     const semanticSearchService = new SemanticSearchService(
       snapshotManager,
       credentialsManager,
-      context,
     );
     const semanticSearchWebview = new SemanticSearchWebview(
       context,
       semanticSearchService,
     );
-    snapshotManager.setSemanticSearchService(semanticSearchService);
     context.subscriptions.push(semanticSearchService);
 
     // Initialize Terminal API Service
@@ -193,16 +191,13 @@ export async function activate(context: vscode.ExtensionContext) {
     context.subscriptions.push(cliConnectorService);
     log('CliConnectorService initialized successfully');
 
-    const config = vscode.workspace.getConfiguration('vscode-snapshots');
-    const autoIndex = config.get<boolean>('semanticSearch.autoIndex', false);
-    if (autoIndex) {
-      // Use setTimeout to not block extension activation
-      setTimeout(() => {
-        semanticSearchService.indexAllSnapshots().catch((error) => {
-          log(`Auto-indexing error: ${error}`);
-        });
-      }, 10000); // Wait 10 seconds after extension activation
-    }
+    void credentialsManager.forgetUnusedKey();
+    // Later, so that it does not slow down the start.
+    const prepareSearch = setTimeout(
+      () => semanticSearchService.prepareInBackground(),
+      10_000,
+    );
+    context.subscriptions.push({ dispose: () => clearTimeout(prepareSearch) });
     // --- Notification logic moved to src/changeNotifier.ts ---
 
     // Create dependencies object - Explicitly type it

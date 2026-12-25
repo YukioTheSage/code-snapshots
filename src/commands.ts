@@ -2276,7 +2276,7 @@ function registerSemanticIndexCommand({
 
       if (!semanticSearchEnabled) {
         const enable = await vscode.window.showInformationMessage(
-          'Semantic search is disabled in settings. Would you like to enable it?',
+          'Search is turned off in the settings. Turn it on?',
           'Enable',
           'Cancel',
         );
@@ -2293,16 +2293,26 @@ function registerSemanticIndexCommand({
       }
 
       try {
-        await semanticSearchService.indexAllSnapshots();
+        const { snapshots } = await semanticSearchService.prepare();
+        vscode.window.setStatusBarMessage(
+          `${snapshots} snapshots are ready for search`,
+          5000,
+        );
       } catch (error) {
         // A user-initiated cancel is not a failure. The indexing run now stops
         // at a cancellation boundary instead of running to completion behind a
         // toast, so it reaches here as a CancellationError.
         if (isCancellationError(error)) {
-          vscode.window.showInformationMessage('Indexing cancelled');
+          vscode.window.showInformationMessage(
+            'Preparing search was cancelled',
+          );
           return;
         }
-        vscode.window.showErrorMessage(`Indexing failed: ${error}`);
+        vscode.window.showErrorMessage(
+          `Snapshots could not be prepared for search. ${
+            error instanceof Error ? error.message : error
+          }`,
+        );
       }
     },
   );
@@ -2331,7 +2341,7 @@ function registerSemanticSearchCommand({
       if (!semanticSearchEnabled) {
         vscode.window
           .showInformationMessage(
-            'Semantic search is disabled in settings. Would you like to enable it?',
+            'Search is turned off in the settings. Turn it on?',
             'Enable',
             'Cancel',
           )
@@ -2343,7 +2353,7 @@ function registerSemanticSearchCommand({
                 vscode.ConfigurationTarget.Global,
               );
               vscode.window.showInformationMessage(
-                'Semantic search enabled. Please run the search command again.',
+                'Search is turned on. Run the command again.',
               );
             }
           });

@@ -95,15 +95,6 @@ export interface ChangeSummary {
   deleted: number;
 }
 
-/**
- * The search index's purge hook. Kept structural so this module keeps no
- * compile-time dependency on semantic search, which is optional and fails
- * without credentials.
- */
-export interface SnapshotIndexPurgeTarget {
-  deleteSnapshotIndexing?(id: string): Promise<void>;
-}
-
 /** How many snapshots' file lists are kept in memory. */
 const FILE_LISTS_KEPT = 8;
 
@@ -159,7 +150,6 @@ export class SnapshotManager implements vscode.Disposable {
   private fileLists = new Map<string, Promise<SnapshotFiles>>();
   private fileSpans?: Promise<FileSpans>;
   private damagedFiles: Record<string, string[]> = {};
-  private semanticSearchService?: SnapshotIndexPurgeTarget;
   private refreshing: Promise<void> = Promise.resolve();
   private storeWatcher?: vscode.Disposable;
   private storeEventTimer?: NodeJS.Timeout;
@@ -271,7 +261,6 @@ export class SnapshotManager implements vscode.Disposable {
     for (const { id } of before) {
       if (!present.has(id)) {
         this.fileLists.delete(id);
-        await this.purgeFromSearch(id);
       }
     }
   }
@@ -587,28 +576,6 @@ export class SnapshotManager implements vscode.Disposable {
     await this.refreshAfterChange();
     vscode.window.showInformationMessage(`Snapshot "${name}" deleted.`);
     return true;
-  }
-
-  // ---- Search ----
-
-  /**
-   * Inject the search index's purge hook. A typed call keeps a rename from
-   * silently breaking the only path that removes deleted snapshots from search.
-   */
-  public setSemanticSearchService(
-    service: SnapshotIndexPurgeTarget | undefined,
-  ): void {
-    this.semanticSearchService = service;
-  }
-
-  private async purgeFromSearch(snapshotId: string): Promise<void> {
-    try {
-      await this.semanticSearchService?.deleteSnapshotIndexing?.(snapshotId);
-    } catch (error) {
-      log(
-        `Purge: failed to remove search index entries for ${snapshotId}: ${error}`,
-      );
-    }
   }
 
   // ---- Restoring ----

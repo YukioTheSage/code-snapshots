@@ -89,16 +89,28 @@ changes one. They are in `.vscode/codelapse.json`, which the extension reads too
 What is left out of snapshots is in `.snapshotignore`, or in `.gitignore` if there
 is no such file.
 
+## Search
+
+```sh
+codelapse search query "where are old sessions removed"
+codelapse search query computeTotal --languages typescript --limit 5
+```
+
+This finds code in all snapshots, also code that was deleted later, which has
+`isGone`. It works on your computer without an account or a key. `startLine` and
+`endLine` count from 1.
+
+If VS Code is open on the same folder, the extension answers and adds more about
+each result. If you gave it a Gemini API key and let the model read your
+snapshots, search also goes by meaning, and your question is sent to Google.
+`search index` sends code there too, if there is a key.
+
 ## Commands that need VS Code
 
-Search, analysis and chunks are answered by the extension, so they need VS Code
-to be open on the same folder: `search`, `search-enhanced`, `analyze`, `chunk`,
-`workspace state` and `workspace files`. All others work without it.
-
-> **Search is experimental and sends code to other services.** Indexing sends
-> code to Gemini, and keeps the result with file paths in Pinecone. It needs an
-> API key for both, which may cost money. Do not use it for code that must stay
-> private.
+Analysis and chunks are answered by the extension, so they need VS Code to be
+open on the same folder: `analyze`, `chunk`, `workspace state` and `workspace
+files`. So do the options of `search` that judge code, such as `--quality-min`.
+All others work without it.
 
 ## Coming from version 2
 

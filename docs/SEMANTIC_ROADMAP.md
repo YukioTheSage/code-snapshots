@@ -1,3 +1,5 @@
+> **This plan is history.** Search now runs in the CodeLapse program on your own computer. Pinecone is gone, and Gemini is optional. See the [User Guide](USER_GUIDE.md#using-semantic-search).
+
 # CodeLapse Semantic Search Implementation Roadmap
 
 > ⚠️ **CRITICAL SECURITY WARNING - EXPERIMENTAL FEATURE**: 

@@ -4,9 +4,9 @@
 //
 // --dir is a folder made by native/codelapse/bench/commands.mjs, and
 // CODELAPSE_BIN can name the program. Every checkout is bundled and measured in
-// a process of its own. The AI service and the vector store are replaced with
-// ones that answer after --latency ms, and are only measured with --index <how
-// many snapshots>. Times are medians in ms.
+// a process of its own. Search is only measured with --index <how many
+// snapshots>. The AI service is replaced with one that answers after --latency
+// ms. Times are medians in ms.
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
@@ -56,7 +56,6 @@ async function compare() {
       'snapshotManager',
       'editorDecorator',
       'ui/treeView',
-      'services/codeChunker',
       'services/semanticSearchService',
     ];
     await build({
@@ -229,70 +228,49 @@ async function measure(out) {
   process.exit(0);
 
   async function measureSearch() {
-    const chunker = new parts.CodeChunker();
-    await time('split a file of 5,000 lines', () =>
-      chunker.chunkFile('a.ts', text(5000, 7).join('\n'), 'id'),
-    );
-    await time(
-      'split a minified file of 20 KB',
-      () => chunker.chunkFile('a.min.js', 'var a=b+1;'.repeat(2000), 'id'),
-      1,
-    );
-
-    // Search, with stand-ins for the two services.
-    const service = new parts.SemanticSearchService(
-      manager,
-      { hasCredentials: async () => true },
-      { workspaceState: { get: (_, fallback) => fallback, update: wait } },
-    );
+    // With a stand-in for the AI service.
     let asked = 0;
     let texts = 0;
-    let stored = [];
-    const vector = Array.from({ length: 3072 }, (_, i) => Math.sin(i));
-    service.embeddingService.aiClient = {
-      models: {
-        embedContent: async ({ contents }) => {
-          asked += 1;
-          texts += contents.length;
-          await wait(latency);
-          return { embeddings: contents.map(() => ({ values: [...vector] })) };
-        },
-      },
-    };
-    service.vectorDatabaseService.pineconeClient = {};
-    service.vectorDatabaseService.index = {
-      upsert: async (batch) => {
-        stored.push(...batch.map(({ id, metadata }) => ({ id, metadata })));
-        await wait(latency);
-      },
-      deleteMany: () => wait(latency),
-      query: async ({ topK }) => {
-        await wait(latency);
-        const step = Math.max(1, Math.floor(stored.length / topK));
+    global.fetch = async (_, { body }) => {
+      const { requests } = JSON.parse(body);
+      await wait(latency);
+      asked += 1;
+      const embeddings = requests.map(({ outputDimensionality }) => {
+        texts += 1;
         return {
-          matches: stored
-            .filter((_, i) => i % step === 0)
-            .slice(0, topK)
-            .map((match, i) => ({ ...match, score: 0.99 - i / 1000 })),
+          values: Array.from({ length: outputDimensionality }, (_, i) =>
+            Math.sin(i * texts),
+          ),
         };
-      },
+      });
+      return new Response(JSON.stringify({ embeddings }));
     };
     const snapshotIds = manager
       .getSnapshots()
       .slice(-Number(values.index))
       .map((entry) => entry.id);
+    let key;
+    const service = new parts.SemanticSearchService(manager, {
+      getGeminiApiKey: async () => key,
+    });
+    const search = async (what) => {
+      await time(what, (i) =>
+        service.searchCode({ query: `find the code ${i}`, limit: 20 }),
+      );
+      await time(`${what}, with details`, (i) =>
+        service.searchCodeEnhanced({ query: `find the code ${i}`, limit: 20 }),
+      );
+    };
     await time(
-      `index ${snapshotIds.length} snapshots`,
-      () => service.indexAllSnapshots({ snapshotIds }),
+      `prepare ${snapshotIds.length} snapshots`,
+      () => service.prepare(snapshotIds),
       1,
     );
+    await search('search by words');
+    key = 'key';
+    await time('let the AI model read', () => service.prepare(snapshotIds), 1);
     note('  requests to the AI service', asked);
     note('  texts sent to it', texts);
-    await time('search', (i) =>
-      service.searchCode({ query: `find the code ${i}`, limit: 20 }),
-    );
-    await time('search with ranking', (i) =>
-      service.searchCodeEnhanced({ query: `find the code ${i}`, limit: 20 }),
-    );
+    await search('search by meaning');
   }
 }
