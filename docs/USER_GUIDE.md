@@ -154,12 +154,12 @@ Find code across all snapshots using natural language queries:
 
 **Clean Up Old Snapshots**:
 1. Right-click unwanted snapshots → "Delete"
-2. Adjust `maxSnapshots` setting to automatically limit history size
+2. CodeLapse keeps 1,000 snapshots and deletes the oldest ones above that. Change `maxSnapshots` for another limit
 3. Use date filters to focus on recent work
 
 **Bulk Operations**:
 - Filter by date range, then delete multiple old snapshots
-- Favorites help you find snapshots, but do not exempt them from automatic retention. Export or otherwise preserve snapshots you must keep.
+- Favorites are never deleted by the automatic limits. Mark the snapshots you must keep
 
 ### Setting Up Automation
 
@@ -235,7 +235,7 @@ The Explorer has three main sections (tree views):
 
 Within the snapshot views:
 
-- **Grouping**: Snapshots are grouped by relative time (Today, Yesterday, This Week, etc.). Groups are collapsible.
+- **Grouping**: Snapshots are grouped by relative time (Today, Yesterday, This Week, Last Week), and by month before that. Groups are collapsible.
 - **Snapshot Items**:
 - Label shows the **time** the snapshot was taken (e.g., `05:40:00`).
 - Favorite snapshots are prefixed with a **star** (`$(star-full)`).
@@ -620,7 +620,7 @@ Configure via VS Code Settings (`Ctrl+,`) or through the Settings view in the Sn
 | Setting                                            | Description                                                      | Default      |
 | :------------------------------------------------- | :--------------------------------------------------------------- | :----------- |
 | `vscode-snapshots.snapshotLocation`                | Storage path relative to workspace root                          | `.snapshots` |
-| `vscode-snapshots.maxSnapshots`                    | Max number of snapshots to keep (oldest are deleted)             | 50           |
+| `vscode-snapshots.maxSnapshots`                    | Max number of snapshots to keep (oldest go, favorites stay)      | 1000         |
 | `vscode-snapshots.maxSnapshotStoreBytes`           | Maximum bytes the snapshot store may occupy (0 = no limit)       | 0            |
 | `vscode-snapshots.autoSnapshotInterval`            | Minutes between time-based auto-snapshots (0=disable)            | 0            |
 | `vscode-snapshots.autoSnapshot.rules`              | Array of rules for rule-based auto-snapshots                     | `[]`         |
@@ -693,14 +693,13 @@ Configure via VS Code Settings (`Ctrl+,`) or through the Settings view in the Sn
    .git/
    *.log
    ```
-3. **Limit Max Snapshots**: Reduce `maxSnapshots` setting to 20-30 for better performance
+3. **Ignore Large Changing Files**: Databases, videos and build results are stored whole each time they change. The number of snapshots hardly matters for speed
 4. **Check Disk Space**: Ensure adequate free space in workspace directory
 5. **Monitor File Count**: Projects with >10,000 files may need selective snapshots
 
 **Example Configuration**:
 ```json
 {
-  "vscode-snapshots.maxSnapshots": 25,
   "vscode-snapshots.showOnlyChangedFiles": true
 }
 ```
@@ -709,11 +708,9 @@ Configure via VS Code Settings (`Ctrl+,`) or through the Settings view in the Sn
 **Symptoms**: VS Code becomes slow or unresponsive when using CodeLapse
 
 **Solutions**:
-1. **Reduce Snapshot History**: Lower `maxSnapshots` setting
-2. **Use Selective Snapshots**: Only snapshot files you're actively working on
-3. **Clear Old Snapshots**: Manually delete old snapshots you no longer need
-4. **Restart VS Code**: Restart periodically to clear memory
-5. **Check Extension Conflicts**: Disable other extensions temporarily to identify conflicts
+1. **Use Selective Snapshots**: Only snapshot files you're actively working on
+2. **Restart VS Code**: Restart periodically to clear memory
+3. **Check Extension Conflicts**: Disable other extensions temporarily to identify conflicts
 
 ### Configuration Issues
 
@@ -731,7 +728,7 @@ Configure via VS Code Settings (`Ctrl+,`) or through the Settings view in the Sn
 ```json
 {
   "vscode-snapshots.autoSnapshotInterval": 30,
-  "vscode-snapshots.maxSnapshots": 50,
+  "vscode-snapshots.maxSnapshots": 500,
   "vscode-snapshots.autoSnapshot.rules": [
     {
       "pattern": "src/**/*.ts",
@@ -825,7 +822,6 @@ examples can be added to workspace or user `settings.json`.
 **Basic Setup for Web Development**:
 ```json
 {
-  "vscode-snapshots.maxSnapshots": 30,
   "vscode-snapshots.autoSnapshotInterval": 20,
   "vscode-snapshots.autoSnapshot.rules": [
     {
@@ -843,7 +839,6 @@ examples can be added to workspace or user `settings.json`.
 **Performance-Optimized Setup**:
 ```json
 {
-  "vscode-snapshots.maxSnapshots": 20,
   "vscode-snapshots.showOnlyChangedFiles": true,
   "vscode-snapshots.autoSnapshotInterval": 0,
   "vscode-snapshots.verboseLogging": false

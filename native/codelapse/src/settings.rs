@@ -55,7 +55,7 @@ impl Setting {
 /// A group comes before what is in it.
 pub static SETTINGS: &[Setting] = &[
     setting("snapshotLocation", Kind::Text, r#"".snapshots""#, 1).or("CODELAPSE_SNAPSHOT_LOCATION"),
-    setting("maxSnapshots", Kind::Number, "50", 1).or("CODELAPSE_MAX_SNAPSHOTS"),
+    setting("maxSnapshots", Kind::Number, "1000", 1).or("CODELAPSE_MAX_SNAPSHOTS"),
     setting("maxSnapshotStoreBytes", Kind::Number, "0", 0),
     setting("maxFileBytes", Kind::Number, "104857600", 0),
     setting("autoSnapshot", Kind::Group, r#"{"rules":[]}"#, 0),

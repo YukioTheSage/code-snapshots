@@ -68,6 +68,47 @@ test('api: a snapshot from start to end', (t) => {
   assert.equal(api(w, 'getStatus').totalSnapshots, 1);
 });
 
+test('api: change counts and file spans agree with the lists', (t) => {
+  const w = workspace(t);
+  w.write('a.txt', 'a');
+  w.write('dir/b.txt', 'b');
+  w.write('dir/deep/c.txt', 'c');
+  const ids = [w.create()];
+  w.write('a.txt', 'a2');
+  w.remove('dir/deep');
+  w.write('dir/deep', 'a file now');
+  ids.push(w.create());
+  const part = w.create('part', '--files', 'a.txt');
+  w.remove('dir');
+  w.write('dir/deep/c.txt', 'c');
+  ids.push(w.create());
+  const all = [...ids, part];
+
+  const { counts } = api(w, 'getChangeCounts');
+  assert.equal(Object.keys(counts).length, 4);
+  for (const id of all) {
+    const { added, modified, deleted } = api(w, 'getSnapshotChanges', { id });
+    assert.deepEqual(counts[id], {
+      added: added.length,
+      modified: modified.length,
+      deleted: deleted.length,
+    });
+  }
+  const some = api(w, 'getChangeCounts', { ids: [part, 'unknown'] }).counts;
+  assert.deepEqual(some, { [part]: counts[part] });
+  assert.deepEqual(api(w, 'getChangeCounts', { ids: [] }).counts, {});
+
+  const spans = api(w, 'getFileSpans');
+  assert.deepEqual(spans.ids, ids);
+  ids.forEach((id, i) => {
+    const listed = api(w, 'listSnapshotFiles', { id }).files;
+    const found = Object.keys(spans.files).filter((path) =>
+      spans.files[path].some(([from, to]) => from <= i && i <= to),
+    );
+    assert.deepEqual(found.sort(), listed.map(({ path }) => path).sort());
+  });
+});
+
 test('api: an empty choice of files restores nothing', (t) => {
   const w = workspace(t);
   w.write('a.txt', 'one\n');

@@ -108,7 +108,7 @@ function verify(w) {
 check('a restore stopped at any moment is undone', async (w, t) => {
   const pick = random(5);
   fill(w);
-  // A favorite, so that it outlives the usual limit of 50.
+  // A favorite, so that no limit deletes it.
   const good = w.create('good', '--favorite');
   const wanted = w.files();
   const count = { stopped: 0, undone: 0, finished: 0 };

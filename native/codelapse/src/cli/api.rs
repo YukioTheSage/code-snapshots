@@ -11,12 +11,15 @@ use super::commands::snapshots::run_preview;
 use super::extension;
 use super::show;
 use crate::diff::as_text;
-use crate::engine::Access;
-use crate::engine::compare::changes;
+use crate::engine::compare::{Counts, changes, count_changes, file_spans};
+use crate::engine::{Access, Snapshot};
 use crate::json::{self, Object, get_path};
 use crate::path;
+use crate::util::start_threads;
 use anyhow::{Context, Result, anyhow, bail};
+use rayon::prelude::*;
 use serde_json::{Value, json};
+use std::collections::HashSet;
 
 struct Method {
     name: &'static str,
@@ -216,6 +219,7 @@ static METHODS: &[Method] = &[
     Method::new("exportSnapshotFile", "files export").fields(&[arg(0, "snapshotId|id"), arg(1, "filePath"), arg(2, "outputPath"), option("format", "format"), option("metadata", "includeMetadata")]),
     Method::own("filterSnapshots", &FILTER).fields(&[option("tags", "filter.tags|filter.tag|tags|tag"), option("favorites", "filter.favorites|filter.favorite|filter.isFavorite|favorites|favorite|isFavorite"), option("since", "filter.dateRange.from|filter.dateRange.start|filter.startDate|filter.since|dateRange.from|dateRange.start|startDate|since"), option("until", "filter.dateRange.to|filter.dateRange.end|filter.endDate|filter.until|dateRange.to|dateRange.end|endDate|until"), option("search", "filter.searchText|filter.search|searchText|search"), option("files", "filter.files|filter.filePath|filter.file|files|filePath|file").all_when_empty(), option("branch", "filter.gitBranch|filter.branch|gitBranch|branch"), option("limit", "filter.limit|limit"), option("offset", "filter.offset|offset")]),
     Method::new("getAutoSnapshotRules", "rules list"),
+    Method::own("getChangeCounts", &COUNTS).fields(&[option("ids", "ids")]),
     Method::of_extension("getChunkContext"),
     Method::of_extension("getChunkDependencies"),
     Method::of_extension("getChunkMetadata"),
@@ -223,6 +227,7 @@ static METHODS: &[Method] = &[
     Method::new("getConfigSchema", "config list"),
     Method::of_extension("getCurrentState"),
     Method::new("getFileHistory", "files history").fields(&[arg(0, "filePath"), option("limit", "limit"), option("since", "since"), option("content", "includeContent"), option("sort-order", "sortOrder")]),
+    Method::own("getFileSpans", &SPANS),
     Method::new("getGitBranchInfo", "git info"),
     Method::new("getLogs", "diagnostics logs").fields(&[option("lines", "lines"), option("level", "level"), option("since", "since")]),
     Method::new("getPerformanceMetrics", "diagnostics performance").fields(&[option("history", "includeHistory"), option("time-range", "timeRange")]),
@@ -377,6 +382,8 @@ pub fn call_method(session: &Session, name: &str, data: &Value) -> Result<Outcom
 static FILTER: Command = Command::new("filterSnapshots", "", "", run_filter);
 static PREVIEW: Command = Command::new("previewRestore", "", "", run_preview);
 static CHANGES: Command = Command::new("getSnapshotChanges", "", "", run_changes);
+static COUNTS: Command = Command::new("getChangeCounts", "", "", run_counts);
+static SPANS: Command = Command::new("getFileSpans", "", "", run_spans);
 static FILE_TEXT: Command = Command::new("getSnapshotFileContent", "", "", run_file_text);
 static STREAM_LOGS: Command = Command::new("streamLogs", "", "", run_stream_logs);
 
@@ -384,6 +391,41 @@ fn run_changes(call: &Call) -> Result<Reply> {
     let store = call.open(Access::Read)?;
     let snapshot = store.find_snapshot(call.arg(0))?;
     Ok(Reply::new().with("changes", show::changes(changes(&store, snapshot)?)))
+}
+
+/// How many files changed with each snapshot, for all or the named ones. One
+/// that cannot be read gets an error in place of the numbers.
+fn run_counts(call: &Call) -> Result<Reply> {
+    let store = call.open(Access::Read)?;
+    let ids: HashSet<String> = call.list("ids").into_iter().collect();
+    let is_asked = |snapshot: &&Snapshot| !call.has("ids") || ids.contains(&snapshot.id);
+    let asked: Vec<_> = store.snapshots().iter().filter(is_asked).collect();
+    start_threads();
+    let count = |snapshot: &&Snapshot| {
+        let counts = match count_changes(&store, snapshot) {
+            Ok(Counts {
+                added,
+                modified,
+                deleted,
+            }) => json!({ "added": added, "modified": modified, "deleted": deleted }),
+            Err(err) => json!({ "error": format!("{err:#}") }),
+        };
+        (snapshot.id.clone(), counts)
+    };
+    let counts: Vec<_> = asked.par_iter().map(count).collect();
+    Ok(Reply::new().with("counts", Object::from_iter(counts)))
+}
+
+/// In which full snapshots each path has a file, as pairs of positions in the
+/// list of their ids. The snapshot a file went away with is included.
+fn run_spans(call: &Call) -> Result<Reply> {
+    let store = call.open(Access::Read)?;
+    let is_full = |snapshot: &&Snapshot| !snapshot.is_selective;
+    let full: Vec<_> = store.snapshots().iter().filter(is_full).collect();
+    let ids: Vec<_> = full.iter().map(|snapshot| snapshot.id.as_str()).collect();
+    Ok(Reply::new()
+        .with("ids", ids)
+        .with("files", json!(file_spans(&store, &full))))
 }
 
 /// Null when it is not there, or not text. getSnapshotFile returns any file.

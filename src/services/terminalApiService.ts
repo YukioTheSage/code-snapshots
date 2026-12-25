@@ -247,16 +247,11 @@ export class TerminalApiService implements TerminalApiInterface {
     }
 
     if (filter?.files && filter.files.length > 0) {
-      const wanted = filter.files;
-      const lists = await Promise.all(
-        filtered.map(({ id }) => this.snapshotManager.getSnapshotFiles(id)),
-      );
-      filtered = filtered.filter((_, index) =>
-        wanted.some((filePath) => {
-          const file = lists[index][filePath];
-          return file !== undefined && !file.deleted;
-        }),
-      );
+      const { snapshots: found } = await this.snapshotManager.ask<{
+        snapshots: Snapshot[];
+      }>('filterSnapshots', { files: filter.files });
+      const ids = new Set(found.map(({ id }) => id));
+      filtered = filtered.filter(({ id }) => ids.has(id));
     }
 
     if (filter?.gitBranch) {

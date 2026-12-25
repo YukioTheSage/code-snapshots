@@ -107,6 +107,15 @@ export interface SnapshotIndexPurgeTarget {
 /** How many snapshots' file lists are kept in memory. */
 const FILE_LISTS_KEPT = 8;
 
+/**
+ * In which full snapshots each path has a file: from which to which position in
+ * ids. The snapshot that a file went away with is included.
+ */
+interface FileSpans {
+  ids: string[];
+  files: Record<string, [from: number, to: number][]>;
+}
+
 /** Changes by the command line come as several file events. */
 const STORE_EVENT_DELAY_MS = 150;
 
@@ -138,6 +147,7 @@ export class SnapshotManager implements vscode.Disposable {
   private activeSnapshotId: string | null = null;
   private summaries = new Map<string, ChangeSummary>();
   private fileLists = new Map<string, Promise<SnapshotFiles>>();
+  private fileSpans?: Promise<FileSpans>;
   private damagedFiles: Record<string, string[]> = {};
   private semanticSearchService?: SnapshotIndexPurgeTarget;
   private refreshing: Promise<void> = Promise.resolve();
@@ -214,35 +224,35 @@ export class SnapshotManager implements vscode.Disposable {
       `${list[index - 1]?.id} ${list[index].id}`;
     const pairsBefore = new Set(before.map((_, index) => pair(before, index)));
     const summaries = new Map<string, ChangeSummary>();
-    await Promise.all(
-      snapshots.map(async ({ id }, index) => {
-        const known = this.summaries.get(id);
-        if (known && pairsBefore.has(pair(snapshots, index))) {
-          summaries.set(id, known);
-          return;
-        }
+    const unknown: string[] = [];
+    snapshots.forEach(({ id }, index) => {
+      const known = this.summaries.get(id);
+      if (known && pairsBefore.has(pair(snapshots, index))) {
+        summaries.set(id, known);
+      } else {
+        unknown.push(id);
         this.fileLists.delete(id);
-        try {
-          const { added, modified, deleted } = await this.ask<{
-            added: string[];
-            modified: string[];
-            deleted: string[];
-          }>('getSnapshotChanges', { id });
-          summaries.set(id, {
-            added: added.length,
-            modified: modified.length,
-            deleted: deleted.length,
-          });
-        } catch (error) {
+      }
+    });
+    if (unknown.length > 0) {
+      // One question for all of them, because there can be a thousand.
+      const { counts } = await this.ask<{
+        counts: Record<string, ChangeSummary | { error: string }>;
+      }>('getChangeCounts', { ids: unknown });
+      for (const [id, count] of Object.entries(counts)) {
+        if ('error' in count) {
           // A damaged snapshot must not hide the others.
-          log(`Could not compare snapshot ${id}: ${describe(error)}`);
+          log(`Could not compare snapshot ${id}: ${count.error}`);
+        } else {
+          summaries.set(id, count);
         }
-      }),
-    );
+      }
+    }
 
     this.snapshots = snapshots;
     this.activeSnapshotId = active;
     this.summaries = summaries;
+    this.fileSpans = undefined;
     this._onDidChangeSnapshots.fire();
 
     // Deleted here, by the limits, or by the command line.
@@ -353,6 +363,37 @@ export class SnapshotManager implements vscode.Disposable {
   /** How many files changed since the snapshot before it. */
   public getSnapshotChangeSummary(snapshotId: string): ChangeSummary {
     return this.summaries.get(snapshotId) ?? NO_CHANGES;
+  }
+
+  /**
+   * The ids of the full snapshots with a file that matches. A file that went
+   * away with a snapshot counts for it too.
+   */
+  public async findSnapshotsWithFile(
+    matches: (file: string) => boolean,
+  ): Promise<Set<string>> {
+    const asked = (this.fileSpans ??= this.ask<FileSpans>('getFileSpans'));
+    let spans: FileSpans;
+    try {
+      spans = await asked;
+    } catch (error) {
+      if (this.fileSpans === asked) {
+        this.fileSpans = undefined;
+      }
+      throw error;
+    }
+    const found = new Set<string>();
+    for (const [file, ranges] of Object.entries(spans.files)) {
+      if (found.size === spans.ids.length) {
+        break;
+      }
+      if (matches(file)) {
+        for (const [from, to] of ranges) {
+          spans.ids.slice(from, to + 1).forEach((id) => found.add(id));
+        }
+      }
+    }
+    return found;
   }
 
   /** The files of a snapshot, and the ones that went away with it. */

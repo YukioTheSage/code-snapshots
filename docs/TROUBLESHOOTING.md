@@ -235,8 +235,8 @@ codelapse --version
 
 **Solutions**:
 1. **Snapshot Cleanup**:
-   - Reduce `maxSnapshots` setting (default: 50)
-   - Delete old/unnecessary snapshots manually
+   - The number of snapshots (default limit: 1,000) hardly matters for speed
+   - Look for large files that change often, and ignore them
    - Check total snapshot storage size
 
 2. **File Exclusions**:
@@ -658,7 +658,7 @@ If security concerns outweigh benefits, completely disable semantic search:
    ```
 
 2. **Cleanup Strategies**:
-   - Reduce `maxSnapshots` setting
+   - Set a size limit with `maxSnapshotStoreBytes`, or reduce `maxSnapshots`
    - Delete old snapshots manually
    - Move workspace to drive with more space
 

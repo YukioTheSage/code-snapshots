@@ -21,7 +21,7 @@ export function fakeEngine(
   const known: Record<string, Answer> = {
     getSnapshots: () => store.snapshots.map((snapshot) => ({ ...snapshot })),
     getStatus: () => ({ currentSnapshot: store.current }),
-    getSnapshotChanges: { added: [], modified: [], deleted: [] },
+    getChangeCounts: { counts: {} },
     ...answers,
   };
   return {

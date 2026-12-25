@@ -88,6 +88,7 @@ extension answers in the same folder.
 | `exportSnapshotFile` | `files export` | **snapshotId**, **filePath**, **outputPath**, format, includeMetadata |
 | `filterSnapshots` |  | tags, favorites, startDate, endDate, searchText, files, gitBranch, limit, offset |
 | `getAutoSnapshotRules` | `rules list` |  |
+| `getChangeCounts` |  | ids |
 | `getChunkContext` |  | Answered by VS Code |
 | `getChunkDependencies` |  | Answered by VS Code |
 | `getChunkMetadata` |  | Answered by VS Code |
@@ -95,6 +96,7 @@ extension answers in the same folder.
 | `getConfigSchema` | `config list` |  |
 | `getCurrentState` |  | Answered by VS Code |
 | `getFileHistory` | `files history` | **filePath**, limit, since, includeContent, sortOrder |
+| `getFileSpans` |  |  |
 | `getGitBranchInfo` | `git info` |  |
 | `getLogs` | `diagnostics logs` | lines, level, since |
 | `getPerformanceMetrics` | `diagnostics performance` | includeHistory, timeRange |

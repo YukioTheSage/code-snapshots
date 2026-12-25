@@ -62,7 +62,8 @@ export function formatTreeDescription(parts: {
 }
 
 /**
- * Determines the relative date group (Today, Yesterday, etc.) for a timestamp.
+ * Determines the date group for a timestamp: Today, Yesterday, This Week, Last
+ * Week, or the month.
  * @param timestamp The timestamp to group.
  * @returns The name of the date group.
  */
@@ -86,12 +87,17 @@ function getRelativeDateGroup(timestamp: number): string {
   } else if (snapshotDate >= lastWeekStart) {
     return 'Last Week';
   } else {
-    return 'Older';
+    return snapshotDate.toLocaleDateString([], {
+      month: 'long',
+      year: 'numeric',
+    });
   }
 }
 
-// Define the order of groups for display
-const GROUP_ORDER = ['Today', 'Yesterday', 'This Week', 'Last Week', 'Older'];
+/** Whether the name of a snapshot's group already says which day it is from. */
+function isGroupedByDay(timestamp: number): boolean {
+  return ['Today', 'Yesterday'].includes(getRelativeDateGroup(timestamp));
+}
 
 /**
  * A non-interactive row explaining an empty view.
@@ -396,37 +402,20 @@ export class SnapshotTreeDataProvider
       : '';
   }
 
-  /**
-   * Checks if a snapshot contains files matching the current file pattern filter for this view.
-   * @param snapshot The snapshot to check.
-   * @returns True if the snapshot matches the file pattern, false otherwise.
-   */
-  private async snapshotMatchesFilePattern(
-    snapshot: Snapshot,
-  ): Promise<boolean> {
-    const pattern = this.filterFilePattern;
-    if (!pattern) {
-      return true;
-    }
-
-    // For selective snapshots, check only the selected files list
-    if (snapshot.isSelective && snapshot.selectedFiles) {
-      return snapshot.selectedFiles.some((filePath) =>
-        this.pathMatchesPattern(filePath, pattern),
-      );
-    }
-
-    // For regular (non-selective) snapshots, check all files tracked in the snapshot
-    // This includes files that went away with it
-    try {
-      const files = await this.snapshotManager.getSnapshotFiles(snapshot.id);
-      return Object.keys(files).some((filePath) =>
-        this.pathMatchesPattern(filePath, pattern),
-      );
-    } catch (error) {
-      log(`Could not read the files of snapshot ${snapshot.id}: ${error}`);
-      return false;
-    }
+  /** The snapshots with a file that matches the file pattern of this view. */
+  private async withMatchingFile(
+    snapshots: Snapshot[],
+    pattern: string,
+  ): Promise<Snapshot[]> {
+    const matches = (file: string) => this.pathMatchesPattern(file, pattern);
+    const selected = (snapshot: Snapshot) =>
+      snapshot.isSelective ? snapshot.selectedFiles : undefined;
+    const found = snapshots.every(selected)
+      ? new Set<string>()
+      : await this.snapshotManager.findSnapshotsWithFile(matches);
+    return snapshots.filter(
+      (snapshot) => selected(snapshot)?.some(matches) ?? found.has(snapshot.id),
+    );
   }
 
   /**
@@ -604,36 +593,45 @@ export class SnapshotTreeDataProvider
 
         return true;
       });
-      // Last, and only for what is left: this one reads file lists
+      // Last, and only for what is left: this one asks the program
       if (this.filterFilePattern) {
-        const matches = await Promise.all(
-          snapshots.map((snapshot) =>
-            this.snapshotMatchesFilePattern(snapshot),
-          ),
-        );
-        snapshots = snapshots.filter((_, index) => matches[index]);
+        try {
+          snapshots = await this.withMatchingFile(
+            snapshots,
+            this.filterFilePattern,
+          );
+        } catch (error) {
+          const message =
+            error instanceof Error ? error.message : String(error);
+          log(`Could not read the files of the snapshots: ${message}`);
+          return [createEmptyStateItem('Could not read the files', message)];
+        }
       }
       logVerbose(
         `${currentLogPrefix} Filtered to ${snapshots.length} snapshots after user filters (from ${countBeforeUserFilters}).`,
       );
 
       // 3. Group the final filtered list of snapshots
-      const groupedSnapshots: { [key: string]: Snapshot[] } = {};
-      snapshots.forEach((snapshot) => {
+      // Newest first, so the groups come in that order too
+      const groupedSnapshots = new Map<string, Snapshot[]>();
+      const newestFirst = [...snapshots].sort(
+        (a, b) => b.timestamp - a.timestamp,
+      );
+      for (const snapshot of newestFirst) {
         const groupName = getRelativeDateGroup(snapshot.timestamp);
-        if (!groupedSnapshots[groupName]) {
-          groupedSnapshots[groupName] = [];
+        const group = groupedSnapshots.get(groupName);
+        if (group) {
+          group.push(snapshot);
+        } else {
+          groupedSnapshots.set(groupName, [snapshot]);
         }
-        groupedSnapshots[groupName].push(snapshot);
-      });
+      }
 
-      // 4. Create group tree items according to the defined order
+      // 4. Create group tree items
       const filterDesc = this.getActiveFiltersDescription(); // Get description once for all groups in this view
-      const groupItems = GROUP_ORDER.map((groupName) => {
-        const snapshotsInGroup = groupedSnapshots[groupName] || [];
-        if (snapshotsInGroup.length > 0) {
-          // Pass filter description specific to this provider's state
-          return new SnapshotTreeItem(
+      const groupItems = [...groupedSnapshots].map(
+        ([groupName, snapshotsInGroup]) =>
+          new SnapshotTreeItem(
             undefined, // No snapshot for group item
             false, // Group is never 'current'
             this.snapshotManager,
@@ -641,10 +639,8 @@ export class SnapshotTreeDataProvider
             groupName, // Set groupName
             snapshotsInGroup, // Pass the snapshots belonging to this group
             filterDesc, // Pass the filter description
-          );
-        }
-        return null;
-      }).filter((item): item is SnapshotTreeItem => item !== null); // Filter out nulls (empty groups)
+          ),
+      );
 
       logVerbose(
         `${currentLogPrefix} Returning ${groupItems.length} top-level group items.`,
@@ -880,7 +876,10 @@ export class SnapshotTreeItem extends vscode.TreeItem {
       // SNAPSHOT ITEM
     } else if (snapshot) {
       const date = new Date(snapshot.timestamp);
-      const formattedTime = date.toLocaleTimeString([], {
+      const formattedTime = date.toLocaleString([], {
+        ...(isGroupedByDay(snapshot.timestamp)
+          ? {}
+          : { month: 'short', day: 'numeric' }),
         hour: '2-digit',
         minute: '2-digit',
         second: '2-digit',

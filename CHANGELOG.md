@@ -21,6 +21,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Restores of many files are faster, by a quarter to a third in our tests on Linux.
 - Commands stay quick with a long history, and the health check no longer reads
   what snapshots share again for each of them.
+- CodeLapse keeps 1,000 snapshots by default, not 50. A limit you set stays as it
+  is. Large files that change often are stored whole each time: ignore them, or
+  set `maxSnapshotStoreBytes`.
+- The Snapshots view opens quickly with a long history, also with a file filter.
+  Snapshots from before last week are grouped by month and show their day.
 
 ### Added
 

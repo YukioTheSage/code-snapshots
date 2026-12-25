@@ -14,7 +14,7 @@ const SRC_FILE = path.join(FIXTURE_ROOT ?? "", "src", "app.ts");
  *
  *   - `getChildren()` with no element returns top-level GROUP items
  *     (`contextValue === 'snapshotGroup'`), one per non-empty relative-date
- *     bucket, ordered by `GROUP_ORDER`. Empty groups are filtered out.
+ *     bucket, newest first. Empty groups are filtered out.
  *   - Snapshots live one level down: `getChildren(groupItem)` returns the
  *     snapshot items (`contextValue === 'snapshotItem'`).
  *   - An empty view returns exactly ONE `emptyState` item whose label depends

@@ -179,6 +179,10 @@ function programIsBuilt(): boolean {
       linesRemoved: 1,
     });
     expect(files['logo.png']).toMatchObject({ deleted: true });
+    const holding = (name: string) =>
+      manager.findSnapshotsWithFile((file) => file === name);
+    expect(await holding('logo.png')).toEqual(new Set([first, second]));
+    expect(await holding('new.ts')).toEqual(new Set([second]));
     expect(await manager.getSnapshotFileContentPublic(first, 'src/a.ts')).toBe(
       'one\n',
     );

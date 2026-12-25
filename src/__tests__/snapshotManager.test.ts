@@ -50,7 +50,11 @@ describe('the list of snapshots', () => {
   it('asks for the changes of a snapshot again only if the one before it changed', async () => {
     const engine = fakeEngine(
       {
-        getSnapshotChanges: { added: ['x'], modified: ['y', 'z'], deleted: [] },
+        getChangeCounts: ({ ids }: { ids: string[] }) => ({
+          counts: Object.fromEntries(
+            ids.map((id) => [id, { added: 1, modified: 2, deleted: 0 }]),
+          ),
+        }),
       },
       [snapshot('a', 1), snapshot('b', 2), snapshot('c', 3)],
     );
@@ -63,17 +67,19 @@ describe('the list of snapshots', () => {
     engine.call.mockClear();
     engine.store.snapshots = [snapshot('a', 1), snapshot('c', 3)];
     await manager.refresh();
-    expect(asked(engine, 'getSnapshotChanges')).toEqual([
-      ['getSnapshotChanges', { id: 'c' }],
+    expect(asked(engine, 'getChangeCounts')).toEqual([
+      ['getChangeCounts', { ids: ['c'] }],
     ]);
   });
 
   it('still lists the others when one snapshot is damaged', async () => {
     const engine = fakeEngine(
       {
-        getSnapshotChanges: ({ id }: { id: string }) => {
-          if (id === 'a') throw new Error('damaged');
-          return { added: ['x'], modified: [], deleted: [] };
+        getChangeCounts: {
+          counts: {
+            a: { error: 'damaged' },
+            b: { added: 1, modified: 0, deleted: 0 },
+          },
         },
       },
       [snapshot('a', 1), snapshot('b', 2)],
@@ -81,6 +87,36 @@ describe('the list of snapshots', () => {
     const manager = await managerFor(engine);
     expect(manager.getSnapshots()).toHaveLength(2);
     expect(manager.getSnapshotChangeSummary('b').added).toBe(1);
+  });
+
+  it('finds the snapshots with a file, and asks once until the list changes', async () => {
+    const engine = fakeEngine(
+      {
+        getFileSpans: {
+          ids: ['a', 'b', 'c'],
+          files: {
+            'src/x.ts': [
+              [0, 0],
+              [2, 2],
+            ],
+            'y.md': [[1, 2]],
+          },
+        },
+      },
+      [snapshot('a', 1), snapshot('b', 2), snapshot('c', 3)],
+    );
+    const manager = await managerFor(engine);
+    const find = async (text: string) => [
+      ...(await manager.findSnapshotsWithFile((file) => file.includes(text))),
+    ];
+    expect(await find('.ts')).toEqual(['a', 'c']);
+    expect(await find('y')).toEqual(['b', 'c']);
+    expect(await find('z')).toEqual([]);
+    expect(asked(engine, 'getFileSpans')).toHaveLength(1);
+    engine.store.snapshots = [snapshot('a', 1)];
+    await manager.refresh();
+    await find('y');
+    expect(asked(engine, 'getFileSpans')).toHaveLength(2);
   });
 
   it('removes every snapshot that went away from the search index', async () => {

@@ -15,6 +15,17 @@ const fails = (w, ...args) => {
   return out.error;
 };
 
+check('the default limit is the one the extension shows', (w) => {
+  const manifest = new URL('../../../package.json', import.meta.url);
+  const { configuration } = JSON.parse(fs.readFileSync(manifest)).contributes;
+  const shown = configuration.properties['vscode-snapshots.maxSnapshots'];
+  const limit = () => w.ok('config', 'get', 'maxSnapshots').config;
+  assert.equal(limit(), shown.default);
+  // One that somebody set stays.
+  w.config({ maxSnapshots: 50 });
+  assert.equal(limit(), 50);
+});
+
 check('set changes one key and nothing else in the file', (w) => {
   const text =
     '{\n  "theirs": {"b": 1.50, "a": []},\n  "maxSnapshots": 9,\n  "git": {"x": 1}\n}';

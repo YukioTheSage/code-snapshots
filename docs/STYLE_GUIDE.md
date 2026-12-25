@@ -300,7 +300,7 @@ Use consistent formatting for settings:
 ```markdown
 | Setting | Description | Default | Example |
 |---------|-------------|---------|---------|
-| `vscode-snapshots.maxSnapshots` | Maximum snapshots to keep | `50` | `100` |
+| `vscode-snapshots.maxSnapshots` | Maximum snapshots to keep | `1000` | `200` |
 | `vscode-snapshots.autoSnapshotInterval` | Auto-snapshot interval (minutes) | `0` | `30` |
 ```
 

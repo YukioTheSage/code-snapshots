@@ -78,7 +78,9 @@ Confirm the checkpoint command succeeded and record its returned ID so you can r
 
 Time-based snapshots are **off by default**. Set `vscode-snapshots.autoSnapshotInterval` to a number of minutes greater than `0` to enable them. You can also run **Snapshots: Manage Auto-Snapshot Rules** to create rules for file patterns and intervals. Automatic snapshots appear in the **Auto Snapshots** view.
 
-CodeLapse keeps up to 50 snapshots by default. The `maxSnapshots` setting changes that limit; `maxSnapshotStoreBytes` can add a size limit. Older snapshots may be removed as limits are enforced. Marking a snapshot as a favorite helps you find it, but **does not exempt it from retention**.
+CodeLapse keeps up to 1,000 snapshots by default, and deletes the oldest ones above that. The `maxSnapshots` setting changes the limit. Snapshots marked as a favorite are never deleted by a limit.
+
+Files that did not change are stored once, so a long history of source code stays small: the last 1,000 commits of Django, saved as 1,000 snapshots, take about 70 MB. Large files that change often are stored whole each time. If your project has some, ignore them or set a size limit with `maxSnapshotStoreBytes`.
 
 ### Find and compare work
 
@@ -124,7 +126,7 @@ Set these through VS Code Settings or the **Settings** view in the Snapshots sid
 | Setting                                     | Default      | Purpose                                                    |
 | ------------------------------------------- | ------------ | ---------------------------------------------------------- |
 | `vscode-snapshots.snapshotLocation`         | `.snapshots` | Workspace snapshot directory                               |
-| `vscode-snapshots.maxSnapshots`             | `50`         | Maximum snapshot count                                     |
+| `vscode-snapshots.maxSnapshots`             | `1000`       | Maximum snapshot count; favorites are always kept          |
 | `vscode-snapshots.maxSnapshotStoreBytes`    | `0`          | Maximum store size in bytes; `0` disables the size limit   |
 | `vscode-snapshots.autoSnapshotInterval`     | `0`          | Minutes between automatic snapshots; `0` disables them     |
 | `vscode-snapshots.showOnlyChangedFiles`     | `true`       | Show changed files rather than all files in snapshot views |
