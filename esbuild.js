@@ -8,8 +8,6 @@ const watch = process.argv.includes('--watch');
  * that VS Code does not have to read them all to start the extension.
  */
 const LATER = {
-  genai: '@google/genai',
-  pinecone: '@pinecone-database/pinecone',
   'java-parser': 'java-parser',
 };
 
@@ -33,10 +31,10 @@ async function main() {
       external: ['vscode'],
       plugins: [ownFilePlugin, esbuildProblemMatcherPlugin]
     }),
-    // The page in the sidebar runs in a browser, not in Node.
+    // The pages run in a browser, not in Node.
     esbuild.context({
       ...shared,
-      entryPoints: ['src/panel/main.ts'],
+      entryPoints: ['src/panel/main.ts', 'src/panel/search.ts'],
       format: 'iife',
       platform: 'browser',
       outdir: 'dist/panel',

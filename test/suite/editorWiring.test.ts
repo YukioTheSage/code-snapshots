@@ -109,6 +109,8 @@ suite("editor wiring", function () {
       text: document.getText(),
     });
 
+    // The restore before this can still cause marks, which are not for the edit.
+    await delay(TYPING_PAUSE_MS);
     asked = [];
     const editedAt = Date.now();
     await editor.edit((edit) =>

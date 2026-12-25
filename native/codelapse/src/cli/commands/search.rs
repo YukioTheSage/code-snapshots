@@ -1,20 +1,17 @@
-//! Search in snapshots, which needs VS Code.
+//! Search in snapshots. The extension can add an AI model and more detail; without
+//! it this program searches by itself.
 
 use super::batch::{self, Batch};
-use crate::cli::ask::{Ask, Field, Part, Source, build_question, check_answer, run, show_answer};
+use crate::cli::ask::{Ask, Field, Part, Source, run};
 use crate::cli::call::{Call, Reply, split_list};
 use crate::cli::command::Command;
-use crate::cli::extension::{self, Failure};
-use anyhow::{Error, Result, bail};
-use serde_json::{Value, json};
+use anyhow::{Result, bail};
 
 const RANKED_FIELDS: &[Field] = &[
     Field::whole("limit", "limit", "Limit results")
         .short("l")
         .default("20"),
-    Field::number("threshold", "scoreThreshold", "Lowest score, from 0 to 1")
-        .short("t")
-        .default("0.65"),
+    Field::number("threshold", "scoreThreshold", "Lowest score, from 0 to 1").short("t"),
     SNAPSHOTS,
     LANGUAGES,
     Field::text(
@@ -59,9 +56,7 @@ const BEHAVIOR_FIELDS: &[Field] = &[
     Field::whole("limit", "limit", "Limit results")
         .short("l")
         .default("20"),
-    Field::number("threshold", "scoreThreshold", "Lowest score, from 0 to 1")
-        .short("t")
-        .default("0.6"),
+    Field::number("threshold", "scoreThreshold", "Lowest score, from 0 to 1").short("t"),
     SNAPSHOTS,
     LANGUAGES,
     NO_RELATIONSHIPS,
@@ -72,9 +67,7 @@ const PATTERN_FIELDS: &[Field] = &[
     Field::whole("limit", "limit", "Limit results")
         .short("l")
         .default("15"),
-    Field::number("threshold", "scoreThreshold", "Lowest score, from 0 to 1")
-        .short("t")
-        .default("0.7"),
+    Field::number("threshold", "scoreThreshold", "Lowest score, from 0 to 1").short("t"),
     SNAPSHOTS,
     LANGUAGES,
     CONTEXT.default("8"),
@@ -180,7 +173,7 @@ const PATTERN_ADVICE: &[&str] = &[
 ];
 
 pub static COMMANDS: &[Command] = &[
-    Command::new("search query", "<query>", "Search by meaning", run_query)
+    Command::new("search query", "<query>", "Search by meaning", run)
         .alias("q")
         .ask(&Ask {
             reply: &[
@@ -194,8 +187,8 @@ pub static COMMANDS: &[Command] = &[
             ..BY_MEANING
         })
         .suggestions(&[
-            "Check that search is set up in the extension",
             "Check the options",
+            "Check which snapshots there are",
             "Try simpler words",
         ]),
     Command::new("search behavioral", "<description>", "Search by what code does", run)
@@ -243,12 +236,12 @@ pub static COMMANDS: &[Command] = &[
         fields: &[&[
             Field::flag("all", "", "Every snapshot (the default)"),
             SNAPSHOTS,
-            Field::flag("force", "force", "Also those that are ready"),
-            Field::flag("purge", "purgeFirst", "Remove what is there first"),
+            Field::flag("force", "force", "Has no effect any more"),
+            Field::flag("purge", "purgeFirst", "Has no effect any more"),
         ]],
         reply: &[
             Part("indexing", Source::All),
-            Part("message", Source::Fixed(r#""Snapshots indexed successfully""#)),
+            Part("message", Source::Fixed(r#""Snapshots are ready for search""#)),
         ],
         ..Ask::NOTHING
     }),
@@ -268,10 +261,7 @@ pub static DETAILED_COMMANDS: &[Command] = &[
             ],
             ..BY_MEANING
         })
-        .suggestions(&[
-            "Check that search is set up in the extension",
-            "Check the options",
-        ]),
+        .suggestions(&["Check the options", "Check which snapshots there are"]),
     Command::new(
         "search-enhanced behavioral",
         "<description>",
@@ -329,41 +319,6 @@ pub static DETAILED_COMMANDS: &[Command] = &[
     .suggestions(batch::ADVICE),
 ];
 
-/// Falls back to the plain search when the detailed one does not work.
-fn run_query(call: &Call) -> Result<Reply> {
-    let ask = call.command.ask.expect("the command has a table");
-    let data = build_question(call, ask)?;
-    match extension::ask(call.session, ask.method, data.clone()) {
-        Err(err @ Failure::NotThere(_)) => Err(Error::from(err)),
-        Ok(answer) if check_answer(&answer).is_ok() => Ok(show_answer(call, ask, &data, &answer)),
-        _ => run_plain_query(call, &data),
-    }
-}
-
-fn run_plain_query(call: &Call, detailed: &Value) -> Result<Reply> {
-    let mut options = json!({});
-    for name in [
-        "query",
-        "limit",
-        "scoreThreshold",
-        "snapshotIds",
-        "languages",
-    ] {
-        if let Some(value) = detailed.get(name) {
-            options[name] = value.clone();
-        }
-    }
-    let results = extension::ask(call.session, "searchSnapshots", options.clone())?;
-    let total = results.as_array().map_or(0, Vec::len);
-    Ok(Reply::new()
-        .with("query", call.arg(0))
-        .with("results", results)
-        .with("total", total)
-        .with("options", options)
-        .with("enhanced", false)
-        .with("fallback", true))
-}
-
 fn run_index(call: &Call) -> Result<Reply> {
     if call.has("all") && call.has("snapshots") {
         bail!("Pass either --all or --snapshots, not both.");
@@ -381,7 +336,7 @@ static BATCH: Batch = Batch {
     method: "batchSearch",
     list: "queries",
     id: "query",
-    defaults: r#"{"searchMode":"semantic","limit":20,"scoreThreshold":0.65,"includeExplanations":true,"includeRelationships":true,"contextRadius":5,"filterCriteria":{}}"#,
+    defaults: r#"{"searchMode":"semantic","limit":20,"includeExplanations":true,"includeRelationships":true,"contextRadius":5,"filterCriteria":{}}"#,
     counts: &[
         "totalQueries",
         "successfulQueries",
@@ -389,6 +344,7 @@ static BATCH: Batch = Batch {
         "averageResponseTime",
     ],
     concurrency: 3,
+    otherwise: Some("enhancedSearch"),
 };
 
 fn run_batch(call: &Call) -> Result<Reply> {

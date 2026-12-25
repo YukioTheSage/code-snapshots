@@ -312,7 +312,7 @@ system from the release.
    - Ensure VS Code is running
    - Verify CodeLapse extension is installed and enabled
    - Open a workspace folder in VS Code
-   - Only `search`, `search-enhanced`, `analyze`, `chunk`, `workspace state` and `workspace files` need this. All other commands work without VS Code.
+   - Only `analyze`, `chunk`, `workspace state` and `workspace files` need this. All other commands work without VS Code.
 
 2. **Connection Diagnostics**:
    ```bash
@@ -399,132 +399,26 @@ system from the release.
    fi
    ```
 
-### Semantic Search Issues ⚠️ **(Experimental - Security Risks)**
+### Search Issues
 
-> ⚠️ **CRITICAL SECURITY WARNING**: Before troubleshooting semantic search issues, understand the security implications:
-> - **Data Exposure**: Your code content is transmitted to external AI services (Pinecone, Gemini)
-> - **API Key Risks**: Third-party services require API keys with potential security implications
-> - **Privacy Concerns**: Code is processed by external providers over the internet
-> - **Compliance Issues**: May violate organizational security policies
-> - **Cost Impact**: API usage may result in unexpected charges
-> - **NOT RECOMMENDED** for proprietary, sensitive, or confidential codebases
+#### Problem: Something is not found
 
-#### Problem: "API key not configured" errors
-**Symptoms**: Search commands fail with API key errors, semantic search features unavailable
+- Try a name from the code, or other words. Without a Gemini API key, search only finds words that are in the code or in its path.
+- Remove the language filter.
+- Binary files, and files that snapshots leave out, are not searched. `codelapse files list <snapshot-id>` shows what a snapshot has.
+- If the index seems wrong, delete `store/search` in the snapshot folder. The next search makes it again. This also removes what an AI model made, which then has to read the code again.
 
-**Solutions**:
-1. **Configure API Keys Securely**:
-   - Run "CodeLapse: Set AI Search Key..." for the Gemini key
-   - Run "CodeLapse: Prepare Code Search", which asks for keys that are missing
+#### Problem: "Search works by words only for now"
 
-2. **Validate API Key Security**:
-   - Ensure API keys have minimal required permissions
-   - Use dedicated keys for CodeLapse (not shared with other applications)
-   - Monitor API usage and costs after configuration
-   - Review API provider terms of service and privacy policies
+The Gemini API key is set, but Google did not answer the question. The message says why. Results are still shown.
 
-3. **Key Validation and Testing**:
-   ```bash
-   # Test API connectivity with caution (uses real API calls)
-   codelapse search index --json
-   ```
+- "400" or "403": the key is wrong or may not be used for this. Enter it again with "CodeLapse: Set AI Search Key...".
+- "404": the model is retired. Change `vscode-snapshots.semanticSearch.embedding.model`; see the [list of retired models](https://ai.google.dev/gemini-api/docs/deprecations).
+- "429": the limit of your Google account is reached.
 
-4. **Alternative: Disable Semantic Search**:
-   - If security concerns outweigh benefits, disable the feature
-   - Set `vscode-snapshots.semanticSearch.enabled` to `false`
+#### Problem: Preparing snapshots takes long or stops
 
-5. **Network and Connectivity**:
-   - Verify internet connectivity to external AI services
-   - Check firewall settings that might block API calls
-   - Test API connectivity with minimal, non-sensitive data first
-
-#### Problem: "Search index not found" errors
-**Symptoms**: Search queries return no results, index errors, or "index not available" messages
-
-**Solutions**:
-1. **Build Search Index (Security Warning)**:
-   ```bash
-   # CLI: Index all snapshots (CAUTION: sends code to external services)
-   codelapse search index --all --json
-   
-   # CLI: Index specific snapshots only (more secure approach)
-   codelapse search index --snapshots "snapshot-123,snapshot-124" --json
-   ```
-   
-   - **VS Code**: Use "CodeLapse: Prepare Code Search" command
-   - **WARNING**: Indexing sends your code content to external AI services
-   - Monitor indexing progress in Output panel
-   - Verify adequate disk space for index files
-
-2. **Index Validation and Troubleshooting**:
-   - Check `.snapshots` directory for index-related files
-   - Verify snapshots exist before attempting to index
-   - Monitor API usage during indexing process
-   - Check Output panel for indexing errors or warnings
-
-3. **Selective Indexing for Security**:
-   - Index only non-sensitive snapshots
-   - Use snapshot tags to identify safe-to-index snapshots
-   - Consider creating separate workspace for experimental features
-
-#### Problem: "API rate limits exceeded" or "API quota exhausted"
-**Symptoms**: Search operations fail with rate limit or quota errors, unexpected API charges
-
-**Solutions**:
-1. **Monitor and Control API Usage**:
-   - Check API provider dashboards for usage statistics
-   - Set up usage alerts and spending limits
-   - Review API pricing and quota limits
-
-2. **Optimize Search Usage**:
-   - Reduce search frequency and batch operations
-   - Use more specific search queries to reduce processing
-   - Disable auto-indexing (`semanticSearch.autoIndex: false`)
-   - Index selectively rather than all snapshots
-
-3. **Emergency Procedures**:
-   - Immediately disable semantic search if costs are excessive
-   - Review and revoke API keys if necessary
-   - Contact API providers to understand usage patterns
-
-#### Problem: "Network errors" or "API service unavailable"
-**Symptoms**: Intermittent failures, timeout errors, service connectivity issues
-
-**Solutions**:
-1. **Network Diagnostics**:
-   - Verify internet connectivity
-   - Check corporate firewall/proxy settings
-   - Test connectivity to API endpoints directly
-   - Review network security policies
-
-2. **Retry and Fallback Strategies**:
-   - Wait and retry operations (services may be temporarily unavailable)
-   - Check API provider status pages for service outages
-   - Consider disabling feature during network issues
-
-3. **Security Considerations**:
-   - Verify network traffic is properly encrypted (HTTPS)
-   - Review network logs for any security concerns
-   - Ensure compliance with organizational network policies
-
-#### Complete Disable Procedures
-
-If security concerns outweigh benefits, completely disable semantic search:
-
-1. **Disable in Settings**:
-   - Set `vscode-snapshots.semanticSearch.enabled` to `false`
-
-2. **Remove API Keys**:
-   - Delete the Pinecone and Gemini keys at the providers
-
-3. **Clean Up Index Files**:
-   - Remove any local index files from `.snapshots` directory
-   - Clear any cached search data
-
-4. **Verify Disablement**:
-   - Confirm semantic search commands are no longer available
-   - Check that no API calls are being made
-   - Monitor for any residual network activity
+This only concerns the Gemini model. If Google says it is asked too often, CodeLapse waits and tries again some times. What was read already is kept, so run "CodeLapse: Prepare Code Search" again to go on.
 
 ---
 

@@ -587,10 +587,6 @@ export class CliConnectorService implements vscode.Disposable {
         case 'indexSnapshots':
           result = await this.terminalApiService.indexSnapshots({
             snapshotIds: data.snapshotIds,
-            // Strict booleans: a re-index and a purge are explicit acts, so
-            // only a real true performs them.
-            force: data.force === true,
-            purgeFirst: data.purgeFirst === true,
           });
           break;
         case 'getWorkspaceInfo':
@@ -1397,7 +1393,7 @@ export class CliConnectorService implements vscode.Disposable {
         snapshotIds: data.snapshotIds,
         limit: data.limit || 20,
         languages: data.languages,
-        scoreThreshold: data.scoreThreshold || 0.65,
+        scoreThreshold: data.scoreThreshold,
         searchMode: data.searchMode || 'semantic',
         includeExplanations: data.includeExplanations !== false,
         includeRelationships: data.includeRelationships !== false,

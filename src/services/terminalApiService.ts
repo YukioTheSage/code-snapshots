@@ -770,7 +770,7 @@ export class TerminalApiService implements TerminalApiInterface {
         snapshotIds: options.snapshotIds,
         languages: options.languages,
         limit: options.limit || 20,
-        scoreThreshold: options.scoreThreshold || 0.65,
+        scoreThreshold: options.scoreThreshold,
       });
 
       return results.map((result) => ({
@@ -837,37 +837,13 @@ export class TerminalApiService implements TerminalApiInterface {
         throw new Error('snapshotIds must be an array of strings');
       }
 
-      const outcome = await this.semanticSearchService.indexAllSnapshots({
+      const { snapshots, files } = await this.semanticSearchService.prepare(
         snapshotIds,
-        force: options.force === true,
-        purgeFirst: options.purgeFirst === true,
-      });
-
-      // Report what happened, not what was attempted. This used to return
-      // success with the *total* snapshot count no matter how many failed,
-      // which is the same false claim the progress notification made.
-      if (outcome.failed.length > 0) {
-        return {
-          success: false,
-          snapshotsIndexed: outcome.succeeded,
-          filesIndexed: 0, // Would need to track this
-          error:
-            'Failed to index ' +
-            outcome.failed.length +
-            ' of ' +
-            outcome.attempted +
-            ' snapshot(s): ' +
-            outcome.failed
-              .map((failure) => failure.snapshotId + ' (' + failure.error + ')')
-              .join('; '),
-          timeElapsed: Date.now() - startTime,
-        };
-      }
-
+      );
       return {
         success: true,
-        snapshotsIndexed: outcome.succeeded,
-        filesIndexed: 0, // Would need to track this
+        snapshotsIndexed: snapshots,
+        filesIndexed: files,
         timeElapsed: Date.now() - startTime,
       };
     } catch (error) {

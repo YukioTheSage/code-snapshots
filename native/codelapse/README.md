@@ -144,8 +144,19 @@ those settings win over the file. If it cannot start, it says why in one line
 without an id and stops.
 
 **Extension** (`cli/extension.rs`, `cli/ask.rs`, `cli/channel`).
-Search, analysis and chunks need VS Code. Those commands are tables as well:
-which option goes where in the question, and what is shown of the answer.
+Analysis and chunks need VS Code. Those commands are tables as well: which option
+goes where in the question, and what is shown of the answer. Search asks the
+extension if it is there, which can add an AI model, and else answers by itself.
+
+**Search** (`engine/search`). Text is cut into pieces of about 1,000 bytes that end
+where a block does. A piece is in the index once, by the hash of its text, however
+many snapshots have it. `store/search` holds immutable segments, which are merged
+as they grow in number, and the vectors of AI models, one byte per number. All of
+it can be made again, so nothing there is backed up or locked against readers. The
+score is BM25 over words, parts of names and the path, then the rules in `rank.rs`:
+definitions first, files named after the subject up, tests down, one file does not
+take all places. With vectors, closeness in meaning is 0.4 of the first score.
+`bench/search.mjs` measures it on questions with known answers.
 
 **Locks**. Commands that write have the store to themselves. Commands that only
 read can run together.

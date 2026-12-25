@@ -230,6 +230,24 @@ export class ResultManager {
   }
 
   /**
+   * The same without another order: the search has put the best first.
+   */
+  async describeResults(
+    results: SemanticSearchResult[],
+    processedQuery: ProcessedQuery,
+    options: EnhancedSemanticSearchOptions,
+  ): Promise<EnhancedSemanticSearchResult[]> {
+    const enhanced = await this.convertToEnhancedResults(
+      results,
+      processedQuery,
+    );
+    return this.generateExplanationsAndSuggestions(
+      await this.applyInitialFiltering(enhanced, processedQuery, options),
+      processedQuery,
+    );
+  }
+
+  /**
    * Rank results using multi-criteria ranking algorithms
    */
   async rankResults(
@@ -562,7 +580,7 @@ export class ResultManager {
     }
 
     // Apply score threshold
-    const scoreThreshold = options.scoreThreshold || 0.6;
+    const scoreThreshold = options.scoreThreshold ?? 0;
     filteredResults = filteredResults.filter(
       (result) => result.score >= scoreThreshold,
     );

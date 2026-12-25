@@ -14,8 +14,9 @@ change files, so that a change that goes wrong can be undone completely.
    go back.
 5. Do not delete snapshots, or change settings, unless you were asked to. No
    command asks for confirmation.
-6. Do not use `search` or `search-enhanced` unless the user agreed. They send
-   code to Gemini and Pinecone.
+6. To find code, also deleted code, use `codelapse search query "<question>"`. It
+   works on this computer. Do not use `search index` unless the user agreed: if
+   they gave VS Code a Gemini key, it sends code to Google.
 
 ## The loop
 

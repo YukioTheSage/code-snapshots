@@ -82,7 +82,7 @@ extension answers in the same folder.
 | `editSnapshotTags` | `filter edit-tags` | **id**, tags |
 | `editTaskReference` | `filter edit-task` | **id**, taskReference |
 | `enhancedChunkFile` |  | Answered by VS Code |
-| `enhancedSearch` |  | Answered by VS Code |
+| `enhancedSearch` |  | **query**, snapshotIds, languages, limit, scoreThreshold, model, vector |
 | `exportConfig` | `config export` | **filePath**, format |
 | `exportSnapshot` | `utility export` | **id**, format, outputPath |
 | `exportSnapshotFile` | `files export` | **snapshotId**, **filePath**, **outputPath**, format, includeMetadata |
@@ -101,6 +101,7 @@ extension answers in the same folder.
 | `getGitBranchInfo` | `git info` |  |
 | `getHistory` |  |  |
 | `getLogs` | `diagnostics logs` | lines, level, since |
+| `getPiecesWithoutVector` |  | **model**, snapshotIds, limit |
 | `getPerformanceMetrics` | `diagnostics performance` | includeHistory, timeRange |
 | `getSnapshot` | `snapshot show` | **id** |
 | `getSnapshotChanges` |  | **id** |
@@ -113,19 +114,22 @@ extension answers in the same folder.
 | `getWorkspaceInfo` | `workspace info` |  |
 | `healthCheck` | `diagnostics health` |  |
 | `importConfig` | `config import` | **filePath**, merge |
-| `indexSnapshots` |  | Answered by VS Code |
+| `indexSnapshots` |  | snapshotIds |
 | `installGitHooks` | `git install-hooks` | upgrade |
 | `listBranches` | `git branches` |  |
 | `listChunks` |  | Answered by VS Code |
 | `listSnapshotFiles` | `files list` | **snapshotId**, changedOnly, includeContent, pattern, sortBy, sortOrder |
 | `navigateSnapshot` | `snapshot navigate` | **direction** |
+| `prepareSearch` |  | snapshotIds |
 | `previewRestore` |  | **id**, selectedFiles |
 | `removeAutoSnapshotRule` | `rules remove` | **ruleId** |
 | `resetConfig` | `config reset` | key |
 | `restoreSnapshot` | `snapshot restore` | **id**, backup, selectedFiles |
 | `restoreSnapshotFile` | `files restore` | **snapshotId**, **filePath**, targetPath, createBackup |
 | `runDiagnostics` | `diagnostics run` | includeSystemInfo, checkSnapshots, checkGit, checkConfiguration |
-| `searchSnapshots` |  | Answered by VS Code |
+| `saveVectors` |  | **model**, keys, vectors |
+| `searchCode` |  | **query**, snapshotIds, languages, limit, scoreThreshold, model, vector |
+| `searchSnapshots` |  | **query**, snapshotIds, languages, limit, scoreThreshold, model, vector |
 | `setConfig` | `config set` | **key**, **value** |
 | `streamLogs` |  |  |
 | `switchBranch` | `git checkout` | **name** |

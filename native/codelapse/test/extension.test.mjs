@@ -118,19 +118,6 @@ test('search query: every option reaches the extension', async (t) => {
   assert.match(bad.out.error, /many/);
 });
 
-test('search query falls back to the plain search', async (t) => {
-  const w = await extension(t, (method) =>
-    method === 'enhancedSearch'
-      ? { success: false, error: 'not set up' }
-      : ok([1, 2]),
-  );
-  const { out } = await w.ask('search', 'query', 'x');
-  assert.deepEqual(
-    [out.results, out.total, out.enhanced, out.fallback],
-    [[1, 2], 2, false, true],
-  );
-});
-
 test('analyze, chunk and index', async (t) => {
   const answers = {
     analyzeChunk: {

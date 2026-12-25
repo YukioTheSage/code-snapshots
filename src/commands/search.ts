@@ -20,7 +20,12 @@ export function registerSearchCommands(deps: CommandDependencies): void {
       async () => {
         try {
           if (await isSearchOn()) {
-            await semanticSearchService.indexAllSnapshots();
+            const { snapshots } = await semanticSearchService.prepare();
+            showDone(
+              `${snapshots} ${
+                snapshots === 1 ? 'snapshot is' : 'snapshots are'
+              } ready for search`,
+            );
           }
         } catch (error) {
           if (!isCancellationError(error)) {
@@ -33,15 +38,21 @@ export function registerSearchCommands(deps: CommandDependencies): void {
     setSearchKey: [
       'Could not save the key',
       async () => {
+        const isSet = Boolean(await credentialsManager.getGeminiApiKey());
         const key = await vscode.window.showInputBox({
           title: 'Set AI Search Key',
-          prompt: 'Your Gemini API key. VS Code keeps it encrypted.',
+          prompt: `Optional Gemini API key, for search by meaning. Your code and questions are then sent to Google. VS Code keeps the key encrypted.${
+            isSet ? ' Leave it empty to remove the key you have.' : ''
+          }`,
           password: true,
           ignoreFocusOut: true,
         });
         if (key?.trim()) {
-          await credentialsManager.setGeminiApiKey(key.trim());
-          showDone('Key saved');
+          await credentialsManager.setGeminiApiKey(key);
+          showDone('Key saved. Run "Prepare Code Search" to use it');
+        } else if (key !== undefined && isSet) {
+          await credentialsManager.setGeminiApiKey('');
+          showDone('Key removed');
         }
       },
     ],

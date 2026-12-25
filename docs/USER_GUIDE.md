@@ -190,114 +190,37 @@ snapshot yourself then. The [Git Companion Guide](GIT_COMPANION.md) has more.
 
 ## Using Semantic Search
 
-> **Experimental:** Indexing sends code text to Gemini to create embeddings. Pinecone receives vectors and metadata such as file paths and snapshot IDs. Search queries also use these services. Results may be incomplete or inaccurate, and provider usage may incur charges. Review your providers' data handling and your organization's requirements before indexing sensitive code.
+Search finds code in all snapshots at once, also code that you have deleted since.
 
-CodeLapse offers experimental semantic search capabilities to find code across all your snapshots using natural language queries:
+1. Press `Ctrl+Alt+Shift+F` (or `Cmd+Alt+Shift+F` on Mac), or run **CodeLapse: Search Code in Snapshots** from the Command Palette.
+2. Type a question in your own words ("find the login function that uses JWT") or a name from the code (`computeTotal`).
+3. Results come while you type. The arrow keys go through them, and Enter opens one. The filter button chooses languages.
 
-1. Press `Ctrl+Alt+Shift+F` (or `Cmd+Alt+Shift+F` on Mac), or run the "CodeLapse: Search Code in Snapshots" command from the Command Palette.
-2. A search interface will open in the editor area.
-3. Enter your natural language query (e.g., "find the login function that uses JWT" or "where is the database connection code").
-4. Optionally, use the filters to narrow your search:
-   - Date range
-   - Programming languages
-   - Specific snapshots
-   - Relevance threshold
-5. Click "Search" or press Enter.
-6. Results will display with:
-   - Highlighted code snippets with syntax highlighting
-   - Source file path and location
-   - Snapshot details (timestamp, description)
-   - Relevance score
-   - Actions to open the file, compare with current version, or jump to the snapshot
+Each result shows the file, the lines, and the newest snapshot that has this code. "Not in the newest version" means that the code was changed or deleted later. The best results are first: a definition comes before its uses, and tests come after other code.
 
-### API Key Management and Security for Semantic Search
+Click a line to open the file there. If your file does not have this code any more, the version from the snapshot opens. The buttons on a result open the saved version, compare it with the current file, or restore the file.
 
-The feature needs accounts with both providers. Keep the keys private and review usage and costs in each provider account.
+This works on your computer without an account. The first search prepares the index, which takes about a second for some thousand files. After that only new code is added. It is kept in `store/search` in the snapshot folder. You can delete that folder at any time, and the next search makes it again.
 
-**Required API Keys:**
-Semantic search requires two API keys from external services:
+In a terminal, use `codelapse search query "<question>"`. VS Code does not have to be open.
 
-- **Pinecone API Key**: Used for vector database storage and retrieval
-  - Service: Pinecone (vector database provider)
-  - Purpose: Stores code embeddings for search functionality
-  - Data exposure: Vectors and metadata, including file paths and snapshot IDs, are stored in Pinecone's cloud service
+### Search by Meaning (Optional)
 
-- **Gemini API Key**: Used for semantic code analysis and embeddings
-  - Service: Google Gemini AI
-  - Purpose: Generates semantic embeddings from your code
-  - Data exposure: Code content is processed by Google's AI service
+Words alone do not find code that calls the same thing by another name. An AI model can help with that:
 
-**🛡️ Security Best Practices:**
+1. Get a Gemini API key from Google, and enter it with **CodeLapse: Set AI Search Key...**.
+2. Run **CodeLapse: Prepare Code Search**. The model reads each piece of code once, however many snapshots have it.
+3. Type your question and press Enter. Results while you type go by words only, so that not every letter is sent to Google. If Google cannot be reached, search goes by words.
 
-1. **API Key Security:**
-   - Use dedicated API keys with minimal permissions
-   - Regularly rotate API keys
-   - Monitor API usage and costs
-   - Never share API keys or commit them to version control
+What to know first:
 
-2. **Data Privacy:**
-   - Only use with non-proprietary, non-sensitive code
-   - Review API provider terms of service and privacy policies
-   - Understand data retention policies of external services
-   - Consider geographic data residency requirements
+- **The text of your code is sent to Google**, and so is each question you type after that. Check that this is allowed for the code you work on.
+- Google may charge for it. What the model made of the code is kept on your computer and not sent anywhere else.
+- Files that snapshots leave out are not sent.
+- With `vscode-snapshots.semanticSearch.autoIndex`, new code is sent after every snapshot. This is off by default.
+- To stop, run **CodeLapse: Set AI Search Key...** again and leave the box empty. To remove what the model made, delete the `.vectors` files in `store/search`.
 
-3. **Access Control:**
-   - Limit API key permissions to minimum required functionality
-   - Use separate API keys for different projects/environments
-   - Implement API usage monitoring and alerts
-
-4. **Compliance Considerations:**
-   - Verify compliance with organizational security policies
-   - Check data protection regulations (GDPR, CCPA, etc.)
-   - Obtain necessary approvals before using with work-related code
-   - Document API usage for audit purposes
-
-**Managing API Keys:**
-
-Run "CodeLapse: Set AI Search Key..." from the Command Palette for the Gemini
-key. The first indexing asks for the keys that are still missing. Keys are kept
-in VS Code's SecretStorage.
-
-**Security Features:**
-- API keys are encrypted using VS Code's built-in SecretStorage
-- Keys are never displayed in plain text in the UI
-- Keys are not logged or stored in configuration files
-- Secure transmission to external services via HTTPS
-
-**Setup Instructions with Security Considerations:**
-
-1. **Obtain API Keys Securely:**
-   - Create dedicated accounts for CodeLapse usage
-   - Use strong, unique passwords for API provider accounts
-   - Enable two-factor authentication where available
-   - Generate API keys with minimal required permissions
-
-2. **Configure Keys Safely:**
-   - Use the command above (never put keys in settings files)
-   - Verify the key is masked after entry
-   - Test with non-sensitive code first
-   - Monitor initial API usage for unexpected behavior
-
-3. **Indexing Process:**
-   - Before using semantic search, run "CodeLapse: Prepare Code Search". It attempts to index every snapshot in the workspace.
-   - Check the reported result and CodeLapse output for failures. Review the workspace before starting; the command does not provide a snapshot selection step.
-
-**🚫 How to Disable Semantic Search:**
-
-If you decide the security risks are too high, you can disable semantic search:
-
-1. Open VS Code Settings (`Ctrl+,`) and search for "semantic search".
-2. Set both `vscode-snapshots.semanticSearch.enabled` and `vscode-snapshots.semanticSearch.autoIndex` to `false`. The latter stops automatic indexing after new snapshots.
-3. Delete the API keys at the providers if you no longer need them. Disabling the feature does not delete vectors already stored in Pinecone; manage those in your Pinecone account.
-
-**Emergency Procedures:**
-
-If you suspect API key compromise:
-1. Immediately disable semantic search in CodeLapse settings
-2. Revoke the compromised API keys in the respective service dashboards
-3. Generate new API keys with different permissions
-4. Review API usage logs for unauthorized activity
-5. Update any other applications using the same keys
+Earlier versions kept vectors in an index called `codelapse-snapshots` in your Pinecone account. CodeLapse does not use it any more and has forgotten the key. You can delete the index there.
 
 ## What is in a snapshot
 
@@ -331,10 +254,10 @@ These are left out:
 | `vscode-snapshots.autoSnapshot.rules` | Automatic snapshots of some files | `[]` |
 | `vscode-snapshots.git.addCommitInfo` | Save the Git branch and commit with a snapshot | `true` |
 | `vscode-snapshots.git.commitFromSnapshotEnabled` | Offer to commit a snapshot | `true` |
-| `vscode-snapshots.semanticSearch.enabled` | Allow semantic search | `true` |
-| `vscode-snapshots.semanticSearch.autoIndex` | Prepare new snapshots for it in the background | `false` |
-| `vscode-snapshots.semanticSearch.chunkSize` | Most lines in a piece of code | `200` |
-| `vscode-snapshots.semanticSearch.chunkOverlap` | Lines that two pieces share | `50` |
+| `vscode-snapshots.semanticSearch.enabled` | Search the code of all snapshots | `true` |
+| `vscode-snapshots.semanticSearch.autoIndex` | Prepare new snapshots for search in the background | `false` |
+| `vscode-snapshots.semanticSearch.chunkSize` | Most lines in a chunk, for the chunk commands | `200` |
+| `vscode-snapshots.semanticSearch.chunkOverlap` | Lines that two chunks share | `50` |
 | `vscode-snapshots.loggingEnabled` | Write a log | `true` |
 | `vscode-snapshots.verboseLogging` | Write more into it | `false` |
 

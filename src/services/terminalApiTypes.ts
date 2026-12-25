@@ -15,10 +15,6 @@ import type {
  */
 export interface IndexSnapshotsOptions {
   snapshotIds?: string[];
-  /** Re-index snapshots recorded in the persisted indexed set. */
-  force?: boolean;
-  /** Delete each snapshot's vectors before indexing it. */
-  purgeFirst?: boolean;
 }
 
 /**

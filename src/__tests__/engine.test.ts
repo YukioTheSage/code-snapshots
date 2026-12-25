@@ -218,17 +218,14 @@ function programIsBuilt(): boolean {
     expect((await manager.takeSnapshot('manual')).created).toBe(true);
   });
 
-  it('keeps to the settings of VS Code and updates search', async () => {
+  it('keeps to the settings of VS Code', async () => {
     const manager = await open({ maxSnapshots: 2, snapshotLocation: '.snaps' });
-    const deleteSnapshotIndexing = jest.fn().mockResolvedValue(undefined);
-    manager.setSemanticSearchService({ deleteSnapshotIndexing });
     const ids: string[] = [];
     for (const text of ['1', '2', '3']) {
       write('a.txt', text);
       ids.push(await take(manager, text));
     }
     expect(manager.getSnapshots().map(({ id }) => id)).toEqual(ids.slice(1));
-    expect(deleteSnapshotIndexing.mock.calls).toEqual([[ids[0]]]);
     expect(fs.existsSync(path.join(root, '.snaps', 'store'))).toBe(true);
   });
 

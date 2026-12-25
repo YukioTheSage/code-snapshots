@@ -1,4 +1,3 @@
-import { randomBytes } from 'crypto';
 import * as vscode from 'vscode';
 import {
   PAGE_COMMANDS,
@@ -13,6 +12,7 @@ import type {
   TakeSnapshotOutcome,
 } from '../snapshotManager';
 import { showFailure } from './messages';
+import { pageHtml } from './pageHtml';
 import { PendingChanges } from './pendingChanges';
 import { describeFilter } from './snapshotFilter';
 import { parseSnapshotText } from './snapshotInput';
@@ -105,7 +105,7 @@ export class SnapshotPanel
       this.view = undefined;
       this.isReady = false;
     });
-    view.webview.html = pageHtml(view.webview, dist);
+    view.webview.html = pageHtml(view.webview, dist, 'main', 'Snapshots');
   }
 
   private async show(): Promise<void> {
@@ -257,29 +257,4 @@ async function run<T>(command: string, ...args: unknown[]) {
 
 function reasonOf(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function pageHtml(webview: vscode.Webview, dist: vscode.Uri): string {
-  const nonce = randomBytes(16).toString('base64');
-  const file = (name: string) =>
-    webview.asWebviewUri(vscode.Uri.joinPath(dist, name));
-  const allowed = [
-    "default-src 'none'",
-    `style-src ${webview.cspSource}`,
-    `font-src ${webview.cspSource}`,
-    `script-src 'nonce-${nonce}'`,
-  ].join('; ');
-  return `<!DOCTYPE html>
-<html lang="en">
-  <head>
-    <meta charset="UTF-8">
-    <meta http-equiv="Content-Security-Policy" content="${allowed}">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <link rel="stylesheet" href="${file('main.css')}">
-    <title>Snapshots</title>
-  </head>
-  <body>
-    <script nonce="${nonce}" src="${file('main.js')}"></script>
-  </body>
-</html>`;
 }

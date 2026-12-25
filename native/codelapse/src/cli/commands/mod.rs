@@ -8,6 +8,7 @@ mod config;
 mod diagnostics;
 mod files;
 pub mod filter;
+pub mod find;
 mod git;
 mod hooks;
 mod rules;
@@ -73,16 +74,11 @@ pub static GROUPS: &[Group] = &[
         "The folder all snapshots are kept in",
         store::COMMANDS,
     ),
-    group(
-        "search",
-        "",
-        "Search in snapshots (needs VS Code)",
-        search::COMMANDS,
-    ),
+    group("search", "", "Search in snapshots", search::COMMANDS),
     group(
         "search-enhanced",
         "se",
-        "Search in snapshots, with more detail (needs VS Code)",
+        "Search in snapshots, with more detail",
         search::DETAILED_COMMANDS,
     ),
     group(

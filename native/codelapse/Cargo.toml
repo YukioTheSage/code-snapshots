@@ -15,7 +15,7 @@ crash-test = []
 [dependencies]
 anyhow = "1"
 base64 = "0.23"
-bytemuck = { version = "1", features = ["derive"] }
+bytemuck = { version = "1", features = ["derive", "extern_crate_alloc"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 compact_str = "0.9"
 crc32fast = "1.5"

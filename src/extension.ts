@@ -28,8 +28,8 @@ const PROGRAM_SETTINGS = [
   'git.addCommitInfo',
 ];
 
-/** Indexing waits this long, so it does not slow down the opening window. */
-const AUTO_INDEX_DELAY_MS = 10_000;
+/** Search is prepared this late, so it does not slow down the opening window. */
+const PREPARE_SEARCH_DELAY_MS = 10_000;
 
 export async function activate(
   context: vscode.ExtensionContext,
@@ -90,9 +90,7 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   const semanticSearchService = new SemanticSearchService(
     snapshotManager,
     credentialsManager,
-    context,
   );
-  snapshotManager.setSemanticSearchService(semanticSearchService);
   const terminalApi = new TerminalApiService(
     snapshotManager,
     semanticSearchService,
@@ -126,7 +124,12 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   registerCommands(deps);
   addCommandToTerminals(context);
   void renewGitHooks(deps);
-  indexLater(context, semanticSearchService);
+  void credentialsManager.forgetUnusedKey();
+  const preparing = setTimeout(
+    () => semanticSearchService.prepareInBackground(),
+    PREPARE_SEARCH_DELAY_MS,
+  );
+  context.subscriptions.push({ dispose: () => clearTimeout(preparing) });
 
   const api = {
     snapshotManager,
@@ -162,23 +165,6 @@ async function useChangedSettings(manager: SnapshotManager): Promise<void> {
     void vscode.window.showErrorMessage(
       `CodeLapse could not use the changed settings: ${reason}`,
     );
-  }
-}
-
-function indexLater(
-  context: vscode.ExtensionContext,
-  search: SemanticSearchService,
-): void {
-  const isWanted = vscode.workspace
-    .getConfiguration('vscode-snapshots')
-    .get<boolean>('semanticSearch.autoIndex', false);
-  if (isWanted) {
-    const timer = setTimeout(() => {
-      search
-        .indexAllSnapshots()
-        .catch((error) => log(`Automatic indexing failed: ${error}`));
-    }, AUTO_INDEX_DELAY_MS);
-    context.subscriptions.push({ dispose: () => clearTimeout(timer) });
   }
 }
 
