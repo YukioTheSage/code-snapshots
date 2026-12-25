@@ -36,12 +36,14 @@
   },
   "files": [
     "codelapse.js",
+    "install.js",
     "README.md",
     "HELP.md",
     "API.md",
     "AI_GUIDE.md"
   ],
   "scripts": {
+    "postinstall": "node install.js",
     "test": "node --test test/launcher.test.mjs"
   },
   "engines": {

@@ -26,7 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   set `maxSnapshotStoreBytes`.
 - Comparing with a commit and listing branches are faster, and a command on a
   long history no longer opens a file for every snapshot.
-- The extension starts faster: libraries for search load when you search.
+- The extension starts faster: libraries for search load when you search, and the
+  snapshots no longer wait for the Git extension.
+- Marking changed lines no longer holds up VS Code after a big rewrite. With more
+  than 2,000 lines added and removed, it marks all from the first to the last.
+- On Linux and macOS, `codelapse` from npm starts without Node, unless install
+  scripts are off or Yarn installed it.
 - The Snapshots view opens quickly with a long history, also with a file filter.
   Snapshots from before last week are grouped by month and show their day.
 

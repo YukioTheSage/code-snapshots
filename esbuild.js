@@ -3,19 +3,32 @@ const esbuild = require('esbuild');
 const production = process.argv.includes('--production');
 const watch = process.argv.includes('--watch');
 
+/**
+ * Libraries that only a dynamic import() loads. Each gets a file of its own, so
+ * that VS Code does not have to read them all to start the extension.
+ */
+const LATER = {
+  genai: '@google/genai',
+  pinecone: '@pinecone-database/pinecone',
+  'java-parser': 'java-parser',
+};
+
 async function main() {
   const ctx = await esbuild.context({
-    entryPoints: ['src/extension.ts'],
+    entryPoints: { extension: 'src/extension.ts', ...LATER },
     bundle: true,
     format: 'cjs',
     minify: production,
     sourcemap: !production,
     sourcesContent: false,
     platform: 'node',
-    outfile: 'dist/extension.js',
+    outdir: 'dist',
+    // import() becomes require(), which finds the names a library exports.
+    supported: { 'dynamic-import': false },
     external: ['vscode'],
     logLevel: 'warning',
     plugins: [
+      ownFilePlugin,
       esbuildProblemMatcherPlugin
     ]
   });
@@ -26,6 +39,20 @@ async function main() {
     await ctx.dispose();
   }
 }
+
+/** @type {import('esbuild').Plugin} */
+const ownFilePlugin = {
+  name: 'own-file',
+
+  setup(build) {
+    build.onResolve({ filter: /./ }, ({ path, kind }) => {
+      const file = Object.keys(LATER).find((name) => LATER[name] === path);
+      return file && kind === 'dynamic-import'
+        ? { path: `./${file}.js`, external: true }
+        : undefined;
+    });
+  }
+};
 
 /**
  * @type {import('esbuild').Plugin}

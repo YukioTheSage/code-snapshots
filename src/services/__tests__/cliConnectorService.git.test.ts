@@ -148,6 +148,7 @@ describe('CliConnectorService git methods', () => {
     getSnapshotFileContent: jest.Mock;
     restoreSnapshot: jest.Mock;
     takeSnapshot: jest.Mock;
+    askProgram: jest.Mock;
   };
 
   const context = {
@@ -172,6 +173,7 @@ describe('CliConnectorService git methods', () => {
         filesSkipped: 0,
       }),
       takeSnapshot: jest.fn(),
+      askProgram: jest.fn(),
     };
 
     service = new CliConnectorService(
@@ -755,156 +757,71 @@ describe('CliConnectorService git methods', () => {
   });
 
   describe('compareSnapshotWithGitCommit', () => {
-    const snapshot = {
-      id: 'snap-2',
-      timestamp: Date.now(),
-      description: 'Before the rewrite',
-      files: {
-        'src/added.ts': { content: 'one\ntwo\n' },
-        'src/modified.ts': { diff: 'patch', baseSnapshotId: 'snap-1' },
-        'src/identical.ts': { content: 'same\n' },
-        'legacy/removed.ts': { deleted: true },
-        'assets/logo.png': { isBinary: true },
+    const request = { snapshotId: 'snap-2', commitHash: HEAD_COMMIT };
+    const differences = [
+      {
+        file: 'src/modified.ts',
+        changeType: 'modified',
+        linesAdded: 1,
+        linesRemoved: 1,
       },
+    ];
+    const fileChanges = {
+      added: [],
+      modified: ['src/modified.ts'],
+      deleted: [],
     };
 
-    beforeEach(() => {
-      terminalApi.getSnapshot.mockResolvedValue(snapshot);
-      terminalApi.getSnapshotFileContent.mockImplementation(
-        async (_snapshotId: string, filePath: string) => {
-          switch (filePath) {
-            case 'src/added.ts':
-              return 'one\ntwo\n';
-            case 'src/modified.ts':
-              return 'new line\n';
-            case 'src/identical.ts':
-              return 'same\n';
-            default:
-              return null;
-          }
-        },
+    it.each([
+      ['not-a-hash', 'Invalid commit hash: "not-a-hash"'],
+      [undefined, 'Invalid commit hash'],
+    ])('refuses %s as a commit hash', async (commitHash, message) => {
+      const response = await callApi('compareSnapshotWithGitCommit', {
+        ...request,
+        commitHash,
+      });
+
+      expect(response.success).toBe(false);
+      expect(response.error).toContain(message);
+      expect(terminalApi.askProgram).not.toHaveBeenCalled();
+    });
+
+    it('answers what the program found', async () => {
+      terminalApi.askProgram.mockResolvedValue({
+        ...request,
+        differences,
+        fileChanges,
+      });
+
+      const response = await callApi('compareSnapshotWithGitCommit', {
+        ...request,
+        includeFileList: true,
+      });
+
+      expect(terminalApi.askProgram).toHaveBeenCalledWith(
+        'compareSnapshotWithGitCommit',
+        { ...request, includeFileList: true },
       );
+      expect(response.result).toEqual({ differences, fileChanges });
     });
 
-    function installRepositoryWithCommit() {
-      const repository = createMockRepository();
-      repository.show.mockImplementation(
-        async (_ref: string, repositoryPath: string) => {
-          switch (repositoryPath) {
-            case 'src/modified.ts':
-              return 'old line\n';
-            case 'src/identical.ts':
-              return 'same\n';
-            case 'legacy/removed.ts':
-              return 'gone one\ngone two\n';
-            default:
-              throw new Error(
-                `fatal: path '${repositoryPath}' does not exist in '${HEAD_COMMIT}'`,
-              );
-          }
-        },
+    it('leaves out the lists nobody asked for', async () => {
+      terminalApi.askProgram.mockResolvedValue({ ...request, differences });
+
+      const response = await callApi('compareSnapshotWithGitCommit', request);
+
+      expect(response.result).toEqual({ differences });
+    });
+
+    it('passes on why the program could not compare', async () => {
+      terminalApi.askProgram.mockRejectedValue(
+        new Error('Snapshot missing not found'),
       );
-      installGitExtension(repository);
-      return repository;
-    }
 
-    it('validates the commit hash', async () => {
-      installRepositoryWithCommit();
-
-      const response = await callApi('compareSnapshotWithGitCommit', {
-        snapshotId: 'snap-2',
-        commitHash: 'not-a-hash',
-        includeFileList: true,
-      });
+      const response = await callApi('compareSnapshotWithGitCommit', request);
 
       expect(response.success).toBe(false);
-      expect(response.error).toBe('Invalid commit hash: "not-a-hash"');
-      // The repository must not be queried with a ref that was never validated.
-      expect(terminalApi.getSnapshot).not.toHaveBeenCalled();
-    });
-
-    it('rejects a missing commit hash', async () => {
-      installRepositoryWithCommit();
-
-      const response = await callApi('compareSnapshotWithGitCommit', {
-        snapshotId: 'snap-2',
-        includeFileList: true,
-      });
-
-      expect(response.success).toBe(false);
-      expect(response.error).toContain('Invalid commit hash');
-    });
-
-    it('classifies added, modified and deleted files', async () => {
-      installRepositoryWithCommit();
-
-      const response = await callApi('compareSnapshotWithGitCommit', {
-        snapshotId: 'snap-2',
-        commitHash: HEAD_COMMIT,
-        includeFileList: true,
-      });
-
-      expect(response.success).toBe(true);
-      expect(response.result.differences).toEqual([
-        { file: 'assets/logo.png', changeType: 'added' },
-        {
-          file: 'legacy/removed.ts',
-          changeType: 'deleted',
-          linesAdded: 0,
-          linesRemoved: 2,
-        },
-        {
-          file: 'src/added.ts',
-          changeType: 'added',
-          linesAdded: 2,
-          linesRemoved: 0,
-        },
-        {
-          file: 'src/modified.ts',
-          changeType: 'modified',
-          linesAdded: 1,
-          linesRemoved: 1,
-        },
-      ]);
-      expect(response.result.fileChanges).toEqual({
-        added: expect.arrayContaining(['src/added.ts', 'assets/logo.png']),
-        modified: ['src/modified.ts'],
-        deleted: ['legacy/removed.ts'],
-      });
-      expect(response.result.fileChanges.added).toHaveLength(2);
-    });
-
-    it('omits per-file line counts when includeFileList is false', async () => {
-      installRepositoryWithCommit();
-
-      const response = await callApi('compareSnapshotWithGitCommit', {
-        snapshotId: 'snap-2',
-        commitHash: HEAD_COMMIT,
-        includeFileList: false,
-      });
-
-      expect(response.success).toBe(true);
-      expect(response.result.differences).toEqual([
-        { file: 'assets/logo.png', changeType: 'added' },
-        { file: 'legacy/removed.ts', changeType: 'deleted' },
-        { file: 'src/added.ts', changeType: 'added' },
-        { file: 'src/modified.ts', changeType: 'modified' },
-      ]);
-      expect(response.result.fileChanges).toBeUndefined();
-    });
-
-    it('throws a clear error when the snapshot does not exist', async () => {
-      installRepositoryWithCommit();
-      terminalApi.getSnapshot.mockResolvedValue(null);
-
-      const response = await callApi('compareSnapshotWithGitCommit', {
-        snapshotId: 'missing',
-        commitHash: HEAD_COMMIT,
-        includeFileList: true,
-      });
-
-      expect(response.success).toBe(false);
-      expect(response.error).toContain('Snapshot missing not found');
+      expect(response.error).toBe('Snapshot missing not found');
     });
   });
 

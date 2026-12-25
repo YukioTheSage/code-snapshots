@@ -24,9 +24,9 @@ says so.
 
 The program also runs without Node. Each release has it as a download for every
 system, and the VS Code extension brings its own, which works in the terminals of
-VS Code without installing anything. Started that way it is also quicker, because
-most of the time a short command takes through npm is Node starting. For scripts
-with many calls there is `codelapse serve`, which starts once.
+VS Code without installing anything. On Windows that
+is also quicker, because a command from npm has to start Node first there. For
+scripts with many calls there is `codelapse serve`, which starts once.
 
 ## Everyday use
 

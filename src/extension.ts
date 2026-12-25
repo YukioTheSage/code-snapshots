@@ -34,26 +34,8 @@ export async function activate(context: vscode.ExtensionContext) {
   log('CodeLapse extension is activating...'); // Use logger
 
   try {
-    // --- Get Git API ---
-    let gitApi: GitAPI | null = null;
-    try {
-      const gitExtension =
-        vscode.extensions.getExtension<GitExtension>('vscode.git');
-      if (gitExtension) {
-        if (!gitExtension.isActive) {
-          log('Git extension found but not active, activating...');
-          await gitExtension.activate(); // Wait for activation
-        }
-        gitApi = gitExtension.exports.getAPI(1);
-        log('Successfully retrieved Git API.');
-      } else {
-        log('Git extension not found.');
-      }
-    } catch (err) {
-      log(`Error getting Git API: ${err}`);
-      // Proceed without Git API, features will be disabled
-    }
-    // --- End Get Git API ---
+    // The Git extension can take a while. The snapshots do not have to wait.
+    const gitExtension = findGitApi();
 
     // Create a status bar item to show extension status
     const statusBarItem = vscode.window.createStatusBarItem(
@@ -197,6 +179,8 @@ export async function activate(context: vscode.ExtensionContext) {
       semanticSearchService,
     );
     log('TerminalApiService initialized successfully');
+
+    const gitApi = await gitExtension;
 
     // Initialize CLI Connector Service
     log('Initializing CliConnectorService...');
@@ -443,6 +427,28 @@ export async function activate(context: vscode.ExtensionContext) {
     vscode.window.showErrorMessage(
       `Failed to activate CodeLapse extension: ${errMsg}`,
     );
+  }
+}
+
+/** Null when there is none, and what needs Git is not available then. */
+async function findGitApi(): Promise<GitAPI | null> {
+  try {
+    const gitExtension =
+      vscode.extensions.getExtension<GitExtension>('vscode.git');
+    if (!gitExtension) {
+      log('Git extension not found.');
+      return null;
+    }
+    if (!gitExtension.isActive) {
+      log('Git extension found but not active, activating...');
+      await gitExtension.activate();
+    }
+    const api = gitExtension.exports.getAPI(1);
+    log('Successfully retrieved Git API.');
+    return api;
+  } catch (err) {
+    log(`Error getting Git API: ${err}`);
+    return null;
   }
 }
 
