@@ -53,6 +53,8 @@ function main() {
       "--disable-updates",
       "--disable-crash-reporter",
       "--disable-workspace-trust",
+      // Not the profile of the developer's own VS Code.
+      "--user-data-dir=" + fs.mkdtempSync(path.join(os.tmpdir(), "codelapse-user-")),
       fixtureRoot,
     ];
 

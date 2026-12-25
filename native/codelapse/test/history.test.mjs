@@ -116,3 +116,27 @@ test('the copy of all records never says something old', async (t) => {
   w.write(copy, 'not a copy');
   assert.equal(list().length, 17);
 });
+
+test('a snapshot with missing content does not hide the others', (t) => {
+  const w = workspace(t);
+  const ids = [];
+  const made = [];
+  for (const name of ['a', 'b', 'c']) {
+    if (name === 'c') {
+      w.remove('b');
+    }
+    w.write(`${name}/${name}.txt`, name);
+    ids.push(w.create(name));
+    made.push(packs(w).find((pack) => !made.includes(pack)));
+  }
+  w.remove(`.snapshots/store/packs/${made[1]}`);
+  const api = (method) => w.ok('api', method).result;
+  const { counts } = api('getChangeCounts');
+  assert.equal(counts[ids[0]].modified, 0);
+  assert.match(counts[ids[1]].error, /missing|not/i);
+  const { files } = api('getFileSpans');
+  assert.deepEqual(files['a/a.txt'], [[0, 2]]);
+  // Only in the one that cannot be read.
+  assert.equal(files['b/b.txt'], undefined);
+  assert.deepEqual(files['c/c.txt'], [[2, 2]]);
+});

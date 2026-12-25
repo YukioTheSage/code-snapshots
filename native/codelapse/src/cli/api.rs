@@ -15,9 +15,7 @@ use crate::engine::compare::{Counts, changes, count_changes, file_spans};
 use crate::engine::{Access, Snapshot};
 use crate::json::{self, Object, get_path};
 use crate::path;
-use crate::util::start_threads;
 use anyhow::{Context, Result, anyhow, bail};
-use rayon::prelude::*;
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
@@ -400,20 +398,18 @@ fn run_counts(call: &Call) -> Result<Reply> {
     let ids: HashSet<String> = call.list("ids").into_iter().collect();
     let is_asked = |snapshot: &&Snapshot| !call.has("ids") || ids.contains(&snapshot.id);
     let asked: Vec<_> = store.snapshots().iter().filter(is_asked).collect();
-    start_threads();
-    let count = |snapshot: &&Snapshot| {
-        let counts = match count_changes(&store, snapshot) {
-            Ok(Counts {
-                added,
-                modified,
-                deleted,
-            }) => json!({ "added": added, "modified": modified, "deleted": deleted }),
-            Err(err) => json!({ "error": format!("{err:#}") }),
-        };
-        (snapshot.id.clone(), counts)
-    };
-    let counts: Vec<_> = asked.par_iter().map(count).collect();
-    Ok(Reply::new().with("counts", Object::from_iter(counts)))
+    let counts = count_changes(&store, &asked).into_iter().map(|counts| {
+        counts.map_or_else(
+            |err| json!({ "error": format!("{err:#}") }),
+            |Counts {
+                 added,
+                 modified,
+                 deleted,
+             }| json!({ "added": added, "modified": modified, "deleted": deleted }),
+        )
+    });
+    let ids = asked.iter().map(|snapshot| snapshot.id.clone());
+    Ok(Reply::new().with("counts", Object::from_iter(ids.zip(counts))))
 }
 
 /// In which full snapshots each path has a file, as pairs of positions in the

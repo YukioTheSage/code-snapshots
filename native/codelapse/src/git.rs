@@ -5,7 +5,8 @@ use crate::fs;
 use crate::path::{from_system, is_full, join, parent};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::thread::JoinHandle;
 
@@ -167,6 +168,35 @@ fn find_git() -> Option<PathBuf> {
         .find(|path| path.is_file())
 }
 
+/// What only reads, and runs nothing but filters.
+const ONLY_READS: &[&str] = &[
+    "cat-file",
+    "for-each-ref",
+    "ls-files",
+    "ls-tree",
+    "remote",
+    "status",
+];
+
+/// Git for Windows has a small git.exe in PATH that starts the real one, and
+/// starting a program is slow there. This is the real one, with the folders
+/// that the small one adds to PATH.
+fn behind_launcher(git: &Path) -> Option<(PathBuf, OsString)> {
+    if !cfg!(windows) || !git.parent()?.ends_with("cmd") {
+        return None;
+    }
+    let top = git.parent()?.parent()?;
+    let mut folders = ["mingw64", "clangarm64"]
+        .iter()
+        .map(|system| top.join(system).join("bin"));
+    let bin = folders.find(|bin| bin.join("git.exe").is_file())?;
+    let known = std::env::var_os("PATH").unwrap_or_default();
+    let list = [bin.clone(), top.join("usr").join("bin")]
+        .into_iter()
+        .chain(std::env::split_paths(&known));
+    Some((bin.join("git.exe"), std::env::join_paths(list).ok()?))
+}
+
 /// One run of git.
 #[derive(Default)]
 pub struct Git<'a> {
@@ -206,7 +236,19 @@ impl<'a> Git<'a> {
     /// Does not wait, so that several questions can be asked at once.
     pub fn start(self) -> Running {
         let name = self.args[0].to_owned();
-        let mut command = Command::new(find_git().unwrap_or_default());
+        let git = find_git().unwrap_or_default();
+        let real = ONLY_READS
+            .contains(&self.args[0])
+            .then(|| behind_launcher(&git))
+            .flatten();
+        let mut command = match real {
+            Some((real, path)) => {
+                let mut command = Command::new(real);
+                command.env("PATH", path);
+                command
+            }
+            None => Command::new(git),
+        };
         command
             .args(self.args)
             .current_dir(if self.folder.is_empty() {
