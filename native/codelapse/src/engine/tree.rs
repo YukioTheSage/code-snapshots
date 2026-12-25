@@ -4,10 +4,11 @@
 use super::objects::{Hash, NO_HASH};
 use super::store::Store;
 use crate::path::{is_git_name, is_valid_name, join};
-use crate::util::hex;
+use crate::util::{hex, start_threads};
 use anyhow::{Context, Result};
 use compact_str::CompactString;
 use hashbrown::HashSet;
+use rayon::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::collections::BTreeMap;
 
@@ -168,26 +169,55 @@ impl Store {
 
     /// Everything that some snapshot uses.
     pub fn reachable(&self) -> Result<HashSet<Hash>> {
-        fn mark(store: &Store, hash: Hash, live: &mut HashSet<Hash>) -> Result<()> {
-            if !live.insert(hash) {
-                return Ok(());
-            }
-            for entry in store.read_tree(&hash)? {
-                if entry.kind == Kind::Dir {
-                    mark(store, entry.hash, live)?;
-                } else {
-                    live.insert(entry.hash);
-                }
-            }
-            Ok(())
-        }
-        let mut live = HashSet::new();
-        for snapshot in self.snapshots() {
-            mark(self, snapshot.root, &mut live)?;
-        }
+        let roots = self.snapshots().iter().map(|snapshot| snapshot.root);
+        let (mut live, files) = self.all_under(roots, Err)?;
+        live.extend(files);
         Ok(live)
     }
+
+    /// The hashes of all folders and of all files under some folders. What many
+    /// of them share is read once. damaged decides whether to go on without a
+    /// folder.
+    pub fn all_under(
+        &self,
+        roots: impl Iterator<Item = Hash>,
+        mut damaged: impl FnMut(anyhow::Error) -> Result<()>,
+    ) -> Result<(HashSet<Hash>, HashSet<Hash>)> {
+        let mut folders = HashSet::new();
+        let mut files = HashSet::new();
+        let mut level: Vec<Hash> = roots.filter(|root| folders.insert(*root)).collect();
+        while !level.is_empty() {
+            let read = |hash: &Hash| self.read_tree(hash);
+            let trees: Vec<_> = if level.len() < WORTH_SHARING {
+                level.iter().map(read).collect()
+            } else {
+                start_threads();
+                level.par_iter().map(read).collect()
+            };
+            level.clear();
+            for tree in trees {
+                let entries = match tree {
+                    Ok(entries) => entries,
+                    Err(err) => {
+                        damaged(err)?;
+                        continue;
+                    }
+                };
+                for entry in entries {
+                    if entry.kind != Kind::Dir {
+                        files.insert(entry.hash);
+                    } else if folders.insert(entry.hash) {
+                        level.push(entry.hash);
+                    }
+                }
+            }
+        }
+        Ok((folders, files))
+    }
 }
+
+/// Starting threads for fewer folders than this takes longer than reading them.
+const WORTH_SHARING: usize = 64;
 
 impl Default for TreeEntry {
     fn default() -> TreeEntry {

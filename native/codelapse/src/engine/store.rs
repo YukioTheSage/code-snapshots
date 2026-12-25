@@ -219,10 +219,10 @@ impl Store {
             }
         }
         self.objects.load()?;
-        self.load_records(can_write)
+        self.load_records()
     }
 
-    fn load_records(&mut self, can_write: bool) -> Result<()> {
+    fn load_records(&mut self) -> Result<()> {
         let dir = self.path("snapshots");
         let entries = match fs::list(&dir) {
             Err(fs::Error::NotFound) => Vec::new(),
@@ -257,9 +257,7 @@ impl Store {
         }
         self.snapshots
             .sort_unstable_by(|a, b| (a.sequence, &a.id).cmp(&(b.sequence, &b.id)));
-        if can_write {
-            records::save_if_useful(self, &stats, &read, now_ns());
-        }
+        records::save_if_useful(self, &stats, &read, now_ns());
         for path in self.damaged() {
             warn(format!("Warning: {path} is damaged and was left out"));
         }

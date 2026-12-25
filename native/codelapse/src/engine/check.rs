@@ -1,9 +1,8 @@
 //! Finds damage before it is needed.
 
 use super::objects::Hash;
-use super::{Kind, Snapshot, Store};
+use super::{Snapshot, Store};
 use crate::util::start_threads;
-use hashbrown::HashSet;
 use rayon::prelude::*;
 use std::collections::BTreeMap;
 use std::fmt;
@@ -33,12 +32,15 @@ pub fn check<'a>(
     snapshots: impl IntoIterator<Item = &'a Snapshot>,
 ) -> Vec<BrokenFile> {
     let snapshots: Vec<_> = snapshots.into_iter().collect();
-    let mut seen = Seen::default();
-    for snapshot in &snapshots {
-        seen.add_folder(store, &snapshot.root);
-    }
+    let mut has_bad_folder = false;
+    let roots = snapshots.iter().map(|snapshot| snapshot.root);
+    let found = store.all_under(roots, |_| {
+        has_bad_folder = true;
+        Ok(())
+    });
+    let files: Vec<Hash> =
+        found.map_or_else(|_| Vec::new(), |(_, files)| files.into_iter().collect());
     start_threads();
-    let files: Vec<Hash> = seen.files.into_iter().collect();
     let bad: BTreeMap<Hash, String> = files
         .par_iter()
         .map_init(Vec::new, |data, hash| {
@@ -47,7 +49,7 @@ pub fn check<'a>(
         })
         .flatten_iter()
         .collect();
-    if bad.is_empty() && !seen.has_bad_folder {
+    if bad.is_empty() && !has_bad_folder {
         return Vec::new();
     }
     // Only now is it worth finding out where each content is used.
@@ -55,33 +57,6 @@ pub fn check<'a>(
         .iter()
         .flat_map(|snapshot| broken_in(store, snapshot, &bad));
     broken.collect()
-}
-
-/// What the snapshots hold, each once.
-#[derive(Default)]
-struct Seen {
-    folders: HashSet<Hash>,
-    files: HashSet<Hash>,
-    has_bad_folder: bool,
-}
-
-impl Seen {
-    fn add_folder(&mut self, store: &Store, hash: &Hash) {
-        if !self.folders.insert(*hash) {
-            return;
-        }
-        let Ok(entries) = store.read_tree(hash) else {
-            self.has_bad_folder = true;
-            return;
-        };
-        for entry in entries {
-            if entry.kind == Kind::Dir {
-                self.add_folder(store, &entry.hash);
-            } else {
-                self.files.insert(entry.hash);
-            }
-        }
-    }
 }
 
 fn broken_in(store: &Store, snapshot: &Snapshot, bad: &BTreeMap<Hash, String>) -> Vec<BrokenFile> {

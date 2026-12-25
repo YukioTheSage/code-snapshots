@@ -83,6 +83,10 @@ another snapshot.
 Every save makes a pack, and every command opens them all. When there are more
 than 50 packs under 1 MB, the save that notices it puts them together in one.
 
+**Opening** (`engine/store.rs`, `engine/records.rs`). Every snapshot has its own
+record, a small file. `records` holds a copy of all of them, so that a command
+does not open a thousand files; a record that changed since is read again.
+
 **Saving** (`engine/scan.rs`, `engine/manifest.rs`). The workspace is read folder by
 folder on several threads. `manifest` remembers each file's size, times and
 hash, in folder order, so only files that changed are read. A folder with no
