@@ -31,7 +31,12 @@ describe('closing the window', () => {
     (service as any).createConnectionFile();
   });
 
-  afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+  afterEach(() => {
+    // The first test stops the clean-up half way, before the server closes.
+    (service as any).chunkerConfigSubscription = undefined;
+    service.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
 
   it('removes the connection file even when nothing else can be cleaned up', () => {
     expect(fs.existsSync(file)).toBe(true);
