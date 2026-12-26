@@ -83,9 +83,12 @@ pub fn restore(
     let current = if !files.is_empty() {
         store.current().clone()
     } else if target.is_selective {
-        Current::default()
+        Current {
+            jumps: store.current().jumps.clone(),
+            ..Current::default()
+        }
     } else {
-        Current::from(target)
+        store.current().restored_to(target, store.next_sequence())
     };
     let mut result = Restored {
         files: 0,

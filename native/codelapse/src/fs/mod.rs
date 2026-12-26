@@ -284,6 +284,24 @@ pub fn remove_tree(path: &str) -> Result<()> {
     }
 }
 
+/// Moves a folder. One that nobody may write to cannot be moved to another
+/// place either, so that is changed.
+pub fn rename_folder(from: &str, to: &str) -> Result<()> {
+    match rename(from, to, Sync::None) {
+        Err(Error::Denied) if cfg!(unix) => {
+            let found = lstat(from)?;
+            if !found.is_dir() || found.mode & 0o200 != 0 {
+                return Err(Error::Denied);
+            }
+            set_mode(from, found.mode | 0o700)?;
+            rename(from, to, Sync::None).inspect_err(|_| {
+                let _ = set_mode(from, found.mode);
+            })
+        }
+        other => other,
+    }
+}
+
 fn make_writable(path: &str) {
     let _ = set_mode(path, 0o700);
     for entry in list(path).unwrap_or_default() {

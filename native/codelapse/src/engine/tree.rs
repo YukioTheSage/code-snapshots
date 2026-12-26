@@ -213,7 +213,10 @@ impl Store {
                 .iter()
                 .filter(|snapshot| !is_gone(snapshot))
         };
-        let (mut live, files) = self.all_under(snapshots().flat_map(Snapshot::roots), Err)?;
+        let mut others = super::copies::needed(self)?;
+        others.extend(&self.also_needed);
+        let roots = snapshots().flat_map(Snapshot::roots).chain(others);
+        let (mut live, files) = self.all_under(roots, Err)?;
         live.extend(files);
         live.extend(snapshots().filter_map(Snapshot::rules));
         Ok(live)

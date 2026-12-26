@@ -176,41 +176,101 @@ impl LineDiff<'_> {
     }
 }
 
+/// A part of two texts that were put together.
+enum Part<'x, 'a> {
+    /// Both agree on it, or only one of them changed it.
+    One(&'x [Line<'a>]),
+    /// Both changed it, in different ways.
+    Both(&'x [Line<'a>], &'x [Line<'a>]),
+}
+
+/// Where a side is in its changes.
+struct Side {
+    regions: std::iter::Peekable<std::vec::IntoIter<Region>>,
+    /// How far its lines are behind those of the old text, so far.
+    shift: isize,
+}
+
+impl Side {
+    fn new(diff: &LineDiff) -> Side {
+        Side {
+            regions: diff.regions().into_iter().peekable(),
+            shift: 0,
+        }
+    }
+
+    /// Its line that stands where this one of the old text does.
+    fn place(&self, old: usize) -> usize {
+        old.saturating_add_signed(self.shift)
+    }
+
+    /// Goes past the next change if it is one of these lines, or right next to
+    /// them. Returns where it ends in the old text.
+    fn pass(&mut self, end: usize) -> Option<usize> {
+        let region = self.regions.next_if(|region| region.old.start <= end)?;
+        self.shift = region.new.end as isize - region.old.end as isize;
+        Some(region.old.end)
+    }
+}
+
+fn parts<'x, 'a>(a: &'x LineDiff<'a>, b: &'x LineDiff<'a>) -> Vec<Part<'x, 'a>> {
+    let mut parts = Vec::new();
+    let mut at = 0;
+    let (mut side_a, mut side_b) = (Side::new(a), Side::new(b));
+    loop {
+        let next = [side_a.regions.peek(), side_b.regions.peek()];
+        let starts = next.into_iter().flatten().map(|region| region.old.start);
+        let Some(start) = starts.min() else { break };
+        let from = (side_a.place(start), side_b.place(start));
+        let (mut end, mut by_a, mut by_b) = (start, false, false);
+        // What one side changed can reach into what the other did.
+        loop {
+            if let Some(further) = side_a.pass(end) {
+                (end, by_a) = (end.max(further), true);
+            } else if let Some(further) = side_b.pass(end) {
+                (end, by_b) = (end.max(further), true);
+            } else {
+                break;
+            }
+        }
+        let of_a = &a.new[from.0..side_a.place(end)];
+        let of_b = &b.new[from.1..side_b.place(end)];
+        parts.push(Part::One(&a.old[at..start]));
+        match (by_a, by_b) {
+            (true, true) => {
+                let same = |pair: &(&Line, &Line)| pair.0 == pair.1;
+                let head = of_a.iter().zip(of_b).take_while(same).count();
+                let (rest_a, rest_b) = (&of_a[head..], &of_b[head..]);
+                let tail = rest_a.iter().rev().zip(rest_b.iter().rev());
+                let tail = tail.take_while(same).count();
+                let (in_a, in_b) = (rest_a.len() - tail, rest_b.len() - tail);
+                parts.push(Part::One(&of_a[..head]));
+                if in_a + in_b > 0 {
+                    parts.push(Part::Both(&rest_a[..in_a], &rest_b[..in_b]));
+                }
+                parts.push(Part::One(&rest_a[in_a..]));
+            }
+            (true, _) => parts.push(Part::One(of_a)),
+            _ => parts.push(Part::One(of_b)),
+        }
+        at = end;
+    }
+    parts.push(Part::One(&a.old[at..]));
+    parts
+}
+
 /// Puts two changes of the same text together. Nothing if both changed the same
 /// lines, or lines right next to each other, in different ways: which of them
 /// counts is not for a program to say.
 pub fn merge(base: &str, a: &str, b: &str) -> Option<String> {
     let (a, b) = (LineDiff::new(base, a, false), LineDiff::new(base, b, false));
-    let (regions_a, regions_b) = (a.regions(), b.regions());
-    let mut from_a = regions_a.iter().peekable();
-    let mut from_b = regions_b.iter().peekable();
     let mut lines: Vec<&Line> = Vec::new();
-    let mut at = 0;
-    loop {
-        let is_a_next = match (from_a.peek(), from_b.peek()) {
-            (None, None) => break,
-            (Some(x), Some(y)) if x.old.start <= y.old.end && y.old.start <= x.old.end => {
-                let is_same = x.old == y.old && a.new[x.new.clone()] == b.new[y.new.clone()];
-                if !is_same {
-                    return None;
-                }
-                from_b.next();
-                true
-            }
-            (Some(x), Some(y)) => x.old.start < y.old.start,
-            (x, _) => x.is_some(),
-        };
-        let (region, side) = if is_a_next {
-            (from_a.next()?, &a)
-        } else {
-            (from_b.next()?, &b)
-        };
-        lines.extend(&a.old[at..region.old.start]);
-        lines.extend(&side.new[region.new.clone()]);
-        at = region.old.end;
+    for part in parts(&a, &b) {
+        match part {
+            Part::One(same) => lines.extend(same),
+            Part::Both(..) => return None,
+        }
     }
-    lines.extend(&a.old[at..]);
-
     let last = lines.len().saturating_sub(1);
     let mut out = String::with_capacity(base.len());
     for (i, line) in lines.into_iter().enumerate() {
@@ -223,6 +283,50 @@ pub fn merge(base: &str, a: &str, b: &str) -> Option<String> {
     }
     Some(out)
 }
+
+/// The same, but where both changed the same lines it keeps both versions, one
+/// after the other, between lines that name them.
+pub fn merge_with_both(base: &str, a: &str, b: &str, names: [&str; 2]) -> String {
+    let end = if a.contains("\r\n") { "\r\n" } else { "\n" };
+    let (a, b) = (LineDiff::new(base, a, false), LineDiff::new(base, b, false));
+    let mut out = String::with_capacity(base.len());
+    let add = |out: &mut String, lines: &[Line]| {
+        for line in lines {
+            // Something can come after a last line that had no line break.
+            if !out.is_empty() && !out.ends_with('\n') {
+                out.push_str(end);
+            }
+            out.push_str(&line.text);
+            if !line.is_open {
+                out.push('\n');
+            }
+        }
+    };
+    let mark = |out: &mut String, text: String| {
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push_str(end);
+        }
+        out.push_str(&text);
+        out.push_str(end);
+    };
+    for part in parts(&a, &b) {
+        match part {
+            Part::One(same) => add(&mut out, same),
+            Part::Both(of_a, of_b) => {
+                mark(&mut out, format!("{BOTH_START} {}", names[0]));
+                add(&mut out, of_a);
+                mark(&mut out, "=======".into());
+                add(&mut out, of_b);
+                mark(&mut out, format!("{BOTH_END} {}", names[1]));
+            }
+        }
+    }
+    out
+}
+
+/// The lines around two versions, as git writes them. Editors know them.
+pub const BOTH_START: &str = "<<<<<<<";
+pub const BOTH_END: &str = ">>>>>>>";
 
 /// In the layout of today's CLI.
 pub fn unified(path: &str, old: &str, new: &str) -> String {
@@ -362,6 +466,34 @@ mod tests {
             assert_eq!(merge(base, a, b), None, "{a:?} and {b:?}");
             assert_eq!(merge(base, b, a), None, "{b:?} and {a:?}");
         }
+    }
+
+    #[test]
+    fn both_versions_are_kept_where_two_changes_meet() {
+        let both = |base, a, b| merge_with_both(base, a, b, ["mine", "theirs"]);
+        assert_eq!(
+            both(
+                "1\n2\n3\n4\n5\n6\n",
+                "0\n1\n2\nA\n4\n5\n6\n",
+                "1\n2\nB\n4\n5\n"
+            ),
+            "0\n1\n2\n<<<<<<< mine\nA\n=======\nB\n>>>>>>> theirs\n4\n5\n"
+        );
+        // Without a line break at the end, and with those of Windows.
+        assert_eq!(
+            both("a\r\nb", "a\r\nc", "a\r\nd"),
+            "a\r\n<<<<<<< mine\r\nc\r\n=======\r\nd\r\n>>>>>>> theirs\r\n"
+        );
+        // Lines that both added are there once.
+        assert_eq!(
+            both("", "x\n1\ny\n", "x\n2\ny\n"),
+            "x\n<<<<<<< mine\n1\n=======\n2\n>>>>>>> theirs\ny\n"
+        );
+        // One change of many lines can meet several small ones.
+        assert_eq!(
+            both("1\n2\n3\n4\n5\n", "A\n5\n", "1\nB\n3\nC\n5\n"),
+            "<<<<<<< mine\nA\n=======\n1\nB\n3\nC\n>>>>>>> theirs\n5\n"
+        );
     }
 
     #[test]

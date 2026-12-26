@@ -109,28 +109,10 @@ fn trash_place(repo: &Repo) -> Result<String> {
     Ok(join(&trash, &random_hex::<8>()))
 }
 
-/// Moves a folder. One that nobody may write to cannot be moved to another
-/// place either, so that is changed.
-pub fn rename_folder(from: &str, to: &str) -> fs::Result<()> {
-    match fs::rename(from, to, Sync::None) {
-        Err(fs::Error::Denied) if cfg!(unix) => {
-            let found = fs::lstat(from)?;
-            if !found.is_dir() || found.mode & 0o200 != 0 {
-                return Err(fs::Error::Denied);
-            }
-            fs::set_mode(from, found.mode | 0o700)?;
-            fs::rename(from, to, Sync::None).inspect_err(|_| {
-                let _ = fs::set_mode(from, found.mode);
-            })
-        }
-        other => other,
-    }
-}
-
 pub fn throw_away(repo: &Repo, path: &str) -> Result<()> {
     if fs::exists(path) {
         let trash = trash_place(repo)?;
-        rename_folder(path, &trash).with_context(|| format!("Cannot move {path}"))?;
+        fs::rename_folder(path, &trash).with_context(|| format!("Cannot move {path}"))?;
     }
     Ok(())
 }
@@ -400,7 +382,7 @@ fn fill_up(repo: &Repo) -> Result<()> {
 fn extras_of(source: &Repo, settings: &Settings) -> Result<Vec<Extra>> {
     let mut include = source.usable(settings.include.clone())?;
     super::add_listed(source, &mut include)?;
-    look_at_all(source, &include, "")
+    look_at_all(&source.top, &include, "")
 }
 
 fn build(repo: &Repo, source: &Repo, commit: &str, settings: &Settings) -> Result<()> {
@@ -416,7 +398,7 @@ fn build(repo: &Repo, source: &Repo, commit: &str, settings: &Settings) -> Resul
         }
         crash_point();
         let extras = extras_of(source, settings)?;
-        let problems = copy_extras(source, &files, &extras.iter().collect::<Vec<_>>())?;
+        let problems = copy_extras(&source.top, &files, &extras.iter().collect::<Vec<_>>())?;
         if let Some(problem) = problems.first() {
             bail!("{problem}");
         }

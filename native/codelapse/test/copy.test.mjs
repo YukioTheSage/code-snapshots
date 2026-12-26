@@ -1,0 +1,595 @@
+// Copies of a project in which agents work at the same time: making them, bringing
+// their work together, and losing nothing where two of them changed the same.
+
+import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { test } from 'node:test';
+import { windows, workspace } from './engine.mjs';
+
+const TWENTY = Array.from({ length: 20 }, (_, i) => `line ${i}\n`).join('');
+
+/** The text with some of its lines replaced. */
+const lines = (changes, text = TWENTY) =>
+  text
+    .split('\n')
+    .map((line, i) => changes[i] ?? line)
+    .join('\n');
+
+/** A project in a folder of its own, so that its copies are cleaned up with it. */
+function project(t) {
+  const outer = workspace(t);
+  fs.rmSync(outer.path('package.json'));
+  const w = at(outer, outer.path('app'));
+  w.write('package.json', '{}\n');
+  w.write('a.txt', TWENTY);
+  w.write('src/deep/b.txt', 'b\n');
+  return w;
+}
+
+/** The same program in another folder. */
+const at = (w, dir) =>
+  Object.assign(Object.create(Object.getPrototypeOf(w)), w, { dir });
+
+const check = (name, body, options = {}) =>
+  test(name, options, (t) => body(project(t), t));
+
+function copy(w, name, ...more) {
+  return at(w, w.ok('copy', 'add', name, ...more).path);
+}
+
+function fails(w, pattern, ...args) {
+  const { code, out } = w.run(args);
+  assert.equal(code, 1, JSON.stringify(out));
+  assert.match(out.error, pattern);
+  return out;
+}
+
+const merge = (w, name, ...more) => w.ok('copy', 'merge', name, ...more);
+const update = (w, name, ...more) => w.ok('copy', 'update', name, ...more);
+const list = (w) => w.ok('copy', 'list');
+
+// ---- Making one ----
+
+check('a copy has the files as they are now and no others', (w) => {
+  w.create('old');
+  w.write('.gitignore', '.env\n');
+  w.write('.env', 'SECRET=1\n');
+  w.write('a.txt', 'not saved yet\n');
+  if (!windows) {
+    fs.chmodSync(w.path('src/deep/b.txt'), 0o755);
+    fs.symlinkSync('a.txt', w.path('link'));
+  }
+  const a = copy(w, 'one');
+  assert.equal(a.dir, path.join(path.dirname(w.dir), 'app-copies', 'one'));
+  const { '.env': secret, ...rest } = w.files();
+  assert.ok(secret);
+  assert.deepEqual(a.files(), rest);
+  assert.equal(a.list().length, 1);
+  assert.deepEqual(a.ok('agent', 'steps').steps, []);
+  a.ok('store', 'verify');
+});
+
+check('a copy can begin with an older snapshot, elsewhere', (w) => {
+  const old = w.create('old');
+  w.write('a.txt', 'new\n');
+  const elsewhere = path.join(path.dirname(w.dir), 'x', 'here');
+  const a = copy(w, 'one', '--from', old, '--path', '../x/here');
+  assert.equal(a.dir, elsewhere);
+  assert.equal(a.read('a.txt'), TWENTY);
+  // The project went on, and the copy did nothing.
+  assert.equal(list(w).copies[0].newInProject, 1);
+  merge(w, 'one');
+  assert.equal(w.read('a.txt'), 'new\n');
+  update(w, 'one');
+  assert.equal(a.read('a.txt'), 'new\n');
+});
+
+check('what snapshots leave out can come along', (w) => {
+  w.write('.gitignore', 'node_modules\n.env\n');
+  w.write('node_modules/m/index.js', 'x\n');
+  w.write('.env', 'A=1\n');
+  const a = copy(w, 'one', '--include', 'node_modules,.env');
+  assert.equal(a.read('node_modules/m/index.js'), 'x\n');
+  assert.equal(a.read('.env'), 'A=1\n');
+  fails(w, /does not exist/, 'copy', 'add', 'two', '--include', 'nope');
+  fails(w, /gets it anyway/, 'copy', 'add', 'two', '--include', 'src');
+  fails(w, /not inside/, 'copy', 'add', 'two', '--include', '../x');
+  assert.equal(list(w).copies.length, 1);
+});
+
+check('settings and hooks that git ignores come along', (w) => {
+  w.write('.gitignore', '.vscode\n.cursor\n');
+  w.followAgents();
+  w.config({ maxSnapshots: 7 });
+  const a = copy(w, 'one');
+  assert.equal(a.read('.cursor/hooks.json'), w.read('.cursor/hooks.json'));
+  const { stdout } = spawnSync(w.engine.command[0], ['agent', 'hook', 'cursor'], {
+    ...a.options({}),
+    input: JSON.stringify({
+      hook_event_name: 'beforeSubmitPrompt',
+      conversation_id: 's',
+      cwd: a.dir,
+    }),
+  });
+  assert.equal(stdout, '');
+  assert.equal(a.ok('config', 'get', 'maxSnapshots').config, 7);
+});
+
+check('the rules that only git has in the project hold in the copy', (w) => {
+  spawnSync('git', ['init', '-q'], { cwd: w.dir });
+  w.write('.git/info/exclude', 'private\n');
+  w.write('private', 'mine\n');
+  const a = copy(w, 'one', '--include', 'private');
+  a.write('private', 'changed\n');
+  a.write('c.txt', 'c\n');
+  assert.deepEqual(list(w).copies[0].changed, ['c.txt']);
+  update(w, 'one');
+  merge(w, 'one');
+  assert.equal(w.read('private'), 'mine\n');
+  assert.equal(a.read('private'), 'changed\n');
+});
+
+check('names and places that cannot be are refused', (w) => {
+  for (const name of ['', '..', '.x', '-x', 'a/b', 'a b', 'é']) {
+    assert.equal(w.run(['copy', 'add', name]).code, 1, name);
+  }
+  copy(w, 'one');
+  fails(w, /already/, 'copy', 'add', 'ONE');
+  fails(w, /inside the project/, 'copy', 'add', 'two', '--path', 'inner');
+  fails(w, /inside the project/, 'copy', 'add', 'two', '--path', w.dir + '/x/y');
+  assert.ok(!w.exists('x'));
+  const taken = path.join(path.dirname(w.dir), 'taken');
+  fs.mkdirSync(taken);
+  fs.writeFileSync(path.join(taken, 'f'), 'mine');
+  fails(w, /not empty/, 'copy', 'add', 'two', '--path', '../taken');
+  assert.equal(fs.readFileSync(path.join(taken, 'f'), 'utf8'), 'mine');
+  assert.equal(list(w).copies.length, 1);
+});
+
+check('a copy inside a larger repository is put beside that', (w) => {
+  const outer = path.dirname(w.dir);
+  spawnSync('git', ['init', '-q', outer]);
+  const { path: made } = w.ok('copy', 'add', 'one');
+  assert.equal(made, path.join(`${outer}-copies`, 'one'));
+  w.ok('copy', 'remove', 'one');
+  assert.ok(!fs.existsSync(`${outer}-copies`));
+});
+
+// ---- Merging ----
+
+check('the work of two copies and the user comes together', (w) => {
+  const a = copy(w, 'one');
+  const b = copy(w, 'two');
+  a.write('a.txt', lines({ 2: 'by one' }));
+  a.write('one/new.txt', '1\n');
+  b.write('a.txt', lines({ 10: 'by two' }));
+  b.remove('src');
+  w.write('a.txt', lines({ 18: 'by the user' }));
+  const seen = list(w);
+  assert.deepEqual(seen.changedInSeveral, [
+    { path: 'a.txt', copies: ['one', 'two'] },
+  ]);
+  assert.deepEqual(seen.copies[1].changed, ['a.txt', 'src/deep/b.txt']);
+  assert.equal(seen.copies[1].newInProject, 1);
+
+  const first = merge(w, 'one');
+  assert.deepEqual(first.changes, {
+    added: ['one/new.txt'],
+    modified: ['a.txt'],
+    deleted: [],
+  });
+  assert.deepEqual(first.mergedByLine, ['a.txt']);
+  // It can be run in the copy as well.
+  assert.equal(b.ok('copy', 'merge').copy, 'two');
+  assert.equal(
+    w.read('a.txt'),
+    lines({ 2: 'by one', 10: 'by two', 18: 'by the user' }),
+  );
+  assert.ok(w.exists('one/new.txt') && !w.exists('src'));
+  // Nothing in the copies has changed.
+  assert.equal(b.read('a.txt'), lines({ 10: 'by two' }));
+  // And nothing is left to do.
+  const again = merge(w, 'one');
+  assert.match(again.message, /already has all/);
+  assert.equal(again.snapshot, undefined);
+  update(w, 'one');
+  update(w, 'two');
+  assert.deepEqual(a.files(), w.files());
+  assert.deepEqual(b.files(), w.files());
+});
+
+check('a dry run changes nothing', (w) => {
+  const a = copy(w, 'one');
+  a.write('a.txt', lines({ 2: 'by one' }));
+  w.write('mine', 'x');
+  const before = [w.files(), a.files(), w.list(), a.list()];
+  const planned = merge(w, 'one', '--dry-run');
+  assert.deepEqual(planned.changes.modified, ['a.txt']);
+  assert.deepEqual(update(w, 'one', '--dry-run').changes.added, ['mine']);
+  assert.deepEqual([w.files(), a.files(), w.list(), a.list()], before);
+  assert.deepEqual(merge(w, 'one').changes, planned.changes);
+});
+
+check('the same lines: nothing in the project, both versions in the copy', (w) => {
+  const a = copy(w, 'one');
+  a.write('a.txt', lines({ 2: 'by one', 9: 'also one' }));
+  a.write('other.txt', 'fine\n');
+  w.write('a.txt', lines({ 2: 'by the user' }));
+  const before = w.files();
+  const { conflicts } = fails(w, /copy update one/, 'copy', 'merge', 'one');
+  assert.deepEqual(
+    conflicts.map(({ path }) => path),
+    ['a.txt'],
+  );
+  assert.deepEqual(w.files(), before);
+
+  const done = update(w, 'one');
+  assert.equal(done.conflicts[0].path, 'a.txt');
+  assert.equal(
+    a.read('a.txt'),
+    lines({
+      2: '<<<<<<< this copy\nby one\n=======\nby the user\n>>>>>>> project',
+      9: 'also one',
+    }),
+  );
+  assert.deepEqual(list(w).copies[0].twoVersionsIn, ['a.txt']);
+  // Not before somebody has chosen. Half of it is not enough.
+  fails(w, /two versions/, 'copy', 'merge', 'one');
+  fails(a, /two versions/, 'copy', 'update');
+  a.write('a.txt', a.read('a.txt').replace('<<<<<<< this copy\n', ''));
+  fails(w, /two versions/, 'copy', 'merge', 'one');
+  a.write('a.txt', lines({ 2: 'by both', 9: 'also one' }));
+  merge(w, 'one');
+  assert.equal(w.read('a.txt'), lines({ 2: 'by both', 9: 'also one' }));
+  assert.equal(w.read('other.txt'), 'fine\n');
+});
+
+check('files that are not text keep both versions side by side', (w) => {
+  w.write('logo.png', 'a\0b');
+  const a = copy(w, 'one');
+  a.write('logo.png', 'a\0one');
+  a.write('logo.from-project.png', 'taken');
+  w.write('logo.png', 'a\0user');
+  fails(w, /both changed/, 'copy', 'merge', 'one');
+  const [conflict] = update(w, 'one').conflicts;
+  assert.equal(conflict.projectVersion, 'logo.from-project-2.png');
+  assert.equal(a.read('logo.png'), 'a\0one');
+  assert.equal(a.read('logo.from-project-2.png'), 'a\0user');
+  fails(w, /two versions/, 'copy', 'merge', 'one');
+  a.remove('logo.from-project-2.png');
+  merge(w, 'one');
+  assert.equal(w.read('logo.png'), 'a\0one');
+});
+
+check('a file that one side deleted and the other changed is not lost', (w) => {
+  w.write('c.txt', 'c\n');
+  const a = copy(w, 'one');
+  a.write('a.txt', 'by one\n');
+  a.remove('c.txt');
+  w.remove('a.txt');
+  w.write('c.txt', 'by the user\n');
+  const { conflicts } = fails(w, /both changed/, 'copy', 'merge', 'one');
+  assert.deepEqual(
+    conflicts.map(({ reason }) => reason),
+    [
+      'the project deleted it and the copy changed it',
+      'the copy deleted it and the project changed it',
+    ],
+  );
+  assert.equal(update(w, 'one').conflicts.length, 2);
+  assert.equal(a.read('a.txt'), 'by one\n');
+  assert.equal(a.read('c.txt'), 'by the user\n');
+  a.remove('c.txt');
+  merge(w, 'one');
+  assert.equal(w.read('a.txt'), 'by one\n');
+  assert.ok(!w.exists('c.txt'));
+});
+
+check('a conflict can be settled with the version the copy had', (w) => {
+  const a = copy(w, 'one');
+  a.write('a.txt', lines({ 2: 'by one' }));
+  w.write('a.txt', lines({ 2: 'by the user' }));
+  update(w, 'one');
+  a.write('a.txt', lines({ 2: 'by one' }));
+  merge(w, 'one');
+  assert.equal(w.read('a.txt'), lines({ 2: 'by one' }));
+});
+
+check('a file where the other side has a folder', (w) => {
+  const a = copy(w, 'one');
+  const b = copy(w, 'two');
+  a.write('thing', 'a file\n');
+  b.write('thing/inside.txt', 'in a folder\n');
+  // A folder that becomes a file, while somebody adds to it.
+  a.remove('src');
+  a.write('src', 'now a file\n');
+  b.write('src/more.txt', 'more\n');
+  merge(w, 'two');
+  const before = w.files();
+  const { conflicts } = fails(w, /both changed/, 'copy', 'merge', 'one');
+  assert.deepEqual(conflicts.map(({ path }) => path).sort(), ['src', 'thing']);
+  assert.deepEqual(w.files(), before);
+  update(w, 'one');
+  assert.equal(a.read('thing'), 'a file\n');
+  assert.equal(a.read('inside.from-project.txt'), 'in a folder\n');
+  assert.equal(a.read('more.from-project.txt'), 'more\n');
+  a.remove('inside.from-project.txt');
+  a.remove('more.from-project.txt');
+  merge(w, 'one');
+  assert.equal(w.read('thing'), 'a file\n');
+  assert.equal(w.read('src'), 'now a file\n');
+});
+
+check('both created the same file', (w) => {
+  const a = copy(w, 'one');
+  a.write('same.txt', 'x\n');
+  a.write('new.txt', 'start\none\nend\n');
+  w.write('same.txt', 'x\n');
+  w.write('new.txt', 'start\nuser\nend\n');
+  const { conflicts } = fails(w, /both changed/, 'copy', 'merge', 'one');
+  assert.equal(conflicts.length, 1);
+  update(w, 'one');
+  assert.equal(
+    a.read('new.txt'),
+    'start\n<<<<<<< this copy\none\n=======\nuser\n>>>>>>> project\nend\n',
+  );
+});
+
+check('a file that the copy began to ignore stays in the project', (w) => {
+  const a = copy(w, 'one');
+  a.write('.gitignore', 'src\n');
+  merge(w, 'one');
+  assert.ok(w.exists('src/deep/b.txt'));
+  w.write('src/deep/b.txt', 'newer\n');
+  update(w, 'one');
+  assert.ok(a.exists('src/deep/b.txt'));
+});
+
+check('an ignored file in the project is not replaced', (w) => {
+  w.write('.git/info/exclude', '');
+  const a = copy(w, 'one');
+  a.write('notes', 'of one\n');
+  w.write('.gitignore', 'notes\n');
+  w.write('notes', 'secret\n');
+  fails(w, /both changed/, 'copy', 'merge', 'one');
+  assert.equal(w.read('notes'), 'secret\n');
+});
+
+check('permissions of programs are merged', (w) => {
+  const a = copy(w, 'one');
+  fs.chmodSync(a.path('a.txt'), 0o755);
+  w.write('a.txt', lines({ 3: 'user' }));
+  merge(w, 'one');
+  assert.equal(fs.statSync(w.path('a.txt')).mode & 0o111, 0o111);
+  assert.equal(w.read('a.txt'), lines({ 3: 'user' }));
+}, { skip: windows && 'Windows has no such permissions' });
+
+// ---- Going back ----
+
+check('an undone merge can be merged again, and later work stays', (w) => {
+  const a = copy(w, 'one');
+  a.write('a.txt', lines({ 2: 'by one' }));
+  a.write('new.txt', 'n\n');
+  const { snapshot } = merge(w, 'one');
+  w.write('a.txt', lines({ 2: 'by one', 15: 'later' }));
+  w.ok('agent', 'undo', snapshot.id);
+  assert.equal(w.read('a.txt'), lines({ 15: 'later' }));
+  assert.ok(!w.exists('new.txt'));
+  // The copy keeps its work when it is updated.
+  update(w, 'one');
+  assert.equal(a.read('a.txt'), lines({ 2: 'by one', 15: 'later' }));
+  assert.ok(a.exists('new.txt'));
+  fails(w, /not in the project/, 'copy', 'remove', 'one');
+  merge(w, 'one');
+  assert.equal(w.read('a.txt'), lines({ 2: 'by one', 15: 'later' }));
+  assert.ok(w.exists('new.txt'));
+});
+
+for (const how of ['restore', 'restore --files', 'undo']) {
+  check(`a copy that goes back (${how}) does not undo the work of others`, (w) => {
+    const a = copy(w, 'one');
+    a.write('a.txt', lines({ 2: 'by one' }));
+    const early = a.create('early');
+    w.write('a.txt', lines({ 15: 'by the user' }));
+    w.write('user.txt', 'u\n');
+    const { snapshot } = update(w, 'one');
+    if (how === 'undo') {
+      a.ok('agent', 'undo', snapshot.id);
+    } else if (how === 'restore') {
+      a.restore(early);
+      // Work after it hides what the file was before.
+      a.write('a.txt', lines({ 2: 'by one', 7: 'more' }));
+    } else {
+      a.restore(early, '--files', 'a.txt');
+    }
+    merge(w, 'one');
+    const more = how === 'restore' ? { 7: 'more' } : {};
+    assert.equal(
+      w.read('a.txt'),
+      lines({ 2: 'by one', 15: 'by the user', ...more }),
+    );
+    assert.ok(w.exists('user.txt'));
+  });
+}
+
+check('a project that goes back gets the work again', (w) => {
+  const before = w.create('before');
+  const a = copy(w, 'one');
+  a.write('a.txt', lines({ 2: 'by one' }));
+  merge(w, 'one');
+  a.write('b.txt', 'b\n');
+  merge(w, 'one');
+  w.restore(before);
+  w.write('a.txt', lines({ 12: 'by the user' }));
+  update(w, 'one');
+  assert.equal(a.read('a.txt'), lines({ 2: 'by one', 12: 'by the user' }));
+  merge(w, 'one');
+  assert.equal(w.read('a.txt'), lines({ 2: 'by one', 12: 'by the user' }));
+  assert.ok(w.exists('b.txt'));
+});
+
+check('a limit and a cleanup do not delete what a merge needs', (w) => {
+  w.config({ maxSnapshots: 2 });
+  const a = copy(w, 'one');
+  a.write('a.txt', lines({ 2: 'by one' }));
+  for (let i = 0; i < 20; i++) {
+    w.write('a.txt', lines({ 15: `user ${i}` }));
+    w.create(`${i}`);
+    a.write('other.txt', `${i}`);
+    a.create(`${i}`);
+  }
+  w.ok('store', 'cleanup');
+  a.ok('store', 'cleanup');
+  merge(w, 'one');
+  assert.equal(w.read('a.txt'), lines({ 2: 'by one', 15: 'user 19' }));
+  w.ok('store', 'cleanup');
+  a.write('a.txt', lines({ 2: 'by one', 5: 'again' }));
+  merge(w, 'one');
+  assert.equal(w.read('a.txt'), lines({ 2: 'by one', 5: 'again', 15: 'user 19' }));
+  w.ok('store', 'verify');
+  a.ok('store', 'verify');
+});
+
+// ---- Deleting one ----
+
+check('a copy with work in it is not removed', (w) => {
+  const a = copy(w, 'one');
+  a.write('new.txt', 'n\n');
+  fails(w, /new\.txt/, 'copy', 'remove', 'one');
+  assert.ok(a.exists('new.txt'));
+  fails(a, /inside/, 'copy', 'remove', 'one', '--force');
+  merge(w, 'one');
+  w.ok('copy', 'remove', 'one');
+  assert.deepEqual(fs.readdirSync(path.dirname(w.dir)), ['app']);
+  assert.deepEqual(list(w).copies, []);
+
+  const b = copy(w, 'one');
+  b.write('new.txt', 'lost\n');
+  w.ok('copy', 'remove', 'one', '--force');
+  assert.ok(!fs.existsSync(b.dir));
+});
+
+check('files that no snapshot can hold keep a copy from being removed', (w) => {
+  w.config({ maxFileBytes: 100000 });
+  const a = copy(w, 'one');
+  a.write('large.bin', 'x'.repeat(200000));
+  fails(w, /large\.bin/, 'copy', 'remove', 'one');
+  assert.equal(merge(w, 'one').skipped[0].path, 'large.bin');
+});
+
+check('a copy whose folder is gone can be taken off the list', (w) => {
+  const a = copy(w, 'one');
+  fs.rmSync(a.dir, { recursive: true });
+  assert.match(list(w).copies[0].problem, /is gone/);
+  fails(w, /is gone/, 'copy', 'merge', 'one');
+  w.ok('copy', 'remove', 'one');
+  assert.deepEqual(list(w).copies, []);
+});
+
+// ---- Strangers ----
+
+check('a folder that is not the copy is never read or deleted', (w) => {
+  const a = copy(w, 'one');
+  const mine = path.join(path.dirname(w.dir), 'mine');
+  fs.mkdirSync(mine);
+  fs.writeFileSync(path.join(mine, 'f'), 'mine');
+  const file = '.snapshots/store/copies';
+  const text = w.read(file);
+  w.write(file, text.replaceAll(JSON.stringify(a.dir.replaceAll('\\', '/')), JSON.stringify(mine.replaceAll('\\', '/'))));
+  for (const what of ['merge', 'update', 'remove']) {
+    const more = what === 'remove' ? ['--force'] : [];
+    const out = w.run(['copy', what, 'one', ...more]).out;
+    assert.equal(out.success, false);
+  }
+  assert.deepEqual(fs.readdirSync(mine), ['f']);
+  // One that says it is a copy of a project that does not know it.
+  w.write(file, '{"copies":[]}');
+  fails(a, /does not know it/, 'copy', 'merge');
+  // A name or ID that would lead somewhere else.
+  w.write(file, text.replace('"one"', '"../x"'));
+  fails(w, /damaged/, 'copy', 'list');
+});
+
+check('a damaged list stops the cleanup and not the snapshots', (w) => {
+  copy(w, 'one');
+  w.write('.snapshots/store/copies', '{');
+  w.write('a.txt', 'x');
+  const id = w.create();
+  fails(w, /damaged/, 'store', 'cleanup');
+  w.restore(id);
+});
+
+check('a project that was moved finds its copies', (w) => {
+  const a = copy(w, 'one');
+  a.write('new.txt', 'n\n');
+  const moved = at(w, `${w.dir}-moved`);
+  fs.renameSync(w.dir, moved.dir);
+  assert.equal(a.run(['copy', 'merge']).code, 1);
+  merge(moved, 'one');
+  assert.equal(moved.read('new.txt'), 'n\n');
+  assert.equal(a.ok('copy', 'merge').copy, 'one');
+  // A second one, made by copying the folder, does not own them.
+  const twin = at(w, `${w.dir}-twin`);
+  fs.cpSync(moved.dir, twin.dir, { recursive: true });
+  fails(twin, /is a copy of/, 'copy', 'remove', 'one', '--force');
+});
+
+// ---- Together ----
+
+check('many copies can be made and merged at once', async (w) => {
+  const names = ['p', 'q', 'r', 's', 't', 'u'];
+  const made = await Promise.all(names.map((n) => w.start(['copy', 'add', n])));
+  assert.deepEqual(made.map(({ code }) => code), names.map(() => 0));
+  made.forEach(({ out }, i) => {
+    const one = at(w, out.path);
+    one.write('a.txt', lines({ [i * 3]: `by ${out.name}` }));
+    one.write(`${out.name}.txt`, out.name);
+  });
+  const merged = await Promise.all(
+    names.map((n) => w.start(['copy', 'merge', n])),
+  );
+  assert.deepEqual(merged.map(({ code }) => code), names.map(() => 0));
+  const all = Object.fromEntries(names.map((n, i) => [i * 3, `by ${n}`]));
+  assert.equal(w.read('a.txt'), lines(all));
+  assert.ok(names.every((n) => w.exists(`${n}.txt`)));
+});
+
+check('a merge inside a step of an agent is a step of its own', (w) => {
+  w.followAgents();
+  const a = copy(w, 'one');
+  a.write('new.txt', 'n\n');
+  const hook = (event) =>
+    spawnSync(w.engine.command[0], ['agent', 'hook', 'claude'], {
+      ...w.options({}),
+      input: JSON.stringify({
+        session_id: 's',
+        cwd: w.dir,
+        hook_event_name: event,
+        tool_name: 'Bash',
+        tool_use_id: '1',
+        tool_input: { command: 'codelapse copy merge one' },
+      }),
+    });
+  hook('PreToolUse');
+  merge(w, 'one');
+  hook('PostToolUse');
+  const { steps } = w.ok('agent', 'steps');
+  assert.deepEqual(
+    steps.map(({ agent, tool }) => [agent, tool]),
+    [['copy', 'merge']],
+  );
+});
+
+check('the API has the same', (w) => {
+  const call = (method, data) =>
+    w.ok('api', method, '--data', JSON.stringify(data)).result;
+  const { path: dir } = call('addProjectCopy', { name: 'one' });
+  at(w, dir).write('new.txt', 'n\n');
+  assert.equal(call('listProjectCopies', {}).copies[0].changedCount, 1);
+  assert.equal(call('mergeProjectCopy', { name: 'one', dryRun: true }).changes.added.length, 1);
+  call('mergeProjectCopy', { name: 'one' });
+  call('updateProjectCopy', { name: 'one' });
+  assert.equal(call('removeProjectCopy', { name: 'one' }).removed, true);
+});

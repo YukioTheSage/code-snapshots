@@ -101,6 +101,64 @@ impl Skipped {
 pub struct Current {
     pub id: String,
     pub sequence: i64,
+    /// When all of the workspace went back to an older snapshot, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub jumps: Vec<Jump>,
+}
+
+/// The workspace went back to a snapshot. What was saved after that one is not
+/// part of what came later.
+#[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct Jump {
+    /// The first snapshot after it has this sequence, or a higher one.
+    pub at: i64,
+    /// The sequence of the snapshot it went to.
+    pub to: i64,
+}
+
+impl Current {
+    /// Moves on to a snapshot. What happened before stays known.
+    pub fn moved_to(&self, snapshot: &Snapshot) -> Current {
+        Current {
+            id: snapshot.id.clone(),
+            sequence: snapshot.sequence,
+            jumps: self.jumps.clone(),
+        }
+    }
+
+    /// Goes to a snapshot by changing the files. next is the sequence that the next
+    /// snapshot gets.
+    pub fn restored_to(&self, snapshot: &Snapshot, next: i64) -> Current {
+        const MOST: usize = 100;
+        let mut current = self.moved_to(snapshot);
+        if snapshot.sequence + 1 < next {
+            current.jumps.push(Jump {
+                at: next,
+                to: snapshot.sequence,
+            });
+        }
+        let old = current.jumps.len().saturating_sub(MOST);
+        current.jumps.drain(..old);
+        current
+    }
+
+    /// Whether the workspace, as it is now, came out of the snapshot with this
+    /// sequence.
+    pub fn builds_on(&self, sequence: i64) -> bool {
+        let mut end = i64::MAX;
+        for jump in self.jumps.iter().rev() {
+            if jump.at > end {
+                // It happened on a way that was left.
+                continue;
+            }
+            if sequence >= jump.at && sequence <= end {
+                return true;
+            }
+            end = jump.to;
+        }
+        sequence <= end
+    }
 }
 
 impl Snapshot {
@@ -128,15 +186,6 @@ impl Snapshot {
     }
 }
 
-impl From<&Snapshot> for Current {
-    fn from(snapshot: &Snapshot) -> Current {
-        Current {
-            id: snapshot.id.clone(),
-            sequence: snapshot.sequence,
-        }
-    }
-}
-
 fn is_no_hash(hash: &Hash) -> bool {
     *hash == NO_HASH
 }
@@ -156,5 +205,33 @@ pub mod as_hex {
     pub fn deserialize<'de, D: Deserializer<'de>>(from: D) -> Result<Hash, D::Error> {
         let text = String::deserialize(from)?;
         hash_from_hex(&text).ok_or_else(|| serde::de::Error::custom("not a hash"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_workspace_builds_on_what_it_did_not_leave() {
+        let at = |sequence| Snapshot {
+            sequence,
+            ..Snapshot::default()
+        };
+        // 1 2 3, back to 1, 4 5, back to 3, 6
+        let current = Current::default().moved_to(&at(3));
+        assert!(current.builds_on(2));
+        let current = current.restored_to(&at(1), 4).moved_to(&at(5));
+        let known = |current: &Current| {
+            let all = 1..=6;
+            all.filter(|sequence| current.builds_on(*sequence))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(known(&current), [1, 4, 5, 6]);
+        let current = current.restored_to(&at(3), 6);
+        assert_eq!(known(&current), [1, 2, 3, 6]);
+        // Going to the newest one leaves nothing.
+        let same = current.restored_to(&at(5), 6);
+        assert_eq!(same.jumps.len(), 2);
     }
 }

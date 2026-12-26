@@ -11,19 +11,19 @@
 //! also in the same file, stay. Where that is not clear, nothing is changed.
 
 use super::absent::{Absences, Reason};
+use super::change::{Files, InTheWay, State, Writing, is_same, write};
 use super::cleanup::InUse;
 use super::compare::differing;
-use super::restore::{Found, Journal, Planner, carry_out, keep_unsaved_work, look_at};
 use super::save::{self, Details};
 use super::snapshot::Step;
 use super::tree::FileMap;
-use super::{Config, Hash, Kind, Snapshot, Store, TreeEntry};
+use super::{Config, Snapshot, Store, TreeEntry};
 use crate::diff::{as_text, merge};
 use crate::fs::{self, Mode};
-use crate::path::{is_under, join};
-use crate::util::{crash_point, now_ms, warn};
+use crate::path::is_under;
+use crate::util::now_ms;
 use anyhow::{Context, Result, bail};
-use hashbrown::{HashMap, HashSet};
+use hashbrown::HashSet;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -352,14 +352,6 @@ fn changed_by(
     Ok((old_files, new_files, overlaps))
 }
 
-fn is_same(a: Option<&TreeEntry>, b: Option<&TreeEntry>) -> bool {
-    match (a, b) {
-        (None, None) => true,
-        (Some(a), Some(b)) => a.kind == b.kind && a.hash == b.hash,
-        _ => false,
-    }
-}
-
 // ---- Looking back ----
 
 /// The steps that were taken back, and not brought back since.
@@ -443,108 +435,34 @@ pub enum OnConflict {
     LeaveThem,
 }
 
-type State = Option<TreeEntry>;
-
-/// Files as they are, and as they are to be.
+/// Steps being taken out of the files as they are now.
 struct TakeBack<'a> {
-    store: &'a Store,
-    found: BTreeMap<String, Option<Found>>,
-    wanted: BTreeMap<String, State>,
-    /// Text that no snapshot has.
-    made: HashMap<Hash, Vec<u8>>,
+    files: Files<'a>,
     merged: BTreeSet<String>,
     conflicts: BTreeMap<String, &'static str>,
 }
 
 impl TakeBack<'_> {
-    /// What is at a path, as far as the steps undone so far go.
-    fn now(
-        &mut self,
-        path: &str,
-        after: &FileMap,
-    ) -> Result<std::result::Result<State, &'static str>> {
-        if let Some(state) = self.wanted.get(path) {
-            return Ok(Ok(state.clone()));
-        }
-        // A folder can have become a file, or a link to somewhere else.
-        for (end, _) in path.match_indices('/') {
-            let folder = &path[..end];
-            match fs::lstat(&join(&self.store.workspace, folder)) {
-                Ok(stat) if stat.is_dir() => continue,
-                Ok(_) if !after.contains_key(folder) => {
-                    return Ok(Err("a folder above it was replaced since"));
-                }
-                Ok(_) | Err(fs::Error::NotFound) => {}
-                Err(_) => return Ok(Err("it cannot be read")),
-            }
-            return Ok(Ok(self.remember(path, None)));
-        }
-        // "readme" and "README" are one file here. The step renamed it.
-        let folded = path.to_lowercase();
-        let is_renamed = self.store.case_insensitive
-            && !after.contains_key(path)
-            && after.keys().any(|other| other.to_lowercase() == folded);
-        if is_renamed {
-            return Ok(Ok(self.remember(path, None)));
-        }
-        let Ok(found) = look_at(self.store, path) else {
-            return Ok(Err("it cannot be read"));
-        };
-        if found.is_some_and(|found| found.kind == Kind::Dir) {
-            let has_files_of_step = after
-                .keys()
-                .any(|other| other != path && is_under(other, path));
-            return Ok(if has_files_of_step {
-                Ok(self.remember(path, None))
-            } else {
-                Err("there is a folder in its place")
-            });
-        }
-        Ok(Ok(self.remember(path, found)))
-    }
-
-    fn remember(&mut self, path: &str, found: Option<Found>) -> State {
-        self.found.insert(path.to_owned(), found);
-        let state = found.map(|found| TreeEntry {
-            kind: found.kind,
-            hash: found.hash,
-            size: found.stat.size,
-            ..TreeEntry::default()
-        });
-        self.wanted.insert(path.to_owned(), state.clone());
-        state
-    }
-
-    fn content(&self, path: &str, hash: &Hash) -> Result<Vec<u8>> {
-        if let Some(data) = self.made.get(hash) {
-            return Ok(data.clone());
-        }
-        if self.store.objects.is_stored(hash) {
-            return self.store.objects.get(hash);
-        }
-        let data = fs::read(&join(&self.store.workspace, path));
-        let data = data.with_context(|| format!("{path} cannot be read"))?;
-        if super::objects::sha256(&data) != *hash {
-            bail!("Nothing was changed. {path} was edited in this moment. Try again.");
-        }
-        Ok(data)
-    }
-
     fn take_back(&mut self, step: &Step) -> Result<()> {
-        let old = self.store.flatten(&step.before)?;
-        let new = self.store.flatten(&step.after)?;
+        let old = self.files.store.flatten(&step.before)?;
+        let new = self.files.store.flatten(&step.after)?;
         let paths: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
         for path in paths {
-            let now = match self.now(path, &new)? {
+            let now = match self.files.now(path, &new) {
                 Ok(now) => now,
                 Err(reason) => {
+                    let reason = match reason {
+                        InTheWay::Above => "a folder above it was replaced since",
+                        InTheWay::Folder => "there is a folder in its place",
+                        InTheWay::Unreadable => "it cannot be read",
+                    };
                     self.conflicts.insert(path.clone(), reason);
                     continue;
                 }
             };
             match self.without(path, old.get(path), new.get(path), now)? {
                 Ok(state) => {
-                    self.wanted.insert(path.clone(), state);
+                    self.files.wanted.insert(path.clone(), state);
                 }
                 Err(reason) => {
                     self.conflicts.insert(path.clone(), reason);
@@ -587,9 +505,9 @@ impl TakeBack<'_> {
             (state.hash, state.size) = (old.hash, old.size);
         } else if now.hash != old.hash && new.hash != old.hash {
             let (old, new, now) = (
-                self.content(path, &old.hash)?,
-                self.content(path, &new.hash)?,
-                self.content(path, &now.hash)?,
+                self.files.content(path, &old.hash)?,
+                self.files.content(path, &new.hash)?,
+                self.files.content(path, &now.hash)?,
             );
             let (Some(old), Some(new), Some(now)) = (as_text(&old), as_text(&new), as_text(&now))
             else {
@@ -598,15 +516,8 @@ impl TakeBack<'_> {
             let Some(text) = merge(new, now, old) else {
                 return Ok(Err("the same lines were changed after the step"));
             };
-            let data = text.into_bytes();
-            state.hash = super::objects::sha256(&data);
-            state.size = data.len() as i64;
-            self.made.insert(state.hash, data);
+            (state.hash, state.size) = self.files.make(text.into_bytes());
             self.merged.insert(path.to_owned());
-        } else if !self.store.objects.is_stored(&now.hash) {
-            // Only the permissions go back, but the file is written again.
-            let data = self.content(path, &now.hash)?;
-            self.made.insert(now.hash, data);
         }
         Ok(Ok(Some(state)))
     }
@@ -621,10 +532,7 @@ pub fn undo(
     for_show: bool,
 ) -> Result<Undone> {
     let mut work = TakeBack {
-        store,
-        found: BTreeMap::new(),
-        wanted: BTreeMap::new(),
-        made: HashMap::new(),
+        files: Files::new(store, None),
         merged: BTreeSet::new(),
         conflicts: BTreeMap::new(),
     };
@@ -633,41 +541,18 @@ pub fn undo(
             .context("Nothing was changed. The step cannot be undone")?;
     }
     let TakeBack {
-        mut found,
-        wanted,
-        made,
+        files,
         merged,
         conflicts,
-        ..
     } = work;
-
-    let mut done = Undone::default();
-    let mut changes = Vec::new();
-    let (mut old_files, mut new_files) = (FileMap::new(), FileMap::new());
-    for (path, wanted) in wanted {
-        let now = found.remove(&path).flatten();
-        let state = now.map(|now| TreeEntry {
-            kind: now.kind,
-            hash: now.hash,
-            size: now.stat.size,
-            ..TreeEntry::default()
-        });
-        if is_same(state.as_ref(), wanted.as_ref()) {
-            continue;
-        }
-        let list = match (&state, &wanted) {
-            (None, _) => &mut done.added,
-            (_, None) => &mut done.deleted,
-            _ => &mut done.modified,
-        };
-        list.push(path.clone());
-        if merged.contains(&path) && wanted.is_some() {
-            done.merged.push(path.clone());
-        }
-        old_files.extend(state.map(|state| (path.clone(), state)));
-        new_files.extend(wanted.clone().map(|wanted| (path.clone(), wanted)));
-        changes.push((path, now, wanted));
-    }
+    let changes = files.changes();
+    let mut done = Undone {
+        merged: changes.those_in(&merged),
+        added: changes.added.clone(),
+        modified: changes.modified.clone(),
+        deleted: changes.deleted.clone(),
+        ..Undone::default()
+    };
     done.conflicts = conflicts
         .into_iter()
         .map(|(path, reason)| Conflict { path, reason })
@@ -682,52 +567,22 @@ pub fn undo(
         [step] => step.description.clone(),
         _ => format!("{} steps up to {}", steps.len(), newest.description),
     };
-    // The undo of the undo, if this is cut short, needs this too.
-    for data in made.values() {
-        store.objects.put(data);
-    }
-    store.objects.finish()?;
-    let target = Snapshot {
-        id: newest.id.clone(),
-        root: newest.root,
-        ..Snapshot::default()
-    };
-    let mut planner = Planner::new(store, &target, false);
-    planner.set(changes)?;
-    planner.plan_writes()?;
-    let mut plan = planner.finish()?;
-    let reason = format!("Before undoing: {title}");
-    done.backup_id = keep_unsaved_work(store, config, reason, &newest.id, &plan, None, false)?;
-    carry_out(store, &mut plan.journal)?;
-    crash_point();
-    Journal::remove(store)?;
-
-    let first = newest.step.as_ref();
-    let step = first.map(|first| Step {
-        agent: first.agent.clone(),
-        session: first.session.clone(),
-        tool: "undo".into(),
-        undoes: steps.iter().map(|step| step.id.clone()).collect(),
-        ..Step::default()
-    });
-    let saved = save::create_for_step(
-        store,
-        config,
-        details(format!("Undid: {title}")),
-        |store, _| {
-            Ok(step.map(|step| Step {
-                before: store.put_files(&old_files),
-                after: store.put_files(&new_files),
-                ..step
-            }))
+    files.store_contents(&changes)?;
+    let first = newest.step.clone().unwrap_or_default();
+    let wish = Writing {
+        near: newest,
+        before: format!("Before undoing: {title}"),
+        after: details(format!("Undid: {title}")),
+        step: Step {
+            agent: first.agent,
+            session: first.session,
+            tool: "undo".into(),
+            undoes: steps.iter().map(|step| step.id.clone()).collect(),
+            ..Step::default()
         },
-    );
-    match saved {
-        Ok(snapshot) => done.snapshot = snapshot,
-        // The files are as they should be, so this can only warn.
-        Err(err) => warn(format!(
-            "Warning: the step was undone, but no snapshot was made after it: {err:#}"
-        )),
-    }
+    };
+    let written = write(store, config, changes, wish)?;
+    done.backup_id = written.backup_id;
+    done.snapshot = written.snapshot;
     Ok(done)
 }

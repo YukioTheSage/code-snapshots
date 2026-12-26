@@ -12,7 +12,6 @@ mod patch;
 mod record;
 
 use super::objects::NO_HASH;
-use super::snapshot::Current;
 use super::tree::{self, FileMap};
 use super::{Hash, Kind, Skipped, Snapshot, Store, TreeEntry};
 use crate::fs;
@@ -167,7 +166,7 @@ pub fn import(store: &mut Store, found: Vec<Record>) -> Result<()> {
     if store.current().id.is_empty()
         && let Some(snapshot) = store.snapshot(old_current(&index))
     {
-        store.set_current(Current::from(snapshot))?;
+        store.set_current(store.current().moved_to(snapshot))?;
     }
     note_imported(store, &finished)?;
     if count > 0 {

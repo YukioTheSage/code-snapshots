@@ -107,7 +107,7 @@ thread_local! {
 pub fn scan(store: &Store, config: &Config, options: Options) -> Result<Scan> {
     start_threads();
     let started = now_ns();
-    let rule_files = RuleFiles::find(&store.workspace, store.case_insensitive)?;
+    let rule_files = RuleFiles::find(&store.workspace, store.project(), store.case_insensitive)?;
     let rules = rule_files.on_built_in(store.case_insensitive);
     let manifest = Manifest::load(store);
     let is_root = |hash| {

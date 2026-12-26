@@ -36,7 +36,10 @@ impl RuleFiles {
     /// Reads .snapshotignore or, where there is none, what git reads besides
     /// the .gitignore files in the workspace. A file that is there and cannot be
     /// read is an error: guessing could save secrets it was meant to keep out.
-    pub fn find(workspace: &str, fold_case: bool) -> Result<RuleFiles> {
+    ///
+    /// project is where git's files are looked for. For a copy of a project that is
+    /// the project itself, as the copy has no repository.
+    pub fn find(workspace: &str, project: &str, fold_case: bool) -> Result<RuleFiles> {
         match fs::read(&join(workspace, ".snapshotignore")) {
             Ok(text) => Ok(RuleFiles {
                 replace_git: true,
@@ -44,7 +47,7 @@ impl RuleFiles {
             }),
             Err(fs::Error::NotFound) => Ok(RuleFiles {
                 replace_git: false,
-                files: find_of_git(workspace, fold_case)?,
+                files: find_of_git(project, fold_case)?,
             }),
             Err(err) => Err(err).context("Cannot read .snapshotignore"),
         }
