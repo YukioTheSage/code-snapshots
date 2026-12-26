@@ -956,7 +956,7 @@ fn run_remove(call: &Call) -> Result<Reply> {
     if let Some(kept) = kept {
         reply.set("kept", show_removed(&kept));
         let undo = format!("codelapse copy restore {}", copy.name);
-        let message = kept_message(kept.at_risk_count, kept.until(), &undo);
+        let message = kept_message(kept.at_risk_count, kept.until(), &kept.again, &undo);
         reply.set("message", message);
     }
     Ok(reply)
@@ -983,7 +983,8 @@ fn run_restore(call: &Call) -> Result<Reply> {
         && call.copies_packages()
         && let Some(last) = last
     {
-        let folders = package_folders(project.store(), &last.id, &[]);
+        let mut folders = package_folders(project.store(), &last.id, &[]);
+        folders.retain(|folder| back.missing.contains(folder));
         let (top, path) = (project.path().to_owned(), &back.copy.path);
         // Others can go on while they are copied.
         drop(project);
@@ -995,7 +996,10 @@ fn run_restore(call: &Call) -> Result<Reply> {
             has: &[],
             drop: &|_| Ok(()),
         };
-        back.missing = packages::bring_again(&top, &target, folders, back.missing, &mut warnings);
+        let brought = packages::bring_again(&top, &target, &folders, &mut warnings);
+        for all in [&mut back.missing, &mut back.partly] {
+            all.retain(|folder| !brought.contains(folder));
+        }
         let _ = fs::remove_tree(&stage);
     }
     let mut reply = Reply::new()
@@ -1004,7 +1008,7 @@ fn run_restore(call: &Call) -> Result<Reply> {
         .with("port", back.port)
         .with("missing", back.missing.clone());
     if !back.missing.is_empty() {
-        reply.set("message", missing_message(&back.missing));
+        reply.set("message", missing_message(&back.missing, &back.partly));
     }
     if !warnings.is_empty() {
         reply.set("warnings", warnings);

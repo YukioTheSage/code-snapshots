@@ -4,8 +4,9 @@
 //!
 //! What is not known is at risk. A name such as "dist" or "build" proves nothing,
 //! so a folder only counts as made by a tool if that tool left its mark in it. In
-//! installed packages, a file counts as edited if the system changed it later than
-//! the rest of its package. Programs can set the time of a file back, but not that.
+//! installed packages, a file counts as edited if the system changed it after the
+//! installation that brought its package, see `Arrivals`. Programs can set the time of
+//! a file back, but not that one.
 
 use crate::engine::objects::sha256;
 use crate::fs::{self, Stat, StatKind};
@@ -17,10 +18,18 @@ use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Unpacking one package takes no longer, in nanoseconds. If it does, some of its
-/// files are kept without need.
-const UNPACKING: i64 = 10_000_000_000;
+/// Between the files that one installation writes there is mostly no longer pause than
+/// this, in nanoseconds. With npm the longest was 41 ms. Whoever edits a file after it has
+/// to wait until the program has ended, which took npm at least 99 ms after the last file.
+const PAUSE: i64 = 80_000_000;
+/// Files of so many packages in a row are written by an installation, not by a person.
+const MANY: usize = 3;
+/// Python writes the scripts to activate an environment within 1 ms, and ends 3 ms later.
+/// The clock of a file can be 4 ms behind.
+const LAST_SCRIPTS: i64 = 10_000_000;
 /// Every tool that makes a cache writes this file into it. See bford.info/cachedir.
 const CACHE_TAG: &str = "CACHEDIR.TAG";
 const CACHE_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
@@ -75,6 +84,19 @@ impl Found {
         self.spare.extend(other.spare);
     }
 
+    /// The folders that need their tool again once all that is spare is deleted. What is
+    /// known comes back by itself.
+    pub fn incomplete(&self, look: &Look) -> Vec<String> {
+        let loses = |folder: &&String| {
+            self.spare.iter().any(|path| {
+                let rest = path.strip_prefix(folder.as_str());
+                rest.is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+                    && !look.known.contains(path)
+            })
+        };
+        self.again.iter().filter(loses).cloned().collect()
+    }
+
     fn sort(mut self) -> Found {
         self.at_risk.sort_unstable();
         self.again.sort_unstable();
@@ -93,8 +115,12 @@ enum Maker {
     Packages {
         /// When it was done with the last installation.
         done: i64,
-        /// When the first file of this package came, if this is in one.
-        first: Option<i64>,
+        /// What is older came with the folder when CodeLapse made it.
+        filled: i64,
+        /// Whether an installer made the package that this is in, if it is in one.
+        package: Option<bool>,
+        /// Where `installs` says when it was at work.
+        root: usize,
         by: Installer,
     },
 }
@@ -104,7 +130,8 @@ enum Maker {
 enum Installer {
     /// npm lists the folders that it made. It leaves others alone.
     Npm,
-    /// Every package lists its files. The others came when the environment was made.
+    /// Every package lists its files. The others were there when the environment was
+    /// complete.
     Python { made: i64 },
     /// They only say when they were done.
     Other,
@@ -113,17 +140,177 @@ enum Installer {
 /// Older than any file, so that no file came with it.
 const NEVER: i64 = i64::MIN;
 
-/// A file that changed after this was not put there by the installation.
-fn latest(done: i64, first: Option<i64>) -> i64 {
-    match first {
-        Some(NEVER) => NEVER,
-        Some(first) => done.min(first.saturating_add(UNPACKING)),
-        None => done,
+/// When something was installed: the first and the last time of each.
+type Installs = Vec<(i64, i64)>;
+type Check<'a> = dyn Fn(&str) -> bool + Sync + 'a;
+
+/// Finds out when an installer was at work in a folder, by the times of all files in it.
+/// It writes many files without a pause, so they come in groups. What somebody changed
+/// later is a group of its own, also if more was installed since.
+#[derive(Default)]
+struct Arrivals {
+    /// Each file and folder, with the number of the package it is in, or 0.
+    times: Vec<(i64, usize)>,
+    /// The first time in each package, and the first one of a file in it.
+    first: Vec<(i64, i64)>,
+}
+
+impl Arrivals {
+    /// Looks at all of node_modules or of a Python environment. is_theirs says whether an
+    /// installer knows a package.
+    fn of(top: &str, folder: &str, is_theirs: &Check) -> Installs {
+        let all = Mutex::default();
+        let own = fs::lstat(&join(top, folder)).map_or(0, |stat| stat.ctime);
+        Self::visit(top, folder, own, 0, is_theirs, &all);
+        all.into_inner().unwrap_or_default().installs()
     }
+
+    fn visit(
+        top: &str,
+        path: &str,
+        own: i64,
+        above: usize,
+        is_theirs: &Check,
+        all: &Mutex<Arrivals>,
+    ) -> (i64, i64) {
+        static PACKAGES: AtomicUsize = AtomicUsize::new(1);
+        let package = match is_package(path) && is_theirs(path) {
+            true => PACKAGES.fetch_add(1, Ordering::Relaxed),
+            false => above,
+        };
+        let mut times = vec![(own, package)];
+        let mut folders = Vec::new();
+        for entry in fs::list(&join(top, path)).unwrap_or_default() {
+            let (Ok(name), Ok(stat)) = (entry.name, entry.stat) else {
+                continue;
+            };
+            if stat.is_dir() {
+                folders.push((join(path, &name), stat.ctime));
+            } else if !name.ends_with(".pyc") {
+                times.push((stat.ctime, package));
+            }
+        }
+        // Tools write into their caches at any time.
+        folders.retain(|(path, _)| !is_node_cache(path));
+        let below: Vec<_> = folders
+            .par_iter()
+            .map(|(path, own)| (path, Self::visit(top, path, *own, package, is_theirs, all)))
+            .collect();
+        let first = |times: &[(i64, usize)]| times.iter().map(|(time, _)| *time).min();
+        let mut any = first(&times).unwrap_or(own);
+        let mut file = first(&times[1..]).unwrap_or(i64::MAX);
+        for (path, first) in below {
+            // The packages inside this one come on their own.
+            if base_name(path) != "node_modules" {
+                any = any.min(first.0);
+                file = file.min(first.1);
+            }
+        }
+        if let Ok(mut all) = all.lock() {
+            all.times.extend(times);
+            if package != above {
+                all.first.push((any, file));
+            }
+        }
+        (any, file)
+    }
+
+    fn installs(mut self) -> Installs {
+        self.times.sort_unstable();
+        let mut groups: Installs = Vec::new();
+        let mut packages: Vec<HashSet<usize>> = Vec::new();
+        for (time, package) in self.times {
+            match groups.last_mut() {
+                Some((_, end)) if time - *end <= PAUSE => *end = time,
+                _ => {
+                    groups.push((time, time));
+                    packages.push(HashSet::new());
+                }
+            }
+            if let Some(some) = packages.last_mut()
+                && package != 0
+                && some.len() < MANY
+            {
+                some.insert(package);
+            }
+        }
+        // A package came whole. If only its folder is older, all its files can be edited.
+        let group_of = |time: i64| groups.partition_point(|(_, end)| *end < time);
+        let mut has_new = vec![false; groups.len()];
+        for (any, file) in self.first {
+            let group = group_of(any);
+            if file == i64::MAX || group_of(file) == group {
+                has_new[group] = true;
+            }
+        }
+        let all = groups.into_iter().zip(has_new).zip(packages);
+        let all = all.filter(|((_, has_new), packages)| *has_new || packages.len() >= MANY);
+        all.map(|((group, _), _)| group).collect()
+    }
+}
+
+/// When a file was created and when it was last written, if it was not all at once. Not
+/// every system keeps that, and some installers set the times back.
+fn written_later(path: &str) -> Option<(i64, i64)> {
+    let stat = std::fs::symlink_metadata(path).ok()?;
+    let in_nanos = |time: std::io::Result<SystemTime>| {
+        let since = time.ok()?.duration_since(UNIX_EPOCH).ok()?;
+        i64::try_from(since.as_nanos()).ok()
+    };
+    let (created, written) = (in_nanos(stat.created())?, in_nanos(stat.modified())?);
+    // pnpm only gives a file of its own store one more name.
+    (written - created > PAUSE && !has_other_names(&stat)).then_some((created, written))
+}
+
+#[cfg(unix)]
+fn has_other_names(stat: &std::fs::Metadata) -> bool {
+    std::os::unix::fs::MetadataExt::nlink(stat) > 1
+}
+
+#[cfg(windows)]
+fn has_other_names(_stat: &std::fs::Metadata) -> bool {
+    false
+}
+
+fn is_node_cache(path: &str) -> bool {
+    base_name(parent(path)) == "node_modules" && NODE_CACHES.contains(&base_name(path))
+}
+
+/// Whether a folder is where one package is.
+fn is_package(path: &str) -> bool {
+    let (folder, name) = (base_name(parent(path)), base_name(path));
+    let is_scope = |name: &str| name.starts_with('@');
+    let is_inside = ["node_modules", "site-packages"].contains(&folder) || is_scope(folder);
+    is_inside && !is_scope(name) && name != "node_modules"
+}
+
+/// The folder of the Python package that a file is in.
+fn package_of(file: &str) -> Option<String> {
+    const PLACE: &str = "/site-packages/";
+    let start = file.rfind(PLACE)? + PLACE.len();
+    let end = start + file[start..].find('/')?;
+    Some(file[..end].to_owned())
+}
+
+/// Whether somebody added lines to the script that activates a Python environment, as in
+/// one command with making it. That is too fast to tell by the time.
+fn has_more_lines(script: &str) -> bool {
+    let text = fs::read_text(script);
+    let last = text.lines().rfind(|line| !line.trim().is_empty());
+    last.is_some_and(|line| !line.trim_start().starts_with("hash -r"))
+}
+
+/// Windows and pnpm start the programs of packages through small files in .bin.
+fn is_starter(path: &str) -> bool {
+    let text = fs::read(path).unwrap_or_default();
+    let has = |word: &[u8]| text.windows(word.len()).any(|part| part == word);
+    text.len() < 16 * 1024 && (has(b"basedir") || has(b"dp0"))
 }
 
 struct Walk<'a> {
     look: &'a Look<'a>,
+    /// For each folder with packages.
+    installs: Mutex<Vec<Installs>>,
     /// The folders of packages that npm made, by path.
     listed: Mutex<HashSet<String>>,
     /// Files with several names count once.
@@ -138,6 +325,7 @@ pub fn look(look: &Look, paths: &[String]) -> Found {
     start_threads();
     let walk = Walk {
         look,
+        installs: Mutex::default(),
         listed: Mutex::default(),
         seen: Mutex::default(),
         recorded: Mutex::default(),
@@ -260,33 +448,21 @@ impl Walk<'_> {
     }
 
     /// Who made a folder with the name node_modules. A name alone proves nothing.
-    fn node_maker(&self, path: &str) -> Maker {
-        let done = installed(&join(self.look.top, path));
-        let by = match done.is_some() && self.read_npm(path) {
-            true => Installer::Npm,
-            false => Installer::Other,
-        };
-        if let Some(done) = done {
-            return Maker::Packages {
-                done,
-                first: None,
-                by,
+    fn node_maker(&self, path: &str) -> Option<(i64, Installer)> {
+        if let Some(done) = installed(&join(self.look.top, path)) {
+            let by = match self.read_npm(path) {
+                true => Installer::Npm,
+                false => Installer::Other,
             };
+            return Some((done, by));
         }
         // npm has one list for all parts of a project.
         let inside = format!("{path}/");
-        let is_part = |all: std::sync::MutexGuard<HashSet<String>>| {
-            all.iter().any(|package| package.starts_with(&inside))
-        };
-        let done = installed(&join(self.look.top, "node_modules"));
-        match done {
-            Some(done) if self.listed.lock().is_ok_and(is_part) => Maker::Packages {
-                done,
-                first: None,
-                by: Installer::Npm,
-            },
-            _ => Maker::Unknown,
-        }
+        let listed = self.listed.lock().ok()?;
+        let is_part = listed.iter().any(|package| package.starts_with(&inside));
+        drop(listed);
+        let done = installed(&join(self.look.top, "node_modules"))?;
+        is_part.then_some((done, Installer::Npm))
     }
 
     /// When a Python environment was made, and when the last package was installed into
@@ -298,14 +474,23 @@ impl Walk<'_> {
         };
         let mut made = time_of("pyvenv.cfg")?;
         // These come last, all at once. Whoever edits one leaves the others as they are.
-        let scripts = ["activate", "activate.csh", "activate.fish", "Activate.ps1"];
-        let scripts = scripts
-            .iter()
-            .filter_map(|name| time_of(&format!("bin/{name}")));
+        let scripts = [
+            "activate",
+            "activate.bat",
+            "activate.csh",
+            "activate.fish",
+            "Activate.ps1",
+            "deactivate.bat",
+        ];
+        let scripts = scripts.iter().filter_map(|name| {
+            time_of(&format!("bin/{name}")).or_else(|| time_of(&format!("Scripts/{name}")))
+        });
         let scripts: Vec<i64> = scripts.collect();
         if scripts.len() > 2 {
-            made = made.max(scripts.into_iter().min().unwrap_or(made));
+            made = scripts.into_iter().min().unwrap_or(made);
         }
+        // An edited pyvenv.cfg is later than this too.
+        made = made.saturating_add(LAST_SCRIPTS);
         let mut packages = vec![join(folder, "Lib/site-packages")];
         for lib in ["lib", "lib64"] {
             let versions = folders(&join(folder, lib)).into_iter();
@@ -356,41 +541,45 @@ impl Walk<'_> {
         let ends = path.match_indices('/').map(|(end, _)| end);
         ends.fold(Maker::Unknown, |maker, end| {
             let path = &path[..end];
-            let entries = fs::list(&join(self.look.top, path)).unwrap_or_default();
-            self.maker_of(path, &entries, maker)
+            let full = join(self.look.top, path);
+            match fs::lstat(&full) {
+                Ok(stat) => self.maker_of(path, &stat, maker),
+                Err(_) => Maker::Unknown,
+            }
         })
     }
 
-    fn maker_of(&self, path: &str, entries: &[fs::DirEntry], above: Maker) -> Maker {
+    fn maker_of(&self, path: &str, stat: &Stat, above: Maker) -> Maker {
+        // A folder that was moved here brings the times of its files along. Only a move
+        // changes its state and not its own time, as a new file in it does.
+        let is_moved_after = |time: i64| stat.ctime > time && stat.ctime - stat.mtime > PAUSE;
         let full = join(self.look.top, path);
         let name = base_name(path);
         match above {
             Maker::Cache => return above,
-            Maker::Packages { done, first, by } => {
-                let folder = base_name(parent(path));
-                if folder == "node_modules" && NODE_CACHES.contains(&name) {
+            Maker::Packages {
+                done,
+                filled,
+                mut package,
+                root,
+                by,
+            } => {
+                if is_node_cache(path) {
                     return Maker::Cache;
                 }
-                let is_scope = |name: &str| name.starts_with('@');
-                let is_package = !is_scope(name)
-                    && name != "node_modules"
-                    && (["node_modules", "site-packages"].contains(&folder) || is_scope(folder));
-                if !is_package {
-                    return above;
+                if is_package(path) {
+                    // One that npm does not list came with the package around it, or
+                    // somebody put it there.
+                    let is_known = by != Installer::Npm || self.is_listed(path);
+                    package = Some(is_known || package == Some(true));
                 }
-                if by == Installer::Npm && !self.is_listed(path) {
-                    // It came with the package around it, or somebody put it there.
-                    return Maker::Packages {
-                        done,
-                        first: first.or(Some(NEVER)),
-                        by,
-                    };
-                }
-                let files = entries.iter().filter_map(|entry| entry.stat.ok());
-                let files = files.filter(Stat::is_file).map(|stat| stat.ctime);
+                let is_moved = is_moved_after(filled)
+                    && !(stat.ctime <= done && self.was_installing(root, stat.ctime));
                 return Maker::Packages {
                     done,
-                    first: files.min().or(first),
+                    filled: if is_moved { NEVER } else { filled },
+                    package: if is_moved { Some(false) } else { package },
+                    root,
                     by,
                 };
             }
@@ -402,45 +591,128 @@ impl Walk<'_> {
         if !path.is_empty() && !is_own && is_cache(&full) {
             return Maker::Cache;
         }
-        if name == "node_modules" {
-            return self.node_maker(path);
+        let made = if name == "node_modules" {
+            self.node_maker(path)
+        } else if !path.is_empty() {
+            let python = self.installed_python(&full);
+            python.map(|(made, done)| (done, Installer::Python { made }))
+        } else {
+            None
+        };
+        let Some((done, by)) = made else {
+            return Maker::Unknown;
+        };
+        let filled = match is_moved_after(self.look.filled) {
+            true => NEVER,
+            false => self.look.filled,
+        };
+        // Otherwise nothing was installed since.
+        let installs = match done > filled {
+            true => self.installs_in(path, by),
+            false => Installs::new(),
+        };
+        let Ok(mut all) = self.installs.lock() else {
+            return Maker::Unknown;
+        };
+        all.push(installs);
+        Maker::Packages {
+            done,
+            filled,
+            package: None,
+            root: all.len() - 1,
+            by,
         }
-        let python = (!path.is_empty()).then(|| self.installed_python(&full));
-        match python.flatten() {
-            Some((made, done)) => Maker::Packages {
-                done,
-                first: None,
-                by: Installer::Python { made },
-            },
-            None => Maker::Unknown,
+    }
+
+    fn installs_in(&self, path: &str, by: Installer) -> Installs {
+        let top = self.look.top;
+        match by {
+            Installer::Npm => Arrivals::of(top, path, &|package| self.is_listed(package)),
+            Installer::Other => Arrivals::of(top, path, &|_| true),
+            Installer::Python { .. } => {
+                let recorded = self.recorded.lock().map_or_else(
+                    |_| HashSet::new(),
+                    |all| all.keys().filter_map(|file| package_of(file)).collect(),
+                );
+                Arrivals::of(top, path, &|package| recorded.contains(&join(top, package)))
+            }
         }
+    }
+
+    /// Whether an installer was at work at that time.
+    fn was_installing(&self, root: usize, time: i64) -> bool {
+        self.installs.lock().is_ok_and(|all| {
+            let at = all[root].partition_point(|(_, end)| *end < time);
+            all[root].get(at).is_some_and(|(start, _)| *start <= time)
+        })
+    }
+
+    /// Whether a file was created by one installation and written in place after it, which
+    /// installers do not do.
+    fn is_written_again(&self, root: usize, path: &str) -> bool {
+        /// The longest pause in one installation, when the computer is busy.
+        const LONG_PAUSE: i64 = 1_000_000_000;
+        let Some((created, written)) = written_later(path) else {
+            return false;
+        };
+        let is_one = self.installs.lock().is_ok_and(|all| {
+            let all = &all[root];
+            let at = |time: i64| all.partition_point(|(_, end)| *end < time);
+            let some = all.get(at(created)..=at(written)).unwrap_or_default();
+            let mut pauses = some.windows(2).map(|pair| pair[1].0 - pair[0].1);
+            // It can be created just before a pause.
+            some.first()
+                .is_some_and(|(start, _)| *start - created <= LONG_PAUSE)
+                && pauses.all(|pause| pause <= LONG_PAUSE)
+        });
+        !is_one
     }
 
     /// Whether a file is as the package manager left it.
     fn is_as_installed(&self, path: &str, stat: &Stat, maker: Maker) -> bool {
-        let Maker::Packages { done, first, by } = maker else {
+        let Maker::Packages {
+            done,
+            filled,
+            package,
+            root,
+            by,
+        } = maker
+        else {
             return false;
         };
-        if stat.ctime <= self.look.filled {
+        if stat.ctime <= filled {
             return true;
         }
-        let is_known = match by {
+        let full = join(self.look.top, path);
+        let is_in_time = stat.ctime <= done;
+        let came_along = || {
+            package == Some(true)
+                && is_in_time
+                && self.was_installing(root, stat.ctime)
+                && !self.is_written_again(root, &full)
+        };
+        let folder = base_name(parent(path));
+        match by {
             // What is not in a package came when the environment was made.
-            Installer::Python { made }
-                if !path.contains("/site-packages/")
-                    && stat.ctime <= latest(i64::MAX, Some(made)) =>
-            {
-                return true;
+            Installer::Python { made } if !path.contains("/site-packages/") => {
+                stat.ctime <= made && !(base_name(path) == "activate" && has_more_lines(&full))
             }
-            Installer::Python { .. } => self.is_recorded(&join(self.look.top, path)),
+            // The installer writes its own notes a while after the package.
+            Installer::Python { .. } if folder.ends_with(".dist-info") => {
+                is_in_time && self.is_recorded(&full)
+            }
+            Installer::Python { .. } => self.is_recorded(&full) && came_along(),
+            Installer::Npm | Installer::Other if package.is_some() => came_along(),
             // Packages are folders. Only notes of the tools themselves are next to them.
             Installer::Npm | Installer::Other => {
-                first.is_some()
-                    || base_name(parent(path)) != "node_modules"
-                    || base_name(path).starts_with('.')
+                is_in_time
+                    && match folder {
+                        "node_modules" => base_name(path).starts_with('.'),
+                        ".bin" => is_starter(&full),
+                        _ => true,
+                    }
             }
-        };
-        is_known && stat.ctime <= latest(done, first)
+        }
     }
 
     /// Returns also whether all of it can be deleted.
@@ -469,26 +741,7 @@ impl Walk<'_> {
             let (files, bytes) = self.count(path);
             return (one_at_risk(format!("{path}/"), files, bytes), false);
         }
-        let mut maker = self.maker_of(path, &entries, above);
-        // A folder that was moved here brings the times of its files along. Only a move
-        // changes its state and not its own time, as a new file in it does.
-        if let (
-            Maker::Packages {
-                done, first: None, ..
-            },
-            Maker::Packages {
-                first: Some(_), by, ..
-            },
-        ) = (above, maker)
-            && stat.ctime != stat.mtime
-            && stat.ctime > self.look.filled.max(done)
-        {
-            maker = Maker::Packages {
-                done,
-                first: Some(NEVER),
-                by,
-            };
-        }
+        let maker = self.maker_of(path, &stat, above);
         let visit = |entry: fs::DirEntry| match (entry.name, entry.stat) {
             (Ok(name), Ok(stat)) => self.visit(&join(path, &name), stat, maker),
             (_, Err(fs::Error::NotFound)) => (Found::default(), true),
@@ -512,7 +765,8 @@ impl Walk<'_> {
         if is_whole {
             all.spare = vec![path.to_owned()];
         }
-        if above == Maker::Unknown && maker != Maker::Unknown {
+        // Not if all of it is in the commit.
+        if above == Maker::Unknown && maker != Maker::Unknown && all.files > 0 {
             all.again.push(path.to_owned());
         }
         (all, is_whole)

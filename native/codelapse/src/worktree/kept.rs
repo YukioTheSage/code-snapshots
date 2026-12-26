@@ -17,7 +17,9 @@
 //! `recover` goes on with what `keep` began, and `restore` with what it began itself.
 
 use super::{Repo, Start, Wish, Worktree, admin_dir, list, real_or_gone};
-use crate::aside::{OUTSIDE, make_outside, make_private, names, remove_outside, until};
+use crate::aside::{
+    OUTSIDE, delete_folder, delete_rest, make_outside, make_private, names, remove_outside, until,
+};
 use crate::at_risk::{self, Found, Look};
 use crate::fs::{self, Mode, Sync};
 use crate::git::{Git, git};
@@ -56,6 +58,9 @@ pub struct Info {
     deleted: Vec<String>,
     /// Folders that a tool makes again.
     pub again: Vec<String>,
+    /// Those of which something was deleted, or was about to be. A folder that is there
+    /// need not be complete: files in it that somebody edited are kept.
+    incomplete: Vec<String>,
     /// The first files that exist only here, and how many there are.
     pub at_risk: Vec<String>,
     pub at_risk_count: usize,
@@ -229,7 +234,7 @@ fn copy_admin(from: &str, to: &str) -> Result<()> {
         };
         let (from, to) = (join(from, &name), join(to, &name));
         let is_own = name == "modules" || name.starts_with("codelapse") || OWN.contains(&&*name);
-        if is_top && is_own || name.ends_with(".lock") {
+        if is_top && (is_own || fs::is_temporary(&name)) || name.ends_with(".lock") {
             continue;
         }
         if stat.is_dir() {
@@ -348,11 +353,10 @@ pub fn recover(repo: &Repo) -> Result<()> {
     }
     let comes_back = |info: &Info| !info.returning.is_empty();
     for mut info in read_all(repo).into_iter().filter(comes_back) {
-        let is_begun = is_begun(repo, &info.returning)?;
-        if !fs::exists(&files_of(repo, &info)) && !is_begun {
+        if is_back(repo, &info)? {
             // Only this was left to do.
             discard(repo, &info);
-        } else if !is_begun {
+        } else if !is_begun(repo, &info.returning)? {
             info.returning.clear();
             save(repo, &info)?;
         }
@@ -360,10 +364,18 @@ pub fn recover(repo: &Repo) -> Result<()> {
     Ok(())
 }
 
+/// Whether a worktree is back with everything, and only the note about it is left.
+fn is_back(repo: &Repo, info: &Info) -> Result<bool> {
+    Ok(info.is_returning()
+        && !fs::exists(&files_of(repo, info))
+        && !is_begun(repo, &info.returning)?)
+}
+
 /// The same for commands that only look, which take no lock unless a crash left
 /// something.
 pub fn recover_if_needed(repo: &Repo) -> Result<()> {
-    if read_all(repo).iter().all(|info| info.done) {
+    let needs = |info: &Info| !info.done || is_back(repo, info).unwrap_or(false);
+    if !read_all(repo).iter().any(needs) {
         return Ok(());
     }
     let _lock = repo.lock_worktrees()?;
@@ -517,7 +529,8 @@ pub fn shrink(repo: &Repo) -> Result<()> {
                 filled: info.filled,
                 ..Look::default()
             };
-            at_risk::look(&look, &[String::new()])
+            let found = at_risk::look(&look, &[String::new()]);
+            (found.incomplete(&look), found)
         });
         let _lock = repo.lock_worktrees()?;
         // Somebody can have asked for it meanwhile.
@@ -527,17 +540,24 @@ pub fn shrink(repo: &Repo) -> Result<()> {
         };
         match found {
             Err(_) => now.whole = true,
-            Ok(found) => {
+            Ok((incomplete, found)) => {
                 now.again = found.again;
+                // Said before the first one goes, as this can be stopped.
+                now.incomplete = incomplete;
                 save(repo, &now)?;
                 crash_point();
+                if !now.outside.is_empty() {
+                    delete_rest(&now.outside)
+                        .with_context(|| format!("Cannot delete in {}", now.outside))?;
+                }
                 for path in found.spare {
                     let full = join(&folder, &path);
                     if fs::lstat(&full).is_ok_and(|stat| stat.is_dir()) {
-                        // In .git this takes no time, and is deleted without the lock.
-                        if !now.outside.is_empty() || super::spare::throw_away(repo, &full).is_err()
-                        {
-                            fs::remove_tree(&full)
+                        if now.outside.is_empty() {
+                            // This takes no time, and it is deleted without the lock.
+                            super::spare::throw_away(repo, &full)?;
+                        } else {
+                            delete_folder(&now.outside, &full)
                                 .with_context(|| format!("Cannot delete {full}"))?;
                         }
                     } else {
@@ -571,6 +591,8 @@ pub struct Restored {
     pub commit: String,
     /// What was not kept and has to be made again.
     pub missing: Vec<String>,
+    /// Those of them that are there, with files that somebody edited.
+    pub partly: Vec<String>,
     pub port: Option<u16>,
     pub warnings: Vec<String>,
 }
@@ -624,6 +646,15 @@ pub fn restore(
     packages: bool,
 ) -> Result<Restored> {
     let lock = repo.lock_worktrees()?;
+    if let Some(info) = find(repo, typed, full).ok().filter(|info| {
+        let is_there = fs::exists(&join(&info.returning, ".git"));
+        is_there && is_back(repo, info).unwrap_or(false)
+    }) {
+        // It was stopped when all was done, and nobody has got the answer yet.
+        let back = answer(&info, info.returning.clone(), Vec::new())?;
+        discard(repo, &info);
+        return Ok(back);
+    }
     recover(repo)?;
     let mut info = find(repo, typed, full)?;
     let mut warnings = Vec::new();
@@ -665,33 +696,41 @@ pub fn restore(
         write_missing(&path, &info).context("Git could not write all files back")?;
     }
     crash_point();
-    let missing = info
-        .again
-        .iter()
-        .filter(|name| packages::is_missing(&join(&path, name), info.small));
-    let missing: Vec<String> = missing.cloned().collect();
     // What was kept is on the same drive, and this goes with the rest of it.
     let stage = packages.then(|| join(parent(&files), "packages"));
     if let Some(stage) = &stage {
         fs::remove_tree(stage).with_context(|| format!("Cannot delete {stage}"))?;
     }
-    let missing = bring_again(repo, &path, missing, stage.as_deref(), &mut warnings);
-    let port = super::note::give_port(repo, &path, &admin, info.port);
-    let (branch, commit) = crate::git::read_head(&path);
+    let brought = bring_again(repo, &path, &info, stage.as_deref(), &mut warnings);
+    if !brought.is_empty() {
+        info.incomplete.retain(|name| !brought.contains(name));
+        save(repo, &info)?;
+    }
+    super::note::give_port(repo, &path, &admin, info.port);
+    let back = answer(&info, path, warnings)?;
     fs::remove(&join(&admin, "locked")).context("Cannot unlock the worktree")?;
     crash_point();
     discard(repo, &info);
     drop(lock);
+    Ok(back)
+}
+
+/// What there is to say about a worktree that is back.
+fn answer(info: &Info, path: String, warnings: Vec<String>) -> Result<Restored> {
+    let (branch, commit) = crate::git::read_head(&path);
+    let missing = info.incomplete.clone();
+    let partly = missing.iter();
+    let partly = partly.filter(|name| fs::exists(&join(&path, name)));
     Ok(Restored {
-        branch: if branch == "HEAD" {
-            String::new()
-        } else {
-            branch
+        branch: match &*branch {
+            "HEAD" => String::new(),
+            _ => branch,
         },
         commit,
-        path,
+        partly: partly.cloned().collect(),
         missing,
-        port,
+        port: crate::setup::Note::read(&admin_dir(&path)?).port,
+        path,
         warnings,
     })
 }
@@ -812,22 +851,23 @@ fn write_missing(path: &str, info: &Info) -> Result<()> {
     run(&args, Some(names.join("\0") + "\0")).map(drop)
 }
 
-/// Packages that every new worktree gets are there again as in a new one.
+/// What every new worktree gets is there again as in a new one. Returns those folders.
 fn bring_again(
     repo: &Repo,
     path: &str,
-    missing: Vec<String>,
+    info: &Info,
     stage: Option<&str>,
     warnings: &mut Vec<String>,
 ) -> Vec<String> {
     let include = super::spare::settings(repo).map_or(Vec::new(), |settings| settings.include);
     let mut include = repo.usable(include).unwrap_or_default();
     let _ = super::add_listed(repo, &mut include);
-    let (bring, left): (Vec<String>, Vec<String>) = missing
-        .into_iter()
-        .partition(|name| is_safe(name) && include.contains(name));
+    let is_gone = |name: &String| !fs::exists(&join(path, name));
+    let bring = info.incomplete.iter();
+    let bring = bring.filter(|name| is_safe(name) && include.contains(name) && is_gone(name));
+    let mut brought: Vec<String> = bring.cloned().collect();
     let copied = (|| {
-        let extras = super::look_at_all(&repo.top, &bring, path)?;
+        let extras = super::look_at_all(&repo.top, &brought, path)?;
         let all: Vec<_> = extras.iter().collect();
         let problems = super::copy_extras(&repo.top, path, &all)?;
         for extra in &extras {
@@ -839,11 +879,17 @@ fn bring_again(
         Ok(problems) => warnings.extend(problems),
         Err(err) => {
             let err: anyhow::Error = err;
-            warnings.push(format!("Not brought back: {} ({err:#})", bring.join(", ")));
+            warnings.push(format!(
+                "Not brought back: {} ({err:#})",
+                brought.join(", ")
+            ));
+            brought.clear();
         }
     }
+    // The main folder need not have them any more.
+    brought.retain(|name| fs::exists(&join(path, name)));
     let Some(stage) = stage else {
-        return left;
+        return brought;
     };
     let target = packages::Target {
         to: path,
@@ -851,11 +897,10 @@ fn bring_again(
         has: &[],
         drop: &|_| Ok(()),
     };
-    packages::bring_again(
-        &repo.top,
-        &target,
-        super::package_folders(repo, &include),
-        left,
-        warnings,
-    )
+    let mut folders = super::package_folders(repo, &include);
+    folders.retain(|folder| info.incomplete.contains(folder));
+    brought.extend(packages::bring_again(
+        &repo.top, &target, &folders, warnings,
+    ));
+    brought
 }

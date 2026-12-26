@@ -530,31 +530,25 @@ fn put_in_place(from: &str, to: &str) -> Result<()> {
     Ok(())
 }
 
-/// Whether something that a tool makes again is missing. If it was deleted, files in it
-/// that somebody edited were kept, so the folder alone says nothing.
-pub fn is_missing(path: &str, was_deleted: bool) -> bool {
-    !fs::exists(path) || was_deleted && base_name(path) == FOLDER && Manager::of(path).is_none()
-}
-
-/// Brings packages back that were not kept, and returns what is still missing.
+/// Brings packages back that were not kept, and returns the folders that are complete.
 pub fn bring_again(
     top: &str,
     target: &Target,
-    mut folders: Vec<String>,
-    mut missing: Vec<String>,
+    folders: &[String],
     warnings: &mut Vec<String>,
 ) -> Vec<String> {
-    folders.retain(|folder| missing.contains(folder));
-    let packages = Packages::look(top, &folders, target.to);
+    let packages = Packages::look(top, folders, target.to);
     match give(top, packages, target) {
         Ok(mut given) => {
-            missing.retain(|path| !given.copied.contains(path));
             warnings.append(&mut given.warnings);
             warnings.extend(given.advice(true));
+            given.copied
         }
-        Err(err) => warnings.push(format!("The packages were not brought back: {err:#}")),
+        Err(err) => {
+            warnings.push(format!("The packages were not brought back: {err:#}"));
+            Vec::new()
+        }
     }
-    missing
 }
 
 /// Git removes the folders of files that are not in a commit, unless something is in them.

@@ -4,12 +4,16 @@
 
 use crate::fs::{self, Mode, Sync};
 use crate::path::{join, parent};
+use crate::util::random_hex;
 use anyhow::{Context, Result};
 
 /// As long as git keeps commits that nothing refers to any more.
 const DAYS: i64 = 30;
 /// The folder for what cannot go into .git.
 pub const OUTSIDE: &str = ".codelapse-removed";
+
+/// What a folder is called that is being deleted.
+const DELETED: &str = "deleted-";
 
 /// When something that was removed then is deleted for good, in ms.
 pub fn until(removed_at: i64) -> i64 {
@@ -40,6 +44,25 @@ pub fn make_outside(near: &str, id: &str) -> Result<String> {
     let place = join(&folder, id);
     make_private(&place)?;
     Ok(place)
+}
+
+/// Takes a folder out of a kept one in one step, and deletes it then. Stopped in the
+/// middle, half of it would look like all of it.
+pub fn delete_folder(place: &str, folder: &str) -> fs::Result<()> {
+    let gone = join(place, &format!("{DELETED}{}", random_hex::<8>()));
+    fs::rename_folder(folder, &gone)?;
+    crate::util::crash_point();
+    fs::remove_tree(&gone)
+}
+
+/// Deletes what was left when that was stopped.
+pub fn delete_rest(place: &str) -> fs::Result<()> {
+    for name in names(place) {
+        if name.starts_with(DELETED) {
+            fs::remove_tree(&join(place, &name))?;
+        }
+    }
+    Ok(())
 }
 
 /// Deletes one of these folders, and the one around it if it was the last.

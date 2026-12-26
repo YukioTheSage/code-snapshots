@@ -144,7 +144,9 @@ codelapse worktree forget ../app-login       # delete it for good now
   packages in `node_modules` and Python environments as they were installed, and folders
   that a tool marks as a cache. A restore copies packages from the main folder again. What it
   does not bring back is in `missing`. Install that again.
-- Everything else is kept, also a file that you edited inside `node_modules`.
+- Everything else is kept, also a file that you edited inside `node_modules`. It is there again
+  among the copied packages. If its folder is in `missing`, copy the file before you install,
+  as `npm ci` deletes the folder first.
 - After 30 days the next `worktree` command deletes it. `list` shows what is kept, and until
   when, in `removed`.
 - `--no-backup` deletes the worktree at once. That cannot be undone.
@@ -246,9 +248,10 @@ What stays for you to know:
 
 - `git worktree remove` still deletes ignored files without a word. Only `codelapse worktree
 remove` keeps them.
-- A file in `node_modules` that you edit within 10 seconds after the installation counts as
-  installed. So does a file that you put into a folder which a tool marks as a cache
-  (`CACHEDIR.TAG`), such as `target` of Rust.
+- An edit in installed packages is not seen if you make it while the installation still runs.
+  The same goes if you replace a whole package, or files of three or more packages at once, and
+  then install something else. A file that you put into a folder which a tool marks as a cache
+  (`CACHEDIR.TAG`), such as `target` of Rust, goes with that cache.
 - A worktree on another drive than the repository is kept next to its old place, in
   `.codelapse-removed`.
 - A Python environment knows the folder it was made in. It is copied with a warning;
