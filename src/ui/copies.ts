@@ -11,6 +11,7 @@ import type {
 } from '../panel/messages';
 import type { SnapshotManager } from '../snapshotManager';
 import { rowTime } from './describeSnapshot';
+import type { Kept } from './removed';
 
 /** Texts that a copy began with. The ones it has now are files. */
 export const COPY_SCHEME = 'codelapse-copy';
@@ -45,6 +46,7 @@ export interface CopyList {
   copies: Copy[];
   changedInSeveral: { path: string; copies: string[] }[];
   spares: { ready: number; wanted: number; included: string[] };
+  removed: (Kept & { name: string })[];
 }
 
 interface ComparedFile extends Omit<CopyFileState, 'agents' | 'alsoIn'> {

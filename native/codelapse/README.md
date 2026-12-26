@@ -34,24 +34,29 @@ cargo build --features crash-test --target-dir target/crash
 CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 ```
 
-| File                 | Checks                                                            |
-| -------------------- | ----------------------------------------------------------------- |
-| `keep.test.mjs`      | What scripts rely on in the Node CLI                              |
-| `correct.test.mjs`   | The problems found in the old core                                |
-| `ignore.test.mjs`    | Ignore rules, against git itself                                  |
-| `crash.test.mjs`     | Stopping, or failing, at any moment of a restore, save or cleanup |
-| `parallel.test.mjs`  | Several commands at once                                          |
-| `history.test.mjs`   | Stores with many snapshots                                        |
-| `legacy.test.mjs`    | Reading snapshots made by older versions                          |
-| `settings.test.mjs`  | The `config` commands                                             |
-| `git.test.mjs`       | The `git` commands                                                |
-| `commands.test.mjs`  | Single files, filters, rules, checks, exports, git hooks and help |
-| `api.test.mjs`       | `api`, `batch`, `serve` and `watch`                               |
-| `worktree.test.mjs`  | Worktrees, against what git makes, also when stopped midway       |
-| `agent.test.mjs`     | Steps of AI agents, their hooks, and undoing one step             |
-| `copy.test.mjs`      | Copies of a project, and bringing changes together                |
-| `spare.test.mjs`     | Copies made in advance, against others, also when stopped midway  |
-| `extension.test.mjs` | What is passed on to the extension, with a stand-in for it        |
+| File                    | Checks                                                            |
+| ----------------------- | ----------------------------------------------------------------- |
+| `keep.test.mjs`         | What scripts rely on in the Node CLI                              |
+| `correct.test.mjs`      | The problems found in the old core                                |
+| `ignore.test.mjs`       | Ignore rules, against git itself                                  |
+| `crash.test.mjs`        | Stopping, or failing, at any moment of a restore, save or cleanup |
+| `parallel.test.mjs`     | Several commands at once                                          |
+| `history.test.mjs`      | Stores with many snapshots                                        |
+| `legacy.test.mjs`       | Reading snapshots made by older versions                          |
+| `settings.test.mjs`     | The `config` commands                                             |
+| `git.test.mjs`          | The `git` commands                                                |
+| `commands.test.mjs`     | Single files, filters, rules, checks, exports, git hooks and help |
+| `api.test.mjs`          | `api`, `batch`, `serve` and `watch`                               |
+| `worktree.test.mjs`     | Worktrees, against what git makes, also when stopped midway       |
+| `listed.test.mjs`       | Lists with `--details`: size, ignored files, what is merged       |
+| `removed.test.mjs`      | Removing worktrees and bringing them back, and what is kept       |
+| `removed-copy.test.mjs` | The same for copies, and `.worktreeinclude` in both               |
+| `stopped.test.mjs`      | Stopping at any moment of removing and bringing back              |
+| `setup.test.mjs`        | Ports, and the command for new worktrees and copies               |
+| `agent.test.mjs`        | Steps of AI agents, their hooks, and undoing one step             |
+| `copy.test.mjs`         | Copies of a project, and bringing changes together                |
+| `spare.test.mjs`        | Copies made in advance, against others, also when stopped midway  |
+| `extension.test.mjs`    | What is passed on to the extension, with a stand-in for it        |
 
 The Node CLI is still on npm (`npm install codelapse-cli@2.1.0`). With
 `CODELAPSE_CLI=path/to/its/dist/cli.js`, `keep` also runs on it, which must
@@ -71,7 +76,7 @@ read are skipped for root.
 | -------------- | ----------------------------------------------------------------- |
 | `src/fs`       | Files, folders and flushing, with one part per kind of system     |
 | `src/engine`   | The store, saving, restoring, comparing. Knows nothing of the CLI |
-| `src/worktree` | Making and removing git worktrees                                 |
+| `src/worktree` | Making, listing, removing and restoring git worktrees             |
 | `src/cli`      | Commands as tables, the API, `serve`, `watch`, talking to VS Code |
 
 `unsafe` is only used in `src/fs/windows.rs` and `src/cli/channel/windows.rs`,
@@ -219,6 +224,31 @@ used only if it is still the same in the project.
 
 **Worktrees** (`worktree`). [docs/WORKTREES.md](../../docs/WORKTREES.md) says how they are
 made and what is done about the known dangers.
+
+**Removed worktrees and copies** (`worktree/kept.rs`, `engine/copies/removed.rs`, `at_risk.rs`,
+`aside.rs`). Removing one is a rename: the folder goes to `.git/codelapse/kept/<id>`, or to
+`.codelapse-removed/<id>` next to it if that is on another drive or it is a copy. So nothing can be
+lost if it is stopped, and it takes no longer for many files. `info.json` or the list of copies
+says how far it is, and the next command goes on from there. A commit in no branch is held by
+`refs/codelapse/removed/<id>`. The snapshots of a copy are moved with it, so it does not matter
+what becomes of those of the project.
+
+Only then is it made smaller, and only by what surely comes back. **What is not known is
+kept.** A tracked file goes if Git's list proves that it is as in the commit and no filter
+changes it. Packages go if the installer's mark is there, the installer lists them, as npm
+and pip do, and no file changed after the installation that brought its package. An
+installation writes its files without a pause, so the times that programs cannot set back
+(`ctime`) show each one as a group, also if more was installed since. A file that was
+created by one and written in place later is an edit too. A repository or snapshot store
+inside is kept as a whole. A file that is also in the main folder is not reported, but kept,
+as the one there can change.
+
+Before anything is deleted from packages, it is written down that they are not complete. A
+folder leaves in one step and is deleted then, so a stop never leaves half of one that looks
+like all of it.
+
+**The setup command** (`setup.rs`) is only read from the home folder of the user, never from the
+project, where a stranger could have written it. It runs after the lock is given back.
 
 **Locks**. Commands that write have the store to themselves. Commands that only
 read can run together.

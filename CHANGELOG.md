@@ -42,6 +42,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   along, and does not remove a worktree that has work in it. VS Code has the commands
   **New**, **Open** and **Remove Worktree** and **Keep Worktrees Ready**. See
   [Worktrees](docs/WORKTREES.md).
+- A removed worktree or copy can come back for 30 days, with changes and ignored files:
+  `codelapse worktree restore` and `codelapse copy restore`. In VS Code, the message after
+  removing one has **Undo**, and there are **Restore Removed Worktree** and **Restore Removed
+  Copy**. `--no-backup` keeps nothing. See [Clean up safely](docs/WORKTREES.md#clean-up-safely).
+- `codelapse worktree list --details` shows size, ignored files that are nowhere else, and
+  whether the work is merged, also after a squash or rebase. `codelapse copy list` has
+  `--details` too.
+- Each worktree and copy gets a port of its own, and `codelapse setup "npm ci"` runs a command in
+  each new one. See
+  [Ports and a command for each new one](docs/WORKTREES.md#ports-and-a-command-for-each-new-one).
 - Rename a snapshot, delete several at once, and find the snapshots that changed
   the open file.
 - **CodeLapse** in the right-click menu of tabs and files.
@@ -132,6 +142,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Removing a worktree or copy deleted ignored files in it without a word, such as an edited
+  `.env`, a database, or a Git repository in an ignored folder. They are kept now.
+- `codelapse worktree remove` also removed a worktree in the middle of a rebase, merge,
+  cherry-pick, revert or bisect. Now it refuses.
+- Copies did not read `.worktreeinclude`, which names the ignored files to bring along.
+- `.worktreeinclude`: a pattern such as `.env` brought single files out of `node_modules`, and
+  a folder that is not ignored itself was passed over, with the ignored files in it.
 - A lower limit, for example on another branch, deleted most of the history at the
   next save without a word. Now a save deletes at most three snapshots. If there
   are more above the limit, it keeps them and says so, and

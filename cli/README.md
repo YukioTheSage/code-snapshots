@@ -130,7 +130,8 @@ codelapse copy list                 # what was done in each, and files that seve
 codelapse copy compare login        # what was changed in one, and by which agent
 codelapse copy merge login          # bring the work into the project
 codelapse copy update search        # bring what is new in the project into a copy
-codelapse copy remove login         # refuses if work would be lost
+codelapse copy remove login         # refuses if there is work that is not in the project
+codelapse copy restore login        # undo that, for 30 days
 ```
 
 Each copy is an ordinary folder with the files of a snapshot, so agents do not get in each
@@ -157,8 +158,16 @@ two versions in it.
 - A copy has no `.git`, so commit in the project after a merge. For a branch for each agent,
   use [worktrees](#worktrees).
 - Ignored files, such as `node_modules` and `.env`, do not come along. Name them with
-  `--include node_modules,.env` if the agent needs them, and think before you add secrets.
-  Changes to ignored files are not merged.
+  `--include node_modules,.env` if the agent needs them, or once for all copies and worktrees
+  in a file `.worktreeinclude`, which has the format of `.gitignore`. Think before you add
+  secrets. Changes to ignored files are not merged.
+- A removed copy is kept for 30 days if something in it is nowhere else, also an ignored file.
+  Only what can surely be made again, such as installed packages, is not. `copy forget <name>` deletes it now, and
+  `copy remove --no-backup` keeps nothing.
+- `copy list --details` also says how much room each copy takes, and which ignored files are
+  only there.
+- Each copy has a `port` of its own, and a command can run in each new one. See
+  [Ports and a command for each new one](https://github.com/YukioTheSage/code-snapshots/blob/main/docs/WORKTREES.md#ports-and-a-command-for-each-new-one).
 - `--from <snapshot>` begins with an older snapshot, and `--path <folder>` puts the copy
   somewhere else. `merge` and `update` have `--dry-run`.
 - `codelapse copy prepare` keeps a copy ready, so that the next one takes almost no time.
@@ -194,10 +203,13 @@ stops Git. A pull or merge that only moves the branch forward starts no hook.
 ```sh
 codelapse worktree prepare --include node_modules # keep one ready from now on
 codelapse worktree add ../app-login feature/login # takes no time then
-codelapse worktree remove ../app-login            # refuses if work would be lost
+codelapse worktree list --details                # size, ignored files, and what is merged
+codelapse worktree remove ../app-login            # refuses if something is not committed
+codelapse worktree restore ../app-login           # undo that, for 30 days
+codelapse setup "npm ci"                          # run this in each new worktree and copy
 ```
 
-These are ordinary Git worktrees, made faster.
+These are ordinary Git worktrees, made faster. Each has a `port` of its own.
 [Worktrees](https://github.com/YukioTheSage/code-snapshots/blob/main/docs/WORKTREES.md) has the details.
 
 ## Settings

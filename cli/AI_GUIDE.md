@@ -165,14 +165,22 @@ codelapse copy remove login
 Merge one copy after the other, and run the tests in the project after each merge. To take
 a merge back, run `codelapse agent undo <snapshot.id>`.
 
-- `remove` refuses if work would be lost. Do not add `--force`; tell the user what it says.
+- `remove` refuses if there is work that is not in the project. Do not add `--force`; tell the
+  user what it says. If the answer has `kept`, `codelapse copy restore <name>` brings
+  the copy back for 30 days. Never add `--no-backup`, which deletes it for good.
+- Start servers on the `port` that `copy list` has for your copy, so that agents do not take
+  each other's.
+- If the answer of `copy add` has `setup` with `"ok": false`, read the file in `setup.log`, solve
+  the problem, and run `codelapse setup --run` in the copy. Do not change the command of the user.
 - A copy has no `.git`. Commit in the project after a merge, if the user wants a commit.
 - Ignored files are not copied or merged. `copy add <name> --include node_modules` copies
-  them. Ask the user before you include secrets such as `.env`.
+  them, and so does a `.worktreeinclude` in the project. Ask the user before you include
+  secrets such as `.env`.
 - `codelapse copy prepare --count 3` keeps copies ready, so that `copy add` takes almost no
   time. Each takes as much room as the files of the project, so ask the user first.
 - If each agent needs a branch of its own, use `codelapse worktree add ../app-login
-  feature/login` instead, and `codelapse worktree remove ../app-login` when all is committed.
+  feature/login` instead, and `codelapse worktree remove ../app-login` when all is committed. `codelapse worktree list
+  --details` says which ones are merged.
 
 This is a prompt for an agent in a copy:
 

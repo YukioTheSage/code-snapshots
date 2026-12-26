@@ -696,7 +696,7 @@ check('removing a copy deletes all of it and nothing a link leads to', (w) => {
     fs.symlinkSync(outside, a.path('node_modules/link'));
     fs.chmodSync(a.path('node_modules/m3'), 0o555);
   }
-  w.ok('copy', 'remove', 'one');
+  w.ok('copy', 'remove', 'one', '--no-backup');
   const folder = path.dirname(a.dir);
   assert.deepEqual(fs.existsSync(folder) ? fs.readdirSync(folder) : [], []);
   assert.deepEqual(fs.readdirSync(outside), ['keep.txt']);

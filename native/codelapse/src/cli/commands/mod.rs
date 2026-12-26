@@ -20,7 +20,7 @@ mod status;
 mod store;
 mod utility;
 mod workspace;
-mod worktree;
+pub mod worktree;
 
 use super::command::{Command, Group, Opt};
 

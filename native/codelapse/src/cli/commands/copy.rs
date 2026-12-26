@@ -3,8 +3,13 @@
 use crate::cli::agents::AGENTS;
 use crate::cli::call::{Call, Reply, Session};
 use crate::cli::command::{Command, Opt};
+use crate::cli::commands::worktree::{
+    DETAILS, NO_BACKUP, NO_SETUP, kept_message, missing_message, show_found,
+};
 use crate::cli::show;
 use crate::engine::bring::{Clash, Kept};
+use crate::engine::copies::listed::listed;
+use crate::engine::copies::removed::Removed;
 use crate::engine::copies::spares::{Extras, Included, MOST};
 use crate::engine::copies::{
     self, Brought, Outcome, Project, Seen, carry, check_name, has_link_above,
@@ -13,6 +18,7 @@ use crate::engine::{Config, Store};
 use crate::fs;
 use crate::git::find_repository;
 use crate::path::{base_name, is_full, is_safe, is_under, join, parent, shown};
+use crate::setup::{self, Note};
 use crate::util::run_later;
 use crate::worktree;
 use anyhow::{Context, Result, bail};
@@ -46,6 +52,7 @@ pub static COMMANDS: &[Command] = &[
             "Where to put it (default: <project>-copies/<name>, next to the project)",
         ),
         INCLUDE,
+        NO_SETUP,
     ]),
     Command::new(
         "copy list",
@@ -53,7 +60,8 @@ pub static COMMANDS: &[Command] = &[
         "List the copies, what was done in each, and which files several of them changed",
         run_list,
     )
-    .alias("ls"),
+    .alias("ls")
+    .options(&[DETAILS]),
     Command::new(
         "copy compare",
         "[name]",
@@ -95,11 +103,36 @@ pub static COMMANDS: &[Command] = &[
     Command::new(
         "copy remove",
         "<name>",
-        "Delete a copy, unless it has work that is not in the project",
+        "Remove a copy, unless it has work that is not in the project. What exists only there is kept for 30 days",
         run_remove,
     )
     .alias("rm")
-    .options(&[Opt::flag("force", "Also when work in it would be lost").short("f")]),
+    .options(&[
+        Opt::flag("force", "Also with work that is not in the project, which is kept too")
+            .short("f"),
+        NO_BACKUP,
+    ]),
+    Command::new(
+        "copy restore",
+        "[name]",
+        "Bring a removed copy back (default: the last one)",
+        run_restore,
+    )
+    .alias("undo")
+    .options(&[
+        Opt::value("as", "name", "Give it another name"),
+        Opt::value(
+            "path",
+            "folder",
+            "Where to put it (default: where it was)",
+        ),
+    ]),
+    Command::new(
+        "copy forget",
+        "<name>",
+        "Delete for good what was kept of a removed copy",
+        run_forget,
+    ),
     Command::new(
         "copy prepare",
         "",
@@ -156,8 +189,12 @@ fn run_add(call: &Call) -> Result<Reply> {
         // Without the option, a copy gets what the spares have.
         include = still_usable(&project, project.spares().wanted.include);
     }
+    add_listed(call, project.store(), &mut include)?;
     let path = place(call, &top, name)?;
     let (copy, extras) = project.add(name, &path, call.text("from"))?;
+    // While others wait, so that no two get the same.
+    let port = project.give_port(&copy.path, None);
+    let notes = project.notes(&copy.path);
     let lacks_spares = project.lacks_spares();
     // Others can go on while the rest is copied.
     drop(project);
@@ -177,11 +214,16 @@ fn run_add(call: &Call) -> Result<Reply> {
     if let Err(err) = included {
         warnings.push(format!("Not all of --include was copied: {err:#}"));
     }
+    Note::complete(port, &notes);
     if lacks_spares
         && std::env::var_os("CODELAPSE_NO_BACKGROUND").is_none()
         && let Err(err) = run_later(&top, &["copy", "tidy", "--silent"])
     {
         warnings.push(format!("The next spare copy was not started: {err}"));
+    }
+    let setup = run_setup(call, &top, &path, &notes, port);
+    if let Some(answer) = &setup {
+        warnings.extend(setup::warning(answer));
     }
     let mut reply = Reply::new()
         .with("name", copy.name)
@@ -189,11 +231,46 @@ fn run_add(call: &Call) -> Result<Reply> {
         .with("project", shown(&top))
         .with("from", copy.from)
         .with("fromSpare", from_spare)
-        .with("included", include);
+        .with("included", include)
+        .with("port", port);
+    if let Some(answer) = setup {
+        reply.set("setup", answer);
+    }
     if !warnings.is_empty() {
         reply.set("warnings", warnings);
     }
     Ok(reply)
+}
+
+/// Runs the command that the user saved for the project, if there is one.
+fn run_setup(call: &Call, top: &str, path: &str, notes: &str, port: Option<u16>) -> Option<Value> {
+    if call.has("no-setup") {
+        return None;
+    }
+    let run = || -> Result<Option<Value>> {
+        let project = setup::project_of(top)?;
+        let Some(command) = setup::command_of(&project)? else {
+            return Ok(None);
+        };
+        let place = setup::Place {
+            folder: path,
+            notes,
+            project: top,
+            port,
+        };
+        setup::run(&place, &command).map(Some)
+    };
+    run().unwrap_or_else(|err| Some(json!({ "ok": false, "error": format!("{err:#}") })))
+}
+
+/// Adds what .worktreeinclude names, as for worktrees.
+fn add_listed(call: &Call, store: &Store, include: &mut Vec<String>) -> Result<()> {
+    for path in listed(store, &config_of(call, &store.workspace)?)? {
+        if can_be_included(&path) && !is_in_snapshots(store, &path) {
+            worktree::add_include(include, &path);
+        }
+    }
+    Ok(())
 }
 
 /// In a larger repository a copy would show up as new files there.
@@ -354,7 +431,8 @@ fn fill_up(call: &Call, top: &str) -> Result<()> {
         if wanted.count == 0 {
             break;
         }
-        let include = still_usable(&project, wanted.include);
+        let mut include = still_usable(&project, wanted.include);
+        add_listed(call, project.store(), &mut include)?;
         drop(project);
         let extras = worktree::look_at_all(top, &include, "")?;
         let included: Vec<_> = extras
@@ -411,7 +489,8 @@ fn run_list(call: &Call) -> Result<Reply> {
             .with("project", call.workspace())
             .with("copies", json!([]))
             .with("changedInSeveral", json!([]))
-            .with("spares", json!({ "ready": 0, "wanted": 0, "included": [] })));
+            .with("spares", json!({ "ready": 0, "wanted": 0, "included": [] }))
+            .with("removed", json!([])));
     }
     let mut project = open(call)?;
     let seen = project.look(&|folder| config_of(call, folder))?;
@@ -427,12 +506,51 @@ fn run_list(call: &Call) -> Result<Reply> {
         .map(|(path, copies)| json!({ "path": path, "copies": copies }))
         .collect();
     let here = project.here.as_deref();
-    let shown_all: Value = seen.iter().map(|seen| show_copy(seen, here)).collect();
+    let show = |seen: &Seen| {
+        let mut item = show_copy(seen, here);
+        let (note, setup) = project.note_of(seen);
+        if let Some(port) = note.port {
+            item["port"] = port.into();
+        }
+        if let Some(state) = setup {
+            item["setup"] = state.into();
+        }
+        if call.has("details")
+            && let Ok((found, known)) =
+                project.look_at_left_out(&seen.copy, &|folder| config_of(call, folder))
+        {
+            item["size"] = (known + found.bytes).into();
+            item["ignored"] = show_found(&found, false);
+        }
+        item
+    };
+    let shown_all: Value = seen.iter().map(show).collect();
+    let removed: Value = project.removed().into_iter().map(show_removed).collect();
     Ok(Reply::new()
         .with("project", shown(project.path()))
         .with("copies", shown_all)
         .with("changedInSeveral", overlaps)
-        .with("spares", spares(&project)))
+        .with("spares", spares(&project))
+        .with("removed", removed))
+}
+
+/// A removed copy that can come back.
+fn show_removed(removed: &Removed) -> Value {
+    let mut item = json!({
+        "id": removed.copy.id,
+        "name": removed.copy.name,
+        "path": shown(&removed.copy.path),
+        "removedAt": removed.removed_at,
+        "keptUntil": removed.until(),
+        "onlyHere": removed.at_risk,
+        "onlyHereCount": removed.at_risk_count,
+        "onlyHereBytes": removed.at_risk_bytes,
+        "notKept": removed.again,
+    });
+    if removed.is_returning() {
+        item["unfinished"] = true.into();
+    }
+    item
 }
 
 fn show_copy(seen: &Seen, here: Option<&str>) -> Value {
@@ -720,20 +838,60 @@ fn show_clash(clash: &Clash) -> Value {
     item
 }
 
-// ---- remove ----
+// ---- remove and bring back ----
 
 fn run_remove(call: &Call) -> Result<Reply> {
     let mut project = open(call)?;
     let folder = &call.session.folder;
     let here = worktree::real_path(folder).unwrap_or_else(|_| folder.clone());
     let config = |folder: &str| config_of(call, folder);
-    let copy = project.remove(call.arg(0), call.has("force"), &here, &config)?;
-    // The folder for all copies goes with the last one.
-    if parent(&copy.path).ends_with("-copies") {
-        let _ = fs::remove_dir(parent(&copy.path));
-    }
-    Ok(Reply::new()
-        .with("name", copy.name)
+    let (force, for_good) = (call.has("force"), call.has("no-backup"));
+    let (copy, kept) = project.remove(call.arg(0), force, for_good, &here, &config)?;
+    remove_empty_folder(&copy.path);
+    let mut reply = Reply::new()
+        .with("name", copy.name.as_str())
         .with("path", shown(&copy.path))
-        .with("removed", true))
+        .with("removed", true);
+    if let Some(kept) = kept {
+        reply.set("kept", show_removed(&kept));
+        let undo = format!("codelapse copy restore {}", copy.name);
+        let message = kept_message(kept.at_risk_count, kept.until(), &kept.again, &undo);
+        reply.set("message", message);
+    }
+    Ok(reply)
+}
+
+/// The folder for all copies goes with the last one.
+fn remove_empty_folder(path: &str) {
+    if parent(path).ends_with("-copies") {
+        let _ = fs::remove_dir(parent(path));
+    }
+}
+
+fn run_restore(call: &Call) -> Result<Reply> {
+    let mut project = open_outside(call)?;
+    let path = match call.text("path") {
+        Some(_) => Some(place(call, project.path(), call.arg(0))?),
+        None => None,
+    };
+    let config = |folder: &str| config_of(call, folder);
+    let back = project.restore(call.arg(0), call.text("as"), path.as_deref(), &config)?;
+    let mut reply = Reply::new()
+        .with("name", back.copy.name)
+        .with("path", shown(&back.copy.path))
+        .with("port", back.port)
+        .with("missing", back.missing.clone());
+    if !back.missing.is_empty() {
+        reply.set("message", missing_message(&back.missing, &back.partly));
+    }
+    Ok(reply.with_skipped(&back.skipped))
+}
+
+fn run_forget(call: &Call) -> Result<Reply> {
+    let mut project = open(call)?;
+    let removed = project.forget(call.arg(0))?;
+    remove_empty_folder(&removed.copy.path);
+    Ok(Reply::new()
+        .with("name", removed.copy.name)
+        .with("forgotten", true))
 }
