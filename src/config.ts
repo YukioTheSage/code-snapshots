@@ -106,3 +106,13 @@ export function getConfirmRestore(): boolean {
       .get<boolean>('ux.confirmRestoreOperations', true) !== false
   );
 }
+
+/** What a new copy for an agent gets besides the files that snapshots have. */
+export function getCopyInclude(): string[] {
+  const names: unknown = resolveSetting('copies.include', [
+    'node_modules',
+  ]).value;
+  return Array.isArray(names)
+    ? names.filter((name): name is string => typeof name === 'string' && !!name)
+    : [];
+}

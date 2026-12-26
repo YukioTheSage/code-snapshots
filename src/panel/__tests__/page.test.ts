@@ -1,5 +1,11 @@
 /** @jest-environment jsdom */
-import type { FromPage, ListState, SnapshotState, ToPage } from '../messages';
+import type {
+  CopyState,
+  FromPage,
+  ListState,
+  SnapshotState,
+  ToPage,
+} from '../messages';
 import { changeBlocks } from '../rows';
 
 const said: FromPage[] = [];
@@ -260,6 +266,142 @@ describe('the page in the sidebar', () => {
     expect(find('.filter-more').textContent).toContain('0 of 3');
     click('.welcome .primary');
     expect(said.pop()).toMatchObject({ command: 'clearAllFilters' });
+  });
+});
+
+describe('the copies for agents', () => {
+  const copy = (name: string, more: Partial<CopyState> = {}): CopyState => ({
+    name,
+    path: `/copies/${name}`,
+    changed: 0,
+    newInProject: 0,
+    agents: [],
+    conflicts: [],
+    ...more,
+  });
+  const showCopies = (...copies: CopyState[]) =>
+    tell({ type: 'copies', copies: { copies } });
+
+  it('always has the button to make one', () => {
+    show([['Today', [snapshot('a')]]]);
+    showCopies();
+    expect(find('.copies').textContent).toBe('Copies for Agents');
+    click('.copies [data-action="newCopy"]');
+    expect(said.pop()).toMatchObject({ command: 'newCopy' });
+  });
+
+  it('says what was done, by whom, and what is wrong', () => {
+    showCopies(
+      copy('login', { changed: 2, newInProject: 1, agents: ['Codex'] }),
+      copy('cart', { doing: 'Claude Code: npm test', changed: 1 }),
+      copy('old', { problem: 'The folder is gone' }),
+    );
+    expect(all('.copy').map((row) => row.getAttribute('aria-label'))).toEqual([
+      'Copy login, Codex, 2 files, 1 new in project',
+      'Copy cart, an agent is at work, Claude Code: npm test, 1 file',
+      'Copy old, The folder is gone',
+    ]);
+    // Nothing but removing works on a broken one.
+    const last = all('.copy')[2];
+    expect(last.querySelector('[data-action="mergeCopy"]')).toBeNull();
+    expect(JSON.parse(last.dataset.vscodeContext ?? '')).toMatchObject({
+      webviewSection: 'brokenCopy',
+      copyName: 'old',
+    });
+    click('[data-copy="login"] [data-action="mergeCopy"]');
+    expect(said.pop()).toEqual({
+      type: 'run',
+      command: 'mergeCopy',
+      copyName: 'login',
+    });
+  });
+
+  it('shows the files of one, and which others changed them', () => {
+    showCopies(copy('login', { changed: 2 }));
+    const row = find('.copy');
+    row.focus();
+    press('Enter');
+    expect(said.pop()).toEqual({ type: 'copyDetails', name: 'login' });
+    // It was made again, and is still the one in use.
+    expect(document.activeElement).toBe(find('.copy'));
+    const file = { status: 'modified' as const, alsoIn: [] };
+    tell({
+      type: 'copyDetails',
+      name: 'login',
+      details: {
+        total: 2,
+        files: [
+          { ...file, path: 'src/a.ts', agents: ['Codex'], alsoIn: ['cart'] },
+          { ...file, path: 'b.ts', agents: ['Claude Code'] },
+        ],
+      },
+    });
+    expect(
+      all('.copy-details .file').map((one) => one.getAttribute('aria-label')),
+    ).toEqual([
+      'a.ts, modified, in src, by Codex, also in cart',
+      'b.ts, modified, by Claude Code',
+    ]);
+    click('.copy-details .file');
+    expect(said.pop()).toEqual({
+      type: 'run',
+      command: 'showCopyFileChange',
+      copyName: 'login',
+      relativePath: 'src/a.ts',
+    });
+    showCopies();
+    expect(all('.copy-details')).toHaveLength(0);
+    expect(state).toMatchObject({ openCopies: [] });
+  });
+
+  it('offers what can be chosen in each kind of conflict', () => {
+    showCopies(
+      copy('login', {
+        conflicts: [
+          { path: 'a.ts' },
+          { path: 'gone.ts', deletedIn: 'copy' },
+          { path: 'kept.ts', deletedIn: 'project' },
+        ],
+      }),
+    );
+    tell({ type: 'revealCopy', name: 'login' });
+    const choices = all('.conflict').map((row) =>
+      [...row.querySelectorAll<HTMLElement>('.link')].map((button) => [
+        button.textContent,
+        button.dataset.action,
+      ]),
+    );
+    expect(choices).toEqual([
+      [
+        ["Keep copy's", 'keepCopyVersion'],
+        ["Keep project's", 'keepProjectVersion'],
+      ],
+      [
+        ['Keep file', 'keepProjectVersion'],
+        ['Delete file', 'keepCopyVersion'],
+      ],
+      [
+        ['Keep file', 'keepCopyVersion'],
+        ['Delete file', 'keepProjectVersion'],
+      ],
+    ]);
+    all('.conflict .link')[3].click();
+    expect(said.pop()).toEqual({
+      type: 'run',
+      command: 'keepCopyVersion',
+      copyName: 'login',
+      relativePath: 'gone.ts',
+    });
+  });
+
+  it('shows only itself in a window with a copy', () => {
+    tell({
+      type: 'copies',
+      copies: { copyOf: '/code/shop', copies: [copy('login')] },
+    });
+    expect(find('.copies-head').textContent).toBe('This folder is a copy');
+    expect(all('.copies [data-action="newCopy"]')).toHaveLength(0);
+    expect(all('.copy')).toHaveLength(1);
   });
 });
 

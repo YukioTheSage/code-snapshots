@@ -127,6 +127,7 @@ Good to know:
 codelapse copy add login            # a copy for one agent, in ../<project>-copies/login
 codelapse copy add search           # and one for another
 codelapse copy list                 # what was done in each, and files that several changed
+codelapse copy compare login        # what was changed in one, and by which agent
 codelapse copy merge login          # bring the work into the project
 codelapse copy update search        # bring what is new in the project into a copy
 codelapse copy remove login         # refuses if work would be lost
@@ -145,6 +146,12 @@ two versions in it.
 - In a text file the versions stand between `<<<<<<<` and `>>>>>>>`. Of another file, such as
   a picture, the version of the project is put beside it, as `logo.from-project.png`. If one
   side deleted the file, the other version stays in the copy.
+- `codelapse copy settle <file> --keep copy` solves the conflicts in a file with what the copy
+  has, and `--keep project` with what the project has. Changes that are not in conflict stay.
+  Run it in the copy, or name the copy with `--copy login`.
+- If one side renamed a file and the other side changed it, the changes go into the renamed
+  file, and `followedRenames` names it. At least half of its lines must still be the same.
+  If both renamed it, each in its own way, you get both files.
 - A merge is saved as a step. `codelapse agent undo <id>` with `snapshot.id` from the answer
   takes it back and keeps later edits.
 - A copy has no `.git`, so commit in the project after a merge. For a branch for each agent,
@@ -159,6 +166,7 @@ two versions in it.
   in the background. It may be older than your project, as each new copy is brought up to
   date first. `--count 3` keeps more, `--count 0` stops it, and `--include node_modules` has
   them ready as well.
+- The same is in the panel of the [VS Code extension](../docs/USER_GUIDE.md#copies-for-several-agents).
 - A merge puts lines together, but does not know what they mean. Run your tests after it.
 
 With 10,000 small files on Linux with 4 cores, making a copy took 177 ms, or 23 ms with one

@@ -11,6 +11,7 @@ import type {
   SnapshotManager,
   TakeSnapshotOutcome,
 } from '../snapshotManager';
+import type { Copies } from './copies';
 import { showFailure } from './messages';
 import { pageHtml } from './pageHtml';
 import { PendingChanges } from './pendingChanges';
@@ -41,6 +42,7 @@ export class SnapshotPanel
     private readonly extensionUri: vscode.Uri,
     private readonly list: SnapshotList,
     private readonly manager: SnapshotManager,
+    private readonly copies: Copies,
   ) {
     this.pendingChanges = new PendingChanges(manager);
     this.subscriptions = [
@@ -53,7 +55,12 @@ export class SnapshotPanel
       this.pendingChanges.onDidFind((pending) => {
         this.pending = pending;
         this.tell({ type: 'pending', pending });
+        // It ran because files of the project changed, which can be new for a copy.
+        this.copies.update();
       }),
+      copies.onDidChange((state) =>
+        this.tell({ type: 'copies', copies: state }),
+      ),
       list.onDidChange(() => void this.update()),
     ];
     void manager.loaded.then(() => {
@@ -82,6 +89,12 @@ export class SnapshotPanel
     this.tell({ type: 'reveal', id });
   }
 
+  /** Opens the files of a copy in the panel, with its conflicts. */
+  async revealCopy(name: string): Promise<void> {
+    await this.focus();
+    this.tell({ type: 'revealCopy', name });
+  }
+
   resolveWebviewView(view: vscode.WebviewView): void {
     this.view = view;
     const dist = vscode.Uri.joinPath(this.extensionUri, 'dist', 'panel');
@@ -95,24 +108,33 @@ export class SnapshotPanel
         if (view.visible && this.isReady) {
           void this.show();
         } else {
-          this.pendingChanges.watch(false);
+          this.watch(false);
         }
       }),
     ];
     view.onDidDispose(() => {
       subscriptions.forEach((subscription) => subscription.dispose());
-      this.pendingChanges.watch(false);
+      this.watch(false);
       this.view = undefined;
       this.isReady = false;
     });
     view.webview.html = pageHtml(view.webview, dist, 'main', 'Snapshots');
   }
 
+  /** Both read all files, so they only work while somebody looks. */
+  private watch(isWatched: boolean): void {
+    this.pendingChanges.watch(isWatched);
+    this.copies.watch(isWatched);
+  }
+
   private async show(): Promise<void> {
-    this.pendingChanges.watch(true);
+    this.watch(true);
     await this.update();
     if (this.pending) {
       this.tell({ type: 'pending', pending: this.pending });
+    }
+    if (this.copies.state) {
+      this.tell({ type: 'copies', copies: this.copies.state });
     }
   }
 
@@ -131,15 +153,22 @@ export class SnapshotPanel
       case 'run':
         // Any other name did not come from our page.
         if (PAGE_COMMANDS.includes(message.command)) {
-          const { snapshotId, relativePath } = message;
+          const { snapshotId, relativePath, copyName } = message;
           await run(
             message.command,
-            ...(snapshotId ? [{ snapshotId, relativePath }] : []),
+            ...(copyName
+              ? [{ copyName, relativePath }]
+              : snapshotId
+              ? [{ snapshotId, relativePath }]
+              : []),
           );
         }
         break;
       case 'details':
         await this.sendDetails(message.id);
+        break;
+      case 'copyDetails':
+        await this.sendCopyDetails(message.name);
         break;
       case 'select':
         this.selectedIds = message.ids;
@@ -179,6 +208,15 @@ export class SnapshotPanel
       this.tell({ type: 'details', id, details });
     } catch (error) {
       this.tell({ type: 'details', id, error: reasonOf(error) });
+    }
+  }
+
+  private async sendCopyDetails(name: string): Promise<void> {
+    try {
+      const details = await this.copies.getDetails(name);
+      this.tell({ type: 'copyDetails', name, details });
+    } catch (error) {
+      this.tell({ type: 'copyDetails', name, error: reasonOf(error) });
     }
   }
 

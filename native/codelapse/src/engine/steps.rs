@@ -357,6 +357,23 @@ fn changed_by(
 
 // ---- Looking back ----
 
+/// What agents are doing at this moment, for people.
+pub fn under_way(store: &Store) -> Vec<String> {
+    let steps = Running::load(store).steps.into_iter();
+    steps.map(|step| step.work.title).collect()
+}
+
+/// The steps of agents that still count, newest first. Merges and undos are not theirs.
+pub fn of_agents(store: &Store) -> impl Iterator<Item = (&Snapshot, &Step)> {
+    let undone = undone(store);
+    let newest_first = store.snapshots().iter().rev();
+    newest_first.filter_map(move |snapshot| {
+        let step = snapshot.step.as_ref()?;
+        let counts = step.agent != COPY && step.undoes.is_empty() && !undone.contains(&snapshot.id);
+        counts.then_some((snapshot, step))
+    })
+}
+
 /// The steps that were taken back, and not brought back since. An undo that a restore
 /// has left behind does not count.
 pub fn undone(store: &Store) -> HashSet<String> {

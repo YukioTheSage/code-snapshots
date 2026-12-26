@@ -854,3 +854,285 @@ function randomizer(state) {
     return (state >>> 8) % below;
   };
 }
+
+// ---- Files with a new name ----
+
+/** Takes the version of one side. */
+const settle = (w, name, file, keep) =>
+  w.ok('copy', 'settle', file, '--keep', keep, '--copy', name);
+
+for (const side of ['copy', 'project']) {
+  for (const command of ['merge', 'update']) {
+    check(`a file renamed in the ${side} gets the change of the other (${command})`, (w) => {
+      const a = copy(w, 'one');
+      const [renames, edits] = side === 'copy' ? [a, w] : [w, a];
+      renames.remove('a.txt');
+      renames.write('lib/renamed.txt', lines({ 2: 'by who renamed it' }));
+      renames.write('unlike.txt', 'something else\n');
+      edits.write('a.txt', lines({ 15: 'by the other' }));
+      const both = lines({ 2: 'by who renamed it', 15: 'by the other' });
+
+      const done = w.ok('copy', command, 'one');
+      assert.deepEqual(done.followedRenames, [
+        { from: 'a.txt', to: 'lib/renamed.txt' },
+      ]);
+      const changed = command === 'merge' ? w : a;
+      assert.equal(changed.read('lib/renamed.txt'), both);
+      assert.ok(!changed.exists('a.txt'));
+      // The other way after it, both are the same and nothing is left.
+      w.ok('copy', command === 'merge' ? 'update' : 'merge', 'one');
+      assert.deepEqual(a.files(), w.files());
+      assert.equal(w.read('lib/renamed.txt'), both);
+      assert.deepEqual(list(w).copies[0].changed, []);
+      w.ok('copy', 'remove', 'one');
+    });
+
+    check(`undoing that keeps the change for the next time (${side}, ${command})`, (w) => {
+      const a = copy(w, 'one');
+      const [renames, edits] = side === 'copy' ? [a, w] : [w, a];
+      renames.remove('a.txt');
+      renames.write('renamed.txt', TWENTY);
+      edits.write('a.txt', lines({ 15: 'by the other' }));
+      const changed = command === 'merge' ? w : a;
+      const before = changed.files();
+      const { snapshot } = w.ok('copy', command, 'one');
+      const after = changed.files();
+      const undo = changed.ok('agent', 'undo', snapshot.id);
+      assert.deepEqual(changed.files(), before);
+      w.ok('copy', command, 'one');
+      assert.deepEqual(changed.files(), after);
+      // Taken back and brought back.
+      const again = changed.ok('agent', 'undo', 'last').snapshot.id;
+      changed.restore(undo.snapshot.id);
+      assert.ok(again);
+      const other = command === 'merge' ? 'update' : 'merge';
+      w.run(['copy', other, 'one']);
+      const texts = [w, a].flatMap((one) =>
+        ['a.txt', 'renamed.txt']
+          .filter((file) => one.exists(file))
+          .map((file) => one.read(file)),
+      );
+      assert.ok(texts.some((text) => text.includes('by the other')));
+    });
+  }
+}
+
+check('a renamed file that both changed in the same lines is a conflict', (w) => {
+  const a = copy(w, 'one');
+  a.remove('a.txt');
+  a.write('renamed.txt', lines({ 2: 'by one' }));
+  w.write('a.txt', lines({ 2: 'by the user' }));
+  const before = w.files();
+  const { conflicts } = fails(w, /both changed/, 'copy', 'merge', 'one');
+  assert.equal(conflicts[0].path, 'renamed.txt');
+  assert.match(conflicts[0].reason, /the copy renamed a\.txt to this/);
+  assert.deepEqual(w.files(), before);
+  update(w, 'one');
+  assert.deepEqual(list(w).copies[0].twoVersionsIn, ['renamed.txt']);
+  assert.deepEqual(list(w).copies[0].conflicts, [{ path: 'renamed.txt' }]);
+  assert.ok(!a.exists('a.txt'));
+  assert.equal(settle(w, 'one', 'renamed.txt', 'project').conflictsLeft, 0);
+  merge(w, 'one');
+  assert.equal(w.read('renamed.txt'), lines({ 2: 'by the user' }));
+  assert.ok(!w.exists('a.txt'));
+});
+
+check('a file that is not alike is not taken for the renamed one', (w) => {
+  const a = copy(w, 'one');
+  a.remove('a.txt');
+  a.write('new.txt', lines({ 2: 'x' }).replaceAll('line 1', 'row'));
+  w.write('a.txt', lines({ 15: 'by the user' }));
+  const { conflicts } = fails(w, /both changed/, 'copy', 'merge', 'one');
+  assert.equal(conflicts[0].path, 'a.txt');
+  assert.equal(conflicts[0].deletedIn, 'copy');
+});
+
+// ---- Settling with one command ----
+
+check('one side can be taken where a file has two versions', (w) => {
+  for (const [keep, line] of [['copy', 'by one'], ['project', 'by the user']]) {
+    w.write('a.txt', TWENTY);
+    const a = copy(w, keep);
+    a.write('a.txt', lines({ 2: 'by one', 9: 'also one' }));
+    w.write('a.txt', lines({ 2: 'by the user', 16: 'also the user' }));
+    update(w, keep);
+    const marked = a.read('a.txt');
+    const done = settle(w, keep, 'a.txt', keep);
+    assert.equal(done.conflictsLeft, 0);
+    const text = lines({ 2: line, 9: 'also one', 16: 'also the user' });
+    assert.equal(a.read('a.txt'), text);
+    // It can be undone, and then has to be settled again.
+    a.ok('agent', 'undo', done.snapshot.id);
+    assert.equal(a.read('a.txt'), marked);
+    fails(w, /two versions/, 'copy', 'merge', keep);
+    settle(w, keep, 'a.txt', keep);
+    merge(w, keep);
+    assert.equal(w.read('a.txt'), text);
+    fails(w, /no conflict/, 'copy', 'settle', 'a.txt', '--keep', 'copy', '--copy', keep);
+  }
+});
+
+check('half edited lines around two versions are left alone', (w) => {
+  const a = copy(w, 'one');
+  a.write('a.txt', lines({ 2: 'by one' }));
+  w.write('a.txt', lines({ 2: 'by the user' }));
+  update(w, 'one');
+  const text = a.read('a.txt').replace('=======\n', '');
+  a.write('a.txt', text);
+  fails(a, /by hand/, 'copy', 'settle', 'a.txt', '--keep', 'copy');
+  assert.equal(a.read('a.txt'), text);
+  fails(a, /--keep/, 'copy', 'settle', 'a.txt');
+});
+
+check('one of two pictures can be taken', (w) => {
+  w.write('logo.png', 'a\0b');
+  for (const keep of ['copy', 'project']) {
+    const a = copy(w, keep);
+    a.write('logo.png', `a\0copy ${keep}`);
+    w.write('logo.png', `a\0project ${keep}`);
+    update(w, keep);
+    settle(w, keep, 'logo.png', keep);
+    assert.ok(!a.exists('logo.from-project.png'));
+    assert.equal(a.read('logo.png'), `a\0${keep} ${keep}`);
+    merge(w, keep);
+    assert.equal(w.read('logo.png'), `a\0${keep} ${keep}`);
+  }
+});
+
+check('whether a file that one side deleted stays can be decided', (w) => {
+  for (const keep of ['copy', 'project']) {
+    w.write('a.txt', TWENTY);
+    w.write('c.txt', 'c\n');
+    const a = copy(w, keep);
+    a.write('a.txt', 'by one\n');
+    a.remove('c.txt');
+    w.remove('a.txt');
+    w.write('c.txt', 'by the user\n');
+    update(w, keep);
+    const seen = list(w).copies.find(({ name }) => name === keep);
+    assert.deepEqual(seen.conflicts, [
+      { path: 'a.txt', deletedIn: 'project' },
+      { path: 'c.txt', deletedIn: 'copy' },
+    ]);
+    assert.equal(settle(w, keep, 'a.txt', keep).conflictsLeft, 1);
+    assert.equal(settle(w, keep, 'c.txt', keep).conflictsLeft, 0);
+    assert.equal(a.exists('a.txt'), keep === 'copy');
+    assert.equal(a.exists('c.txt'), keep === 'project');
+    merge(w, keep);
+    assert.equal(w.exists('a.txt'), keep === 'copy');
+    assert.equal(w.exists('c.txt'), keep === 'project');
+  }
+});
+
+// ---- What the list and the comparison tell ----
+
+check('a comparison names the lines and the agent of each file', (w) => {
+  w.followAgents();
+  const a = copy(w, 'one');
+  const hook = (event, file) =>
+    spawnSync(w.engine.command[0], ['agent', 'hook', 'claude'], {
+      ...a.options({}),
+      input: JSON.stringify({
+        session_id: 's',
+        cwd: a.dir,
+        hook_event_name: event,
+        tool_name: 'Edit',
+        tool_use_id: '1',
+        tool_input: { file_path: a.path(file) },
+      }),
+    });
+  hook('PreToolUse', 'a.txt');
+  assert.match(list(w).copies[0].underWay[0], /Claude Code.*a\.txt/);
+  a.write('a.txt', lines({ 2: 'x' }));
+  hook('PostToolUse', 'a.txt');
+  a.write('new.txt', '1\n2\n');
+  a.write('bin', '\0');
+  a.remove('src');
+  w.write('mine.txt', 'not of the copy\n');
+  const [seen] = list(w).copies;
+  assert.equal(seen.underWay, undefined);
+  assert.deepEqual(seen.agents, ['Claude Code']);
+  assert.ok(Math.abs(seen.changedAt - Date.now()) < 60_000);
+  const { files, total } = w.ok('copy', 'compare', 'one', '--content');
+  assert.equal(total, 4);
+  assert.deepEqual(files, [
+    { path: 'a.txt', status: 'modified', linesAdded: 1, linesRemoved: 1, agents: ['Claude Code'], before: TWENTY },
+    { path: 'bin', status: 'added', before: '' },
+    { path: 'new.txt', status: 'added', linesAdded: 2, linesRemoved: 0, before: '' },
+    { path: 'src/deep/b.txt', status: 'deleted', linesAdded: 0, linesRemoved: 1, before: 'b\n' },
+  ]);
+});
+
+check('listing the copies of a project without snapshots leaves nothing there', (w) => {
+  assert.deepEqual(list(w).copies, []);
+  assert.ok(!w.exists('.snapshots'));
+});
+
+check('renames made by chance lose nobody their own edits', (w) => {
+  const pick = randomizer(Number(process.env.SEED ?? 5));
+  const start = Array.from({ length: 40 }, (_, i) => `line ${i}`);
+  for (let history = 0; history < Number(process.env.HISTORIES ?? 10); history++) {
+    const name = `copy-${history}`;
+    fs.rmSync(w.path('docs'), { recursive: true, force: true });
+    w.write('docs/first.txt', `${start.join('\n')}\n`);
+    const c = copy(w, name);
+    // Each side edits lines of its own, so that no two of them clash.
+    const sides = [w, c].map((side, i) => ({ side, i, mine: new Set() }));
+    const docs = (side) =>
+      side.exists('docs') ? fs.readdirSync(side.path('docs')).sort() : [];
+    const textOf = (side) =>
+      docs(side).map((file) => side.read(`docs/${file}`)).join('');
+    const steps = [];
+    const done = [];
+    let count = 0;
+    const holds = () => {
+      for (const { side, mine } of sides) {
+        const text = textOf(side);
+        for (const token of mine) {
+          assert.ok(text.includes(token), `${token} is lost:\n${done.join('\n')}`);
+        }
+      }
+    };
+    for (let i = 0; i < 16; i++) {
+      const { side, i: which, mine } = sides[pick(2)];
+      const all = docs(side);
+      const file = all[pick(all.length)];
+      const what = pick(12);
+      if (what < 4) {
+        const at = pick(10) * 4 + which * 2;
+        const token = `edit-${which}-${++count}.`;
+        const lines = side.read(`docs/${file}`).split('\n');
+        const old = lines[at];
+        lines[at] = token;
+        side.write(`docs/${file}`, lines.join('\n'));
+        if (!textOf(side).includes(old)) mine.delete(old);
+        mine.add(token);
+        done.push(`${which} writes ${token} at ${at} in ${file}`);
+      } else if (what < 6) {
+        const to = `r${++count}.txt`;
+        fs.renameSync(side.path(`docs/${file}`), side.path(`docs/${to}`));
+        done.push(`${which} renames ${file} to ${to}`);
+      } else if (what < 10) {
+        const command = ['merge', 'update'][pick(2)];
+        const { out } = w.run(['copy', command, name]);
+        if (out.snapshot) {
+          steps.push([command === 'merge' ? w : c, out.snapshot.id]);
+        }
+        done.push(`${command}: ${out.error ?? out.message} ${JSON.stringify(out.conflicts ?? '')}`);
+        for (const { path } of (command === 'update' && out.conflicts) || []) {
+          if (c.read(path).includes('<<<<<<<')) {
+            // Both sides are in it.
+            c.write(path, c.read(path).replace(/^(<<<<<<<|=======|>>>>>>>).*\n/gm, ''));
+          }
+        }
+      } else if (steps.length > 0) {
+        const [where, id] = steps[pick(steps.length)];
+        const { out } = where.run(['agent', 'undo', id]);
+        if (out.snapshot) steps.push([where, out.snapshot.id]);
+        done.push(`undo ${id} ${out.error ?? ''}`);
+      }
+      holds();
+    }
+    w.ok('copy', 'remove', name, '--force');
+  }
+});

@@ -1,6 +1,7 @@
 import * as vscode from 'vscode';
 import type { FromPage, ToPage } from '../../panel/messages';
 import { SnapshotManager, type Snapshot } from '../../snapshotManager';
+import { Copies } from '../copies';
 import { SnapshotList } from '../snapshotList';
 import { SnapshotPanel } from '../snapshotPanel';
 
@@ -22,7 +23,13 @@ function harness(snapshots: Partial<Snapshot>[], more: object = {}) {
   const manager = new SnapshotManager(null);
   Object.assign(manager, { snapshots, workspaceRoot: '/ws', ...more });
   const list = new SnapshotList(manager);
-  const panel = new SnapshotPanel(vscode.Uri.file('/ext'), list, manager);
+  const copies = new Copies(manager);
+  const panel = new SnapshotPanel(
+    vscode.Uri.file('/ext'),
+    list,
+    manager,
+    copies,
+  );
 
   const told: ToPage[] = [];
   let receive: (message: FromPage) => void = () => undefined;
@@ -196,6 +203,60 @@ describe('the panel in the sidebar', () => {
       total: 3,
       unsaved: 0,
     });
+  });
+
+  it('tells what was done in the copies, and what several changed', async () => {
+    const copy = { path: '/ws-copies/a', name: 'a', current: false };
+    const ask = jest.fn(async (method: string) =>
+      method === 'listProjectCopies'
+        ? {
+            project: '/ws',
+            copies: [
+              {
+                ...copy,
+                changedCount: 1,
+                newInProject: 2,
+                underWay: ['Codex: Edit x.ts'],
+                agents: ['Codex'],
+                conflicts: [{ path: 'y.ts', deletedIn: 'copy' }],
+              },
+              { ...copy, name: 'b', problem: 'gone' },
+            ],
+            changedInSeveral: [{ path: 'x.ts', copies: ['a', 'b'] }],
+          }
+        : method === 'compareProjectCopy'
+        ? {
+            path: copy.path,
+            total: 1,
+            files: [{ path: 'x.ts', status: 'modified', before: 'old' }],
+          }
+        : { changes: { added: [], modified: [], deleted: [] } },
+    );
+    const { commands, open, say, last } = harness([{ id: 'a', timestamp: 1 }], {
+      ask,
+    });
+    open();
+    await say({ type: 'ready' });
+    await pause(20);
+    expect(last('copies')?.copies.copies).toMatchObject([
+      {
+        name: 'a',
+        changed: 1,
+        newInProject: 2,
+        doing: 'Codex: Edit x.ts',
+        conflicts: [{ path: 'y.ts', deletedIn: 'copy' }],
+      },
+      { name: 'b', problem: 'gone' },
+    ]);
+    await say({ type: 'copyDetails', name: 'a' });
+    expect(last('copyDetails')?.details?.files).toEqual([
+      expect.objectContaining({ path: 'x.ts', alsoIn: ['b'] }),
+    ]);
+    await say({ type: 'run', command: 'mergeCopy', copyName: 'a' });
+    expect(commands).toContainEqual([
+      'vscode-snapshots.mergeCopy',
+      { copyName: 'a', relativePath: undefined },
+    ]);
   });
 
   it('only lets the page load its own files', () => {

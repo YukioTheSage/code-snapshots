@@ -69,6 +69,175 @@
   text-align: center;
 }
 
+/* ---- The copies in which agents work ---- */
+
+.copies {
+  position: relative;
+  flex: 0 1 auto;
+  min-height: 34px;
+  max-height: 45vh;
+  padding-bottom: 4px;
+  overflow: hidden auto;
+  border-top: 1px solid var(--vscode-sideBarSectionHeader-border, var(--line));
+}
+
+.copies-head {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  display: flex;
+  align-items: center;
+  min-height: 30px;
+  padding: 0 calc(var(--side) - 4px) 0 var(--side);
+  font-weight: 600;
+  background: var(--back);
+}
+
+.copies-toggle {
+  display: flex;
+  flex: 1;
+  gap: 4px;
+  align-items: center;
+  min-width: 0;
+  height: 26px;
+  padding: 0;
+  color: inherit;
+  font-weight: inherit;
+  background: none;
+  border: none;
+}
+
+.copy {
+  position: relative;
+  display: flex;
+  gap: 8px;
+  min-height: 46px;
+  padding: 5px var(--side);
+  cursor: pointer;
+}
+
+.copy:hover {
+  background: var(--hover);
+}
+
+.copy > .codicon[class*='codicon-'] {
+  align-self: flex-start;
+  margin-top: 2px;
+  color: var(--quiet);
+}
+
+.copy > .codicon.codicon-warning {
+  color: var(--vscode-list-warningForeground);
+}
+
+.copy.open .name {
+  font-weight: 600;
+}
+
+.copy-words {
+  overflow: hidden;
+  color: var(--quiet);
+  font-size: 0.9em;
+  text-overflow: ellipsis;
+}
+
+.copy .actions {
+  position: absolute;
+  top: 3px;
+  right: calc(var(--side) - 4px);
+}
+
+.copy:hover .actions,
+.copy:focus-within .actions {
+  display: flex;
+}
+
+.copy:hover .first-line,
+.copy:focus-within .first-line {
+  padding-right: 66px;
+}
+
+.copy:hover .time,
+.copy:focus-within .time {
+  display: none;
+}
+
+.copy-details {
+  padding-bottom: 6px;
+}
+
+.copy-details .file,
+.copy-details .message {
+  padding-left: calc(var(--side) + 24px);
+}
+
+/* The name of the file gets its room first. The rest is in its hover text. */
+.copy-details .file .name {
+  flex-shrink: 0;
+  max-width: calc(100% - 80px);
+}
+
+.by {
+  flex: 0 1000 auto;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--quiet);
+  font-size: 0.85em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.also {
+  flex: 0 30 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  color: var(--vscode-list-warningForeground);
+}
+
+.conflict {
+  margin: 2px var(--side) 6px calc(var(--side) + 24px);
+  padding: 4px 8px 5px;
+  background: color-mix(
+    in srgb,
+    var(--vscode-list-warningForeground) 9%,
+    transparent
+  );
+  border: 1px solid var(--edge);
+  border-left: 2px solid var(--vscode-list-warningForeground);
+  border-radius: 3px;
+}
+
+.conflict-file {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 20px;
+  cursor: pointer;
+}
+
+.conflict-file:hover .name {
+  text-decoration: underline;
+}
+
+.conflict-file .codicon[class*='codicon-'] {
+  color: var(--vscode-list-warningForeground);
+  font-size: 14px;
+}
+
+.conflict-reason {
+  cursor: pointer;
+  color: var(--quiet);
+  font-size: 0.9em;
+}
+
+.conflict-choices {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 14px;
+  padding-top: 3px;
+}
+
 /* ---- The filter ---- */
 
 .filter {

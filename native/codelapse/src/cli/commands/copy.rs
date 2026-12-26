@@ -55,6 +55,16 @@ pub static COMMANDS: &[Command] = &[
     )
     .alias("ls"),
     Command::new(
+        "copy compare",
+        "[name]",
+        "Show what was changed in a copy, file by file, and by which agent",
+        run_compare,
+    )
+    .options(&[Opt::flag(
+        "content",
+        "Also show the text that each file had before",
+    )]),
+    Command::new(
         "copy merge",
         "[name]",
         "Bring the work in a copy into the project, unless both changed the same lines",
@@ -68,6 +78,20 @@ pub static COMMANDS: &[Command] = &[
         run_update,
     )
     .options(&[DRY_RUN]),
+    Command::new(
+        "copy settle",
+        "<file>",
+        "Solve a conflict in a copy by taking the version of one side",
+        run_settle,
+    )
+    .options(&[
+        Opt::value("keep", "side", "\"copy\" or \"project\""),
+        Opt::value(
+            "copy",
+            "name",
+            "Which copy (default: the one this is run in)",
+        ),
+    ]),
     Command::new(
         "copy remove",
         "<name>",
@@ -381,6 +405,14 @@ fn spares(project: &Project) -> Value {
 const NAMED: usize = 20;
 
 fn run_list(call: &Call) -> Result<Reply> {
+    if !has_store(call)? {
+        // Looking must not leave a store in a project that has none.
+        return Ok(Reply::new()
+            .with("project", call.workspace())
+            .with("copies", json!([]))
+            .with("changedInSeveral", json!([]))
+            .with("spares", json!({ "ready": 0, "wanted": 0, "included": [] })));
+    }
     let mut project = open(call)?;
     let seen = project.look(&|folder| config_of(call, folder))?;
     let mut changed_in: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
@@ -417,13 +449,123 @@ fn show_copy(seen: &Seen, here: Option<&str>) -> Value {
             item["changedCount"] = work.changed.len().into();
             item["changed"] = work.changed.iter().take(NAMED).cloned().collect();
             item["newInProject"] = work.behind.into();
+            if let Some(at) = work.changed_at {
+                item["changedAt"] = at.into();
+            }
+            if !work.agents.is_empty() {
+                item["agents"] = titles(&work.agents);
+            }
+            if !work.under_way.is_empty() {
+                item["underWay"] = work.under_way.clone().into();
+            }
             if !work.unsettled.is_empty() {
-                item["twoVersionsIn"] = work.unsettled.clone().into();
+                let two = work.unsettled.iter();
+                item["twoVersionsIn"] = two.map(|one| one.path.clone()).collect();
+            }
+            let two = work.unsettled.iter().map(|one| {
+                let mut open = json!({ "path": one.path });
+                if !one.beside.is_empty() {
+                    open["projectVersion"] = one.beside.as_str().into();
+                }
+                open
+            });
+            let undecided = work.undecided.iter();
+            let undecided =
+                undecided.map(|(path, side)| json!({ "path": path, "deletedIn": side }));
+            let open: Vec<_> = two.chain(undecided).collect();
+            if !open.is_empty() {
+                item["conflicts"] = open.into();
             }
         }
         Err(err) => item["problem"] = format!("{err:#}").into(),
     }
     item
+}
+
+fn has_store(call: &Call) -> Result<bool> {
+    let config_of = |folder: &str| config_of(call, folder);
+    if copies::find(&call.session.folder, &config_of).is_some() {
+        return Ok(true);
+    }
+    let location = &call.config()?.location;
+    Ok(fs::exists(&join(
+        &join(call.workspace(), location),
+        "store",
+    )))
+}
+
+/// The names of agents as people know them.
+fn titles(names: &[String]) -> Value {
+    let title = |name: &String| {
+        let agent = AGENTS.iter().find(|agent| agent.name == name);
+        agent.map_or(name.as_str(), |agent| agent.title).to_owned()
+    };
+    names.iter().map(title).collect()
+}
+
+// ---- compare ----
+
+fn run_compare(call: &Call) -> Result<Reply> {
+    /// Counting lines takes longer than all the rest.
+    const SHOWN: usize = 500;
+    let mut project = open(call)?;
+    let name = named(call, &project)?;
+    let found = project.compare(&name, SHOWN, &|folder| config_of(call, folder))?;
+    let files = found.files.iter().take(SHOWN).map(|file| {
+        let mut item = json!({
+            "path": file.path,
+            "status": match (file.is_new, file.is_gone) {
+                (true, _) => "added",
+                (_, true) => "deleted",
+                _ => "modified",
+            },
+        });
+        if let Some((added, removed)) = file.lines() {
+            item["linesAdded"] = added.into();
+            item["linesRemoved"] = removed.into();
+        }
+        if !file.agents.is_empty() {
+            item["agents"] = titles(&file.agents);
+        }
+        if call.has("content") {
+            item["before"] = file.before.clone().into();
+        }
+        item
+    });
+    Ok(Reply::new()
+        .with("copy", found.copy.name.as_str())
+        .with("path", shown(&found.copy.path))
+        .with("project", shown(project.path()))
+        .with("total", found.files.len())
+        .with("files", files.collect::<Value>()))
+}
+
+// ---- settle ----
+
+fn run_settle(call: &Call) -> Result<Reply> {
+    let mut project = open(call)?;
+    let keep_copy = match call.text("keep") {
+        Some("copy") => true,
+        Some("project") => false,
+        _ => bail!("Say which version to take, with --keep copy or --keep project"),
+    };
+    let name = call.text("copy").map(str::to_owned);
+    let name = name.or_else(|| project.here.clone());
+    let name = name.context("Name the copy with --copy, or run this in one")?;
+    // As the lists of conflicts show it, from the top of the copy.
+    let file = call.arg(0).replace('\\', "/");
+    let file = file.trim_start_matches("./");
+    let done = project.settle(&name, file, keep_copy, &|folder| config_of(call, folder))?;
+    let mut reply = Reply::new()
+        .with("copy", done.copy.name.as_str())
+        .with("path", shown(&done.copy.path))
+        .with("file", file)
+        .with("kept", call.text("keep"))
+        .with("conflictsLeft", done.left);
+    if let Some(snapshot) = &done.snapshot {
+        reply.set("snapshot", show::snapshot(snapshot));
+    }
+    Ok(reply)
 }
 
 // ---- merge and update ----
@@ -535,6 +677,11 @@ fn show_brought(project: &Project, brought: &Brought) -> Reply {
     if !brought.merged.is_empty() {
         reply.set("mergedByLine", brought.merged.clone());
     }
+    if !brought.moved.is_empty() {
+        let moved = brought.moved.iter();
+        let moved = moved.map(|moved| json!({ "from": moved.from, "to": moved.to }));
+        reply.set("followedRenames", moved.collect::<Value>());
+    }
     if !brought.clashes.is_empty() {
         let clashes = brought.clashes.iter();
         reply.set("conflicts", clashes.map(show_clash).collect::<Value>());
@@ -547,6 +694,12 @@ fn show_brought(project: &Project, brought: &Brought) -> Reply {
 
 fn show_clash(clash: &Clash) -> Value {
     let mut item = json!({ "path": clash.path, "reason": clash.reason });
+    if clash.is_outside {
+        item["leftOutOfSnapshots"] = true.into();
+    }
+    if let Some(side) = clash.deleted_in {
+        item["deletedIn"] = side.into();
+    }
     match &clash.kept {
         Some(Kept::InFile) => {
             item["settle"] =

@@ -119,6 +119,22 @@
         }
       },
       {
+        "title": "Copies for Agents",
+        "properties": {
+          "vscode-snapshots.copies.include": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "default": [
+              "node_modules"
+            ],
+            "markdownDescription": "Files and folders that a new copy gets although snapshots leave them out, if the project has them. With `node_modules`, an agent can run your project in its copy at once. Changes to them are never merged. Think before you add secrets such as `.env`.",
+            "order": 1
+          }
+        }
+      },
+      {
         "title": "Git",
         "properties": {
           "vscode-snapshots.git.addCommitInfo": {
@@ -364,6 +380,70 @@
         "category": "CodeLapse"
       },
       {
+        "command": "vscode-snapshots.newCopy",
+        "title": "New Copy for an Agent...",
+        "category": "CodeLapse",
+        "icon": "$(add)"
+      },
+      {
+        "command": "vscode-snapshots.openCopy",
+        "title": "Open Copy in New Window...",
+        "category": "CodeLapse"
+      },
+      {
+        "command": "vscode-snapshots.openCopyTerminal",
+        "title": "Open Terminal in Copy...",
+        "category": "CodeLapse",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "vscode-snapshots.compareCopy",
+        "title": "Show Changes in Copy...",
+        "category": "CodeLapse",
+        "icon": "$(diff-multiple)"
+      },
+      {
+        "command": "vscode-snapshots.showCopyFileChange",
+        "title": "Show Change in Copy",
+        "category": "CodeLapse"
+      },
+      {
+        "command": "vscode-snapshots.mergeCopy",
+        "title": "Merge Copy into Project...",
+        "category": "CodeLapse",
+        "icon": "$(git-merge)"
+      },
+      {
+        "command": "vscode-snapshots.updateCopy",
+        "title": "Update Copy from Project...",
+        "category": "CodeLapse"
+      },
+      {
+        "command": "vscode-snapshots.openCopyConflict",
+        "title": "Open Conflict",
+        "category": "CodeLapse"
+      },
+      {
+        "command": "vscode-snapshots.keepCopyVersion",
+        "title": "Keep Copy's Version",
+        "category": "CodeLapse"
+      },
+      {
+        "command": "vscode-snapshots.keepProjectVersion",
+        "title": "Keep Project's Version",
+        "category": "CodeLapse"
+      },
+      {
+        "command": "vscode-snapshots.removeCopy",
+        "title": "Remove Copy...",
+        "category": "CodeLapse"
+      },
+      {
+        "command": "vscode-snapshots.prepareCopies",
+        "title": "Keep Copies Ready...",
+        "category": "CodeLapse"
+      },
+      {
         "command": "vscode-snapshots.newWorktree",
         "title": "New Worktree...",
         "category": "CodeLapse"
@@ -559,6 +639,11 @@
           "group": "2_show@2"
         },
         {
+          "command": "vscode-snapshots.prepareCopies",
+          "when": "view == codelapseSnapshots",
+          "group": "3_setup@3"
+        },
+        {
           "command": "vscode-snapshots.manageAutoSnapshotRules",
           "when": "view == codelapseSnapshots",
           "group": "3_setup@1"
@@ -725,6 +810,54 @@
           "when": "workspaceFolderCount > 0"
         },
         {
+          "command": "vscode-snapshots.newCopy",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "vscode-snapshots.openCopy",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "vscode-snapshots.openCopyTerminal",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "vscode-snapshots.compareCopy",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "vscode-snapshots.showCopyFileChange",
+          "when": "false"
+        },
+        {
+          "command": "vscode-snapshots.mergeCopy",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "vscode-snapshots.updateCopy",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "vscode-snapshots.openCopyConflict",
+          "when": "false"
+        },
+        {
+          "command": "vscode-snapshots.keepCopyVersion",
+          "when": "false"
+        },
+        {
+          "command": "vscode-snapshots.keepProjectVersion",
+          "when": "false"
+        },
+        {
+          "command": "vscode-snapshots.removeCopy",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "vscode-snapshots.prepareCopies",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
           "command": "vscode-snapshots.newWorktree",
           "when": "workspaceFolderCount > 0"
         },
@@ -819,6 +952,36 @@
           "command": "vscode-snapshots.restoreFileFromSnapshot",
           "when": "webviewId == codelapseSnapshots && webviewSection == file",
           "group": "2_restore@1"
+        },
+        {
+          "command": "vscode-snapshots.compareCopy",
+          "when": "webviewId == codelapseSnapshots && webviewSection == copy",
+          "group": "1_open@1"
+        },
+        {
+          "command": "vscode-snapshots.openCopyTerminal",
+          "when": "webviewId == codelapseSnapshots && webviewSection == copy",
+          "group": "1_open@2"
+        },
+        {
+          "command": "vscode-snapshots.openCopy",
+          "when": "webviewId == codelapseSnapshots && webviewSection == copy",
+          "group": "1_open@3"
+        },
+        {
+          "command": "vscode-snapshots.mergeCopy",
+          "when": "webviewId == codelapseSnapshots && webviewSection == copy",
+          "group": "2_merge@1"
+        },
+        {
+          "command": "vscode-snapshots.updateCopy",
+          "when": "webviewId == codelapseSnapshots && webviewSection == copy",
+          "group": "2_merge@2"
+        },
+        {
+          "command": "vscode-snapshots.removeCopy",
+          "when": "webviewId == codelapseSnapshots && webviewSection =~ /opy$/",
+          "group": "3_remove@1"
         }
       ]
     }

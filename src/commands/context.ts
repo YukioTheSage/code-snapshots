@@ -9,6 +9,7 @@ import type { API as GitAPI } from '../types/git.d';
 import type { SemanticSearchWebview } from '../ui/semanticSearchWebview';
 import { showFailure } from '../ui/messages';
 import { pickSnapshot } from '../ui/snapshotPicker';
+import type { Copies } from '../ui/copies';
 import type { SnapshotList } from '../ui/snapshotList';
 import type { SnapshotPanel } from '../ui/snapshotPanel';
 
@@ -18,6 +19,7 @@ export interface CommandDependencies {
   snapshotManager: SnapshotManager;
   list: SnapshotList;
   panel: SnapshotPanel;
+  copies: Copies;
   changeNotifier: ChangeNotifier;
   gitApi: GitAPI | null;
   terminalApi: Pick<TerminalApiService, 'runDiagnostics'>;

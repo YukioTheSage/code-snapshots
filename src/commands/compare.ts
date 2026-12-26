@@ -19,7 +19,7 @@ const FILES_SHOWN = 200;
 
 type Side = vscode.Uri | undefined;
 /** A file with both of its sides. One that is missing was added or deleted. */
-type Change = [file: vscode.Uri, before: Side, after: Side];
+export type Change = [file: vscode.Uri, before: Side, after: Side];
 
 export function registerCompareCommands(deps: CommandDependencies): void {
   register(deps, {
@@ -125,7 +125,7 @@ async function showSnapshotChanges(
   );
 }
 
-async function showChanges(
+export async function showChanges(
   title: string,
   changes: Change[],
   none: string,
@@ -164,7 +164,7 @@ async function showChanges(
   }
 }
 
-async function showDiff(
+export async function showDiff(
   before: vscode.Uri,
   after: vscode.Uri,
   title: string,

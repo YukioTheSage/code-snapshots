@@ -1,6 +1,7 @@
 import { registerGitHooksCommands } from '../gitHooks';
 import { registerCompareCommands } from './compare';
 import type { CommandDependencies } from './context';
+import { registerCopyCommands } from './copy';
 import { registerEditCommands } from './edit';
 import { registerFilterCommands } from './filter';
 import { registerGitCommands } from './git';
@@ -20,6 +21,7 @@ export function registerCommands(deps: CommandDependencies): void {
   registerFilterCommands(deps);
   registerGitCommands(deps);
   registerGitHooksCommands(deps);
+  registerCopyCommands(deps);
   registerWorktreeCommands(deps);
   registerSearchCommands(deps);
   registerHelpCommands(deps);

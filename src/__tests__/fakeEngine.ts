@@ -5,6 +5,7 @@ type Answer = unknown | ((data: any) => unknown);
 
 export interface FakeEngine extends Engine {
   call: jest.Mock;
+  callAside: jest.Mock;
   restart: jest.Mock;
   dispose: jest.Mock;
   /** What the store has. Tests change it as the program would. */
@@ -26,15 +27,17 @@ export function fakeEngine(
     getChangeCounts: { counts: {} },
     ...answers,
   };
+  const answer = async (method: string, data?: object) => {
+    if (!(method in known)) {
+      throw new Error(`The test has no answer for ${method}`);
+    }
+    const found = known[method];
+    return typeof found === 'function' ? await found(data) : found;
+  };
   return {
     store,
-    call: jest.fn(async (method: string, data?: object) => {
-      if (!(method in known)) {
-        throw new Error(`The test has no answer for ${method}`);
-      }
-      const answer = known[method];
-      return typeof answer === 'function' ? await answer(data) : answer;
-    }),
+    call: jest.fn(answer),
+    callAside: jest.fn(answer),
     restart: jest.fn(),
     dispose: jest.fn(),
   };

@@ -68,11 +68,62 @@ export interface PendingState {
   unsaved: number;
 }
 
+/** What somebody has to decide in a copy before its work can be merged. */
+export interface ConflictState {
+  path: string;
+  /** Which side deleted the file that the other one changed. */
+  deletedIn?: 'copy' | 'project';
+  /** The file with the version of the project, if both cannot be in one file. */
+  projectVersion?: string;
+}
+
+/** A copy of the project, in which an agent works. */
+export interface CopyState {
+  name: string;
+  path: string;
+  /** Why nothing is known about it, for example because its folder is gone. */
+  problem?: string;
+  /** How many files were changed in it, and are not in the project like this. */
+  changed: number;
+  newInProject: number;
+  /** When a file in it was changed last. */
+  time?: string;
+  agents: string[];
+  /** What an agent does in it at this moment. */
+  doing?: string;
+  conflicts: ConflictState[];
+}
+
+export interface CopiesState {
+  /** The project, if the open folder is itself a copy. Then only that one is listed. */
+  copyOf?: string;
+  copies: CopyState[];
+}
+
+export interface CopyFileState extends FileState {
+  agents: string[];
+  /** Other copies that changed the same file. */
+  alsoIn: string[];
+}
+
+export interface CopyDetailsState {
+  files: CopyFileState[];
+  total: number;
+}
+
 export type ToPage =
   | { type: 'list'; list: ListState }
   | { type: 'details'; id: string; details?: DetailsState; error?: string }
   | { type: 'pending'; pending: PendingState }
   | { type: 'reveal'; id: string }
+  | { type: 'copies'; copies: CopiesState }
+  | {
+      type: 'copyDetails';
+      name: string;
+      details?: CopyDetailsState;
+      error?: string;
+    }
+  | { type: 'revealCopy'; name: string }
   | { type: 'taken'; saved: boolean };
 
 /** Commands that the page may start, without "vscode-snapshots.". */
@@ -92,6 +143,14 @@ export const PAGE_COMMANDS = [
   'manageAutoSnapshotRules',
   'gettingStarted',
   'showLogs',
+  'newCopy',
+  'openCopy',
+  'compareCopy',
+  'mergeCopy',
+  'showCopyFileChange',
+  'openCopyConflict',
+  'keepCopyVersion',
+  'keepProjectVersion',
 ] as const;
 
 export type PageCommand = (typeof PAGE_COMMANDS)[number];
@@ -103,8 +162,10 @@ export type FromPage =
       command: PageCommand;
       snapshotId?: string;
       relativePath?: string;
+      copyName?: string;
     }
   | { type: 'details'; id: string }
+  | { type: 'copyDetails'; name: string }
   | { type: 'select'; ids: string[] }
   | {
       type: 'filter';
