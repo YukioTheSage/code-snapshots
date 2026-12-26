@@ -68,6 +68,7 @@ read are skipped for root.
 
 `bench/race.mjs` races one or more builds of the program against git; how to run it is at its top.
 `bench/worktree.mjs` races worktrees and copies against git.
+`bench/packages.mjs` compares plain and compressed packages in new worktrees.
 `bench/agents.mjs` times the hooks of agents, undoing a step, and copies.
 `bench/commands.mjs` times everything else a program answers, with a long history.
 

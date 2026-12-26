@@ -103,6 +103,7 @@ function project(t, engine) {
   const key = Object.keys(process.env).find((name) => name.toUpperCase() === 'PATH');
   w.env[key] = `${bin}${path.delimiter}${process.env[key]}`;
   w.env.NPM_LOG = w.at('npm.log');
+  w.env.CODELAPSE_COMPRESS_PACKAGES = process.env.CODELAPSE_COMPRESS_PACKAGES ?? '';
   w.npm = (dir, ...args) =>
     execFileSync(process.execPath, [path.join(bin, 'npm.cjs'), ...args], {
       cwd: dir,
@@ -932,7 +933,7 @@ test('whatever is installed where, each folder has what it asks for', (t) => {
     return names.map((name) => `${name}@${versionIn(dir, name)}`).sort();
   };
   w.ok('setup', 'npm ci');
-  for (let i = 0; i < 25; i++) {
+  for (let i = 0; i < Number(process.env.CODELAPSE_ROUNDS ?? 25); i++) {
     const kind = random(2) ? 'worktree' : 'copy';
     if (random(3) === 0) w.ok(kind, 'prepare', '--count', String(random(3)));
     if (random(2)) {

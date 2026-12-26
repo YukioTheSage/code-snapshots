@@ -77,3 +77,15 @@ jobs:
         run: |
           npm ci
           npx jest --ci --forceExit src/__tests__/engine.test.ts
+      - name: Compare plain and compressed packages
+        if: runner.os == 'Windows'
+        run: >
+          node native/codelapse/bench/packages.mjs --project .
+          --dir "$RUNNER_TEMP/packages" --run typescript/bin/tsc
+      - name: Test compressed packages by chance
+        if: runner.os == 'Windows'
+        working-directory: native/codelapse
+        env:
+          CODELAPSE_COMPRESS_PACKAGES: '1'
+          CODELAPSE_ROUNDS: '100'
+        run: node --test --test-name-pattern "whatever is installed" test/packages.test.mjs

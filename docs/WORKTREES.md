@@ -108,8 +108,8 @@ codelapse config set copyPackages false
 
 **Not tested on Windows yet.** There, folders of packages have links that Windows calls
 junctions, as those of pnpm and npm workspaces. They are made again in the new folder. NTFS can also
-compress copied packages, which saved 44% of the room in a test of NTFS on Linux. This is off until it is tested
-on Windows. To try it, set the variable `CODELAPSE_COMPRESS_PACKAGES=1`.
+compress copied packages, which saved 44% of the room in a test of NTFS on Linux. This is off until
+it is tested on Windows. To try it, set the variable `CODELAPSE_COMPRESS_PACKAGES=1`.
 
 ## Clean up safely
 
