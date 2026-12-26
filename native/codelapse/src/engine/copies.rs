@@ -19,7 +19,7 @@ use super::compare::{Differing, differing_across};
 use super::objects::NO_HASH;
 use super::restore::restore;
 use super::save::{self, Details};
-use super::snapshot::{Step, as_hex};
+use super::snapshot::{COPY, Step, as_hex};
 use super::tree::{FileMap, encode};
 use super::{Access, Config, Hash, Kind, Skipped, Snapshot, Store, TreeEntry, steps};
 use crate::diff::{as_text, merge};
@@ -36,8 +36,6 @@ const LIST: &str = "copies";
 const COPY_OF: &str = "copy-of";
 /// The limits delete these before what somebody saved on purpose.
 const TAGS: [&str; 2] = ["auto", "copy"];
-/// Who the step after a merge or an update is from.
-const AGENT: &str = "copy";
 
 /// Reads the settings of a folder.
 pub type ConfigOf<'a> = &'a dyn Fn(&str) -> Result<Config>;
@@ -98,7 +96,8 @@ enum Side {
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
 #[serde(default, rename_all = "camelCase")]
 struct Point {
-    #[serde(with = "as_hex")]
+    /// Not there if a change that it holds was taken back since.
+    #[serde(with = "as_hex", skip_serializing_if = "is_no_hash")]
     base: Hash,
     /// Which side was changed to get there.
     into: Side,
@@ -116,6 +115,9 @@ struct Point {
     /// Files that already had what was to be brought.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     same: Vec<String>,
+    /// It was taken back, and the points after it know that. It can still come back.
+    #[serde(skip_serializing_if = "is_false")]
+    gone: bool,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -690,7 +692,7 @@ impl Project {
                 before: format!("Before merging {title}"),
                 after: details(format!("Merged {title}")),
                 step: Step {
-                    agent: AGENT.into(),
+                    agent: COPY.into(),
                     session: name.clone(),
                     tool: match into {
                         Side::Project => "merge".into(),
@@ -856,41 +858,46 @@ impl Since<'_> {
     }
 
     /// The files that both sides had last, as a listing in the project's store, which
-    /// may not be there for good yet. Points that count no more are dropped.
+    /// may not be there for good yet. It notes in the points which of them are gone.
     ///
     /// If what a merge or an update brought is gone again, it was not deleted by the
-    /// other side. So it is taken out of these files as well.
-    fn last_common(&self, points: &mut Vec<Point>) -> Result<Hash> {
+    /// other side. So it is taken out of these files as well, and put in again if it
+    /// comes back.
+    fn last_common(&self, points: &mut [Point]) -> Result<Hash> {
         let Some(last) = points.last() else {
             bail!("It is not known where this copy began");
         };
         let base = last.base;
-        let undone = [Side::Project, Side::Copy].map(|side| steps::undone(self.store_of(side).0));
-        let at = |point: &Point, side| match side {
-            Side::Project => point.project_at,
-            Side::Copy => point.copy_at,
+        let since = [last.project_at, last.copy_at];
+        let undos =
+            [Side::Project, Side::Copy].map(|side| steps::undos_for_copies(self.store_of(side).0));
+        let current = |side| self.store_of(side).0.current();
+        // Which steps are undone, going by the undos that these files build on.
+        let undone = |side: Side, counts: &dyn Fn(i64) -> bool| {
+            let undos = undos[side as usize].iter().cloned();
+            steps::still_undone(undos.filter(|undo| counts(undo.sequence)))
         };
+        let undone_now = [Side::Project, Side::Copy]
+            .map(|side| undone(side, &|sequence| current(side).builds_on(sequence)));
+        let at = |point: &Point| [point.project_at, point.copy_at][point.into as usize];
         let is_gone = |point: &Point| {
-            let current = self.store_of(point.into).0.current();
-            undone[usize::from(point.into == Side::Copy)].contains(&point.step[..])
-                || !current.builds_on(at(point, point.into))
+            undone_now[point.into as usize].contains(&point.step)
+                || !current(point.into).builds_on(at(point))
         };
         // The last point knows already what happened to single files before it.
         let is_file_gone = |point: &Point, path: &str| {
-            let current = self.store_of(point.into).0.current();
-            let since = at(last, point.into);
-            !current.file_builds_on(path, at(point, point.into), since)
+            let since = since[point.into as usize];
+            let builds_on = |sequence| current(point.into).file_builds_on(path, sequence, since);
+            !builds_on(at(point)) || undone(point.into, &builds_on).contains(&point.step)
         };
 
         let mut files: Option<FileMap> = None;
-        let mut first_gone = None;
         for i in (1..points.len()).rev() {
             let point = &points[i];
             let is_gone = is_gone(point);
-            let current = self.store_of(point.into).0.current();
-            if is_gone {
-                first_gone = Some(i);
-            } else if !current.has_files_back(at(last, point.into)) {
+            let is_moved = is_gone != point.gone;
+            let has_files_back = current(point.into).has_files_back(since[point.into as usize]);
+            if !is_moved && (is_gone || !has_files_back) {
                 continue;
             }
             let read = |listing| match listing {
@@ -902,22 +909,39 @@ impl Since<'_> {
                 Some(files) => files,
                 None => self.project.flatten(&base)?,
             };
-            let older = |path: &str| self.project.find_file(&points[i - 1].base, path);
+            let mut bases = points[..i].iter().rev().map(|point| point.base);
+            let known = bases.find(|base| *base != NO_HASH);
+            let older = |path: &str| self.project.find_file(&known?, path);
             let changed: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
-            let counts = |path: &str| is_gone || is_file_gone(point, path);
-            for path in changed.into_iter().filter(|path| counts(path)) {
+            for path in changed {
                 let with = common.get(path).cloned();
-                let state = self.without(with, after.get(path), before.get(path), older(path))?;
+                let (old, new) = (before.get(path), after.get(path));
+                let state = if is_gone || is_file_gone(point, path) {
+                    self.without(with, new, old, older(path))?
+                } else if is_moved {
+                    // It came back. If that cannot be put in, less is known, as before.
+                    self.without(with.clone(), old, new, with)?
+                } else {
+                    continue;
+                };
                 set(&mut common, path, state);
             }
             // The side had these by itself, and what happened to them is not known.
-            for path in point.same.iter().filter(|path| counts(path)) {
-                set(&mut common, path, older(path));
+            for path in &point.same {
+                if is_gone || !is_moved && is_file_gone(point, path) {
+                    set(&mut common, path, older(path));
+                }
             }
             files = Some(common);
-        }
-        if let Some(first) = first_gone {
-            points.truncate(first);
+            if is_moved {
+                points[i].gone = is_gone;
+                if is_gone {
+                    // These hold what is gone now.
+                    points[i..]
+                        .iter_mut()
+                        .for_each(|point| point.base = NO_HASH);
+                }
+            }
         }
         Ok(match files {
             Some(files) => self.project.put_files(&files),

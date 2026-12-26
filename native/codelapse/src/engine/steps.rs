@@ -15,7 +15,7 @@ use super::change::{Files, InTheWay, State, Writing, is_same, write};
 use super::cleanup::InUse;
 use super::compare::differing;
 use super::save::{self, Details};
-use super::snapshot::Step;
+use super::snapshot::{COPY, Step, Undo};
 use super::tree::FileMap;
 use super::{Config, Snapshot, Store, TreeEntry};
 use crate::diff::{as_text, merge};
@@ -357,14 +357,30 @@ fn changed_by(
 
 // ---- Looking back ----
 
-/// The steps that were taken back, and not brought back since.
-pub fn undone(store: &Store) -> HashSet<&str> {
+/// The steps that were taken back, and not brought back since. An undo that a restore
+/// has left behind does not count.
+pub fn undone(store: &Store) -> HashSet<String> {
+    let undos = store.snapshots().iter().filter_map(Undo::of);
+    still_undone(undos.filter(|undo| store.current().builds_on(undo.sequence)))
+}
+
+/// Every undo of a merge or an update of a copy, oldest first, also when the limits
+/// have deleted its snapshot.
+pub fn undos_for_copies(store: &Store) -> Vec<Undo> {
+    let there = store.snapshots().iter().filter_map(Undo::of);
+    let all = there.chain(store.current().undos.iter().cloned());
+    let in_order: BTreeMap<_, _> = all
+        .map(|undo| ((undo.sequence, undo.id.clone()), undo))
+        .collect();
+    in_order.into_values().collect()
+}
+
+/// Takes them oldest first. One that was itself taken back does not count.
+pub fn still_undone(undos: impl DoubleEndedIterator<Item = Undo>) -> HashSet<String> {
     let mut undone = HashSet::new();
-    for snapshot in store.snapshots().iter().rev() {
-        if let Some(step) = &snapshot.step
-            && !undone.contains(snapshot.id.as_str())
-        {
-            undone.extend(step.undoes.iter().map(String::as_str));
+    for undo in undos.rev() {
+        if !undone.contains(&undo.id) {
+            undone.extend(undo.steps);
         }
     }
     undone
@@ -391,6 +407,9 @@ pub fn find(store: &Store, typed: &str, whole_turn: bool) -> Result<Vec<Snapshot
             found.id
         );
     };
+    if step.agent == COPY {
+        check_is_there(store, found, step, &undone)?;
+    }
     if !whole_turn {
         return Ok(vec![found.clone()]);
     }
@@ -408,6 +427,44 @@ pub fn find(store: &Store, typed: &str, whole_turn: bool) -> Result<Vec<Snapshot
         .filter(is_of_turn)
         .cloned()
         .collect())
+}
+
+/// What a copy and the project both have is worked out from which merges and updates
+/// are still there. So one that is gone, or that a later one has brought again, cannot
+/// be undone, even if the files look as it left them.
+fn check_is_there(
+    store: &Store,
+    found: &Snapshot,
+    step: &Step,
+    undone: &HashSet<String>,
+) -> Result<()> {
+    if undone.contains(&found.id) || !store.current().builds_on(found.sequence) {
+        bail!(
+            "{} was undone already, or an older snapshot was restored since. \"codelapse agent steps\" lists what came after it",
+            found.id
+        );
+    }
+    let left = store.flatten(&step.after)?;
+    let since = store.snapshots().iter().rev();
+    for later in since.take_while(|later| later.sequence > found.sequence) {
+        let Some(other) = later.step.as_ref().filter(|step| step.agent == COPY) else {
+            continue;
+        };
+        if undone.contains(&later.id) || !store.current().builds_on(later.sequence) {
+            continue;
+        }
+        let brought = store.flatten(&other.after)?;
+        let again = brought
+            .iter()
+            .find(|(path, file)| is_same(left.get(*path), Some(file)));
+        if let Some((path, _)) = again {
+            bail!(
+                "{path} was brought again since. Undo that step instead: {}",
+                later.id
+            );
+        }
+    }
+    Ok(())
 }
 
 // ---- Taking steps back ----

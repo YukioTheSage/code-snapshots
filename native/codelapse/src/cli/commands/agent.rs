@@ -122,6 +122,8 @@ fn check_is_on_path() -> Result<()> {
         // npm makes a .cmd, which only the shell finds.
         let mut shell = std::process::Command::new("cmd");
         shell.args(["/d", "/c", "codelapse"]);
+        // It would look in the project first, and run what a stranger put there.
+        shell.env("NoDefaultCurrentDirectoryInExePath", "1");
         shell
     } else {
         std::process::Command::new("codelapse")

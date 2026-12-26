@@ -195,7 +195,9 @@ both sides with these and brings over what the other side changed. It is written
 restore and saved as a step. If it is undone, or its folder goes back to an older snapshot,
 what it brought is taken out of the files that both had last. Without this, the next merge
 would take the work of others for something that was deleted. `current` in the store notes
-for this when a workspace went back. A merge with a conflict changes nothing; an update keeps
+for this when a workspace went back, and which merges and updates were undone, as limits can
+delete the snapshots that say so. What was undone can come back later, so it stays in the
+list as `gone`. A merge or an update can only be undone while it still counts. A merge with a conflict changes nothing; an update keeps
 both versions, and until they are settled the copy can neither be merged nor updated.
 
 **Worktrees** (`worktree`). [docs/WORKTREES.md](../../docs/WORKTREES.md) says how they are

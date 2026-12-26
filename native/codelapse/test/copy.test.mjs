@@ -701,3 +701,156 @@ check('removing a copy deletes all of it and nothing a link leads to', (w) => {
   assert.deepEqual(fs.existsSync(folder) ? fs.readdirSync(folder) : [], []);
   assert.deepEqual(fs.readdirSync(outside), ['keep.txt']);
 });
+
+// ---- Undoing merges in another order, and long after ----
+
+check('a merge still counts after an older one was undone', (w) => {
+  for (const name of ['x', 'y', 'z']) w.write(name, 'old\n');
+  const c = copy(w, 'one');
+  c.write('x', 'one\n');
+  const first = merge(w, 'one').snapshot.id;
+  c.write('y', 'two\n');
+  const second = merge(w, 'one').snapshot.id;
+  w.ok('agent', 'undo', first);
+  c.write('z', 'three\n');
+  assert.deepEqual(merge(w, 'one').changes.modified, ['x', 'z']);
+  w.ok('agent', 'undo', second);
+
+  // Only the copy has it now, so nothing may take it for old.
+  assert.equal(w.read('y'), 'old\n');
+  assert.deepEqual(list(w).copies[0].changed, ['y']);
+  assert.deepEqual(update(w, 'one', '--dry-run').changes.modified, []);
+  fails(w, /not in the project: y/, 'copy', 'remove', 'one');
+  assert.deepEqual(merge(w, 'one').changes.modified, ['y']);
+  assert.equal(w.read('y'), 'two\n');
+});
+
+for (const side of ['merge', 'update']) {
+  check(
+    `an undone ${side} is known when the limit has deleted the undo`,
+    (w) => {
+      w.write('.vscode/codelapse.json', '{"maxSnapshots": 4}');
+      w.write('x', 'old\n');
+      const c = copy(w, 'one');
+      const [from, to] = side === 'merge' ? [c, w] : [w, c];
+      from.write('x', 'new\n');
+      w.ok('copy', side, 'one');
+      const undo = to.ok('agent', 'undo', 'last').snapshot.id;
+      for (let i = 0; i < 8; i++) {
+        to.write('other', `${i}\n`);
+        to.ok('snapshot', 'create', `${i}`);
+      }
+      const left = to.ok('snapshot', 'list').snapshots.map((one) => one.id);
+      assert.ok(!left.includes(undo));
+
+      if (side === 'merge') {
+        fails(w, /not in the project: .*x/, 'copy', 'remove', 'one');
+      }
+      assert.deepEqual(w.ok('copy', side, 'one').changes.modified, ['x']);
+      assert.equal(to.read('x'), 'new\n');
+    },
+  );
+}
+
+check('a merge that was undone is not undone a second time', (w) => {
+  const c = copy(w, 'one');
+  c.write('src/deep/b.txt', 'new\n');
+  const first = merge(w, 'one').snapshot.id;
+  w.ok('agent', 'undo', first);
+  merge(w, 'one');
+  // The second merge brought it this time.
+  fails(w, /undone already/, 'agent', 'undo', first);
+  assert.equal(w.read('src/deep/b.txt'), 'new\n');
+  const undo = w.ok('agent', 'undo', 'last').snapshot.id;
+  assert.equal(w.read('src/deep/b.txt'), 'b\n');
+  assert.deepEqual(list(w).copies[0].changed, ['src/deep/b.txt']);
+  w.ok('agent', 'undo', undo);
+  assert.deepEqual(list(w).copies[0].changed, []);
+});
+
+check('a restore to after an undo counts as that undo', (w) => {
+  const c = copy(w, 'one');
+  c.write('src/deep/b.txt', 'new\n');
+  const first = merge(w, 'one').snapshot.id;
+  const undo = w.ok('agent', 'undo', first).snapshot.id;
+  w.ok('agent', 'undo', undo);
+  assert.deepEqual(list(w).copies[0].changed, []);
+  for (const files of [['--files', 'src/deep/b.txt'], []]) {
+    w.ok('snapshot', 'restore', undo, ...files);
+    assert.equal(w.read('src/deep/b.txt'), 'b\n');
+    assert.deepEqual(list(w).copies[0].changed, ['src/deep/b.txt']);
+    fails(w, /not in the project/, 'copy', 'remove', 'one');
+  }
+});
+
+check('no work is taken for old in histories made by chance', (w) => {
+  const files = ['a', 'b', 'c'];
+  const pick = randomizer(11);
+  for (let history = 0; history < 12; history++) {
+    const name = `copy-${history}`;
+    // What each text was written over, and on which side.
+    const made = new Map();
+    const write = (side, file) => {
+      const text = `${history}-${made.size}\n`;
+      made.set(text, {
+        side,
+        over: side.exists(file) ? side.read(file) : null,
+      });
+      side.write(file, text);
+    };
+    for (const file of files) write(w, file);
+    const c = copy(w, name);
+    const steps = [];
+    const saved = new Map([
+      [w, []],
+      [c, []],
+    ]);
+    const done = [];
+    for (let i = 0; i < 14; i++) {
+      const side = [w, c][pick(2)];
+      const what = pick(12);
+      if (what < 4) {
+        write(side, files[pick(3)]);
+        done.push('write');
+      } else if (what < 8) {
+        const command = ['merge', 'update'][pick(2)];
+        const { code, out } = w.run(['copy', command, name]);
+        if (out.snapshot) {
+          steps.push([command === 'merge' ? w : c, out.snapshot.id]);
+        }
+        if (code === 0)
+          for (const { path } of out.conflicts ?? []) write(c, path);
+        done.push(command);
+      } else if (what < 10 && steps.length > 0) {
+        const [where, id] = steps[pick(steps.length)];
+        const { out } = where.run(['agent', 'undo', id]);
+        if (out.snapshot) steps.push([where, out.snapshot.id]);
+        done.push(`undo ${id}`);
+      } else if (what === 10) {
+        saved.get(side).push(side.create(`${i}`));
+        done.push('save');
+      } else if (saved.get(side).length > 0) {
+        const ids = saved.get(side);
+        side.ok('snapshot', 'restore', ids[pick(ids.length)]);
+        done.push('restore');
+      }
+      const { changed } = list(w).copies.find((one) => one.name === name);
+      for (const file of files) {
+        const [mine, theirs] = [c.read(file), w.read(file)];
+        const last = made.get(mine);
+        if (last?.side === c && last.over === theirs) {
+          assert.ok(changed.includes(file), `${file} is lost: ${done}`);
+        }
+      }
+    }
+    w.ok('copy', 'remove', name, '--force');
+  }
+});
+
+/** Numbers that are the same in every run. */
+function randomizer(state) {
+  return (below) => {
+    state = (Math.imul(state, 1103515245) + 12345) >>> 0;
+    return (state >>> 8) % below;
+  };
+}

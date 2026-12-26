@@ -92,6 +92,7 @@ pub fn restore(
             .went_back(target, store.next_sequence(), files);
         Current {
             jumps: current.jumps,
+            undos: current.undos,
             ..Current::default()
         }
     } else {

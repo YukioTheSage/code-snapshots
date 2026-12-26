@@ -47,6 +47,9 @@ pub struct Snapshot {
     pub step: Option<Step>,
 }
 
+/// Who a step is from that is a merge or an update of a copy.
+pub const COPY: &str = "copy";
+
 /// One thing an agent did, such as an edit or a command, and what that changed.
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
 #[serde(default, rename_all = "camelCase")]
@@ -104,6 +107,30 @@ pub struct Current {
     /// When the workspace went back to an older snapshot, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub jumps: Vec<Jump>,
+    /// The merges and updates of copies that were taken back, oldest first. The
+    /// snapshots that say so may be deleted long before the copy is.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub undos: Vec<Undo>,
+}
+
+/// A snapshot that took steps back.
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
+#[serde(default)]
+pub struct Undo {
+    pub id: String,
+    pub sequence: i64,
+    pub steps: Vec<String>,
+}
+
+impl Undo {
+    pub fn of(snapshot: &Snapshot) -> Option<Undo> {
+        let step = snapshot.step.as_ref()?;
+        (!step.undoes.is_empty()).then(|| Undo {
+            id: snapshot.id.clone(),
+            sequence: snapshot.sequence,
+            steps: step.undoes.clone(),
+        })
+    }
 }
 
 /// The workspace went back to a snapshot. What was saved after that one is not
@@ -123,10 +150,21 @@ pub struct Jump {
 impl Current {
     /// Moves on to a snapshot. What happened before stays known.
     pub fn moved_to(&self, snapshot: &Snapshot) -> Current {
+        const MOST: usize = 100;
+        let mut undos = self.undos.clone();
+        let is_of_copy = snapshot
+            .step
+            .as_ref()
+            .is_some_and(|step| step.agent == COPY);
+        let undo = Undo::of(snapshot).filter(|_| is_of_copy);
+        undos.extend(undo.filter(|undo| undos.iter().all(|known| known.id != undo.id)));
+        let old = undos.len().saturating_sub(MOST);
+        undos.drain(..old);
         Current {
             id: snapshot.id.clone(),
             sequence: snapshot.sequence,
             jumps: self.jumps.clone(),
+            undos,
         }
     }
 
