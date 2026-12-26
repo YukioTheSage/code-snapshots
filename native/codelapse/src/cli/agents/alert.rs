@@ -7,7 +7,7 @@
 
 use super::Agent;
 use super::edits::Edited;
-use crate::engine::alerts::{Standing, print_of, show_changes, standing, uses};
+use crate::engine::alerts::{Change, Standing, print_of, show_changes, standing};
 use crate::engine::copies::others::{Content, Other, Theirs, look_at_others};
 use crate::engine::told::Told;
 use crate::engine::{Config, Store};
@@ -107,6 +107,7 @@ impl Listener<'_> {
         let mut parts = Vec::new();
         for (path, after) in edits {
             let now = Content::read(self.workspace, path);
+            let mine = Change::new(path, &now, after);
             for other in &others {
                 for file in &other.files {
                     if parts.len() == MOST_SHOWN {
@@ -128,7 +129,7 @@ impl Listener<'_> {
                         ));
                         continue;
                     }
-                    let used = uses((path, &now, after), (&file.path, &file.before, &file.after));
+                    let used = mine.uses(&Change::of(file));
                     let certain = used.iter().filter(|one| one.is_certain);
                     let names: Vec<&str> = certain.map(|one| &one.name[..]).collect();
                     if names.is_empty()
@@ -171,6 +172,9 @@ impl Listener<'_> {
         let named = all.filter(|file| is_named(&done.command, &file.path));
         first.extend(named.map(|file| file.path.clone()));
 
+        let wrote = done.wrote.iter();
+        let wrote = wrote.map(|(path, before, after)| (path, Change::new(path, before, after)));
+        let wrote: Vec<(&String, Change)> = wrote.collect();
         let mut told = self.told()?;
         let mut parts = Vec::new();
         let mut shown = 0;
@@ -191,12 +195,10 @@ impl Listener<'_> {
                 };
                 parts.push(format!("{}{clash}", self.change(&mut told, other, file)));
             }
-            for (path, before, after) in &done.wrote {
-                for file in other.files.iter().filter(|file| file.path != *path) {
-                    let used = uses(
-                        (path, before, after),
-                        (&file.path, &file.before, &file.after),
-                    );
+            for (path, mine) in &wrote {
+                for file in other.files.iter().filter(|file| file.path != **path) {
+                    let theirs = Change::of(file);
+                    let used = mine.uses(&theirs);
                     if shown < MOST_SHOWN
                         && !used.is_empty()
                         && self.is_news(&mut told, other, file)
@@ -209,10 +211,8 @@ impl Listener<'_> {
                             self.change(&mut told, other, file)
                         ));
                     }
-                    let used = uses(
-                        (&file.path, &file.before, &file.after),
-                        (path, before, after),
-                    );
+                    mine.touched();
+                    let used = theirs.uses(mine);
                     for one in used.iter().filter(|one| one.is_certain) {
                         let parts_of = ["use", &other.name, &file.path, path, &one.name];
                         if self.is_new(&mut told, &parts_of) {

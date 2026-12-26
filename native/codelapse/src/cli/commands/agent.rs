@@ -59,7 +59,7 @@ pub static COMMANDS: &[Command] = &[
     Command::new(
         "agent hook",
         "<agent>",
-        "What the hooks run. It reads JSON and never stops the agent",
+        "What the hooks run. It reads JSON, and tells agents in copies what others change",
         hook::run,
     ),
 ];

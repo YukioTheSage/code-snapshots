@@ -29,6 +29,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them with a click, and see which agent changed what. Conflicts are listed and solved there,
   also for pictures and deleted files. A merge asks first if an agent may still be working,
   and can be undone. See [Copies for several agents](docs/USER_GUIDE.md#copies-for-several-agents).
+- Agents in copies of one project hear what the others change while they work. Whoever reads
+  a file gets a note if another agent changed it, and an edit that would clash is held once,
+  before it is made. `codelapse copy take <name>` brings the work of another copy into
+  this one before either is merged. It works with Claude Code, Codex and GitHub Copilot CLI
+  on one computer. Run `codelapse agent setup` again to get the notes after reads, and set
+  `agentAlerts` to `false` to turn it off. See
+  [Agents that know of each other](cli/README.md#agents-that-know-of-each-other).
 - `codelapse copy compare` shows what was changed in a copy, and `codelapse copy settle` solves
   the conflicts in a file with one of the two versions.
 - A merge follows renames: if one side renamed a file and the other changed it, the changes go

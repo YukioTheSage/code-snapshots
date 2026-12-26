@@ -3,7 +3,7 @@
 //! knowing the language, so it can miss some and name others for nothing. Nothing may
 //! depend on it that has to be right.
 
-use crate::diff::{Edit, LineDiff};
+use crate::diff::LineDiff;
 use crate::path::{base_name, parent};
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
@@ -307,48 +307,34 @@ pub fn touched<'a>(before: &'a str, after: &'a str) -> Touched<'a> {
     }
 }
 
-/// Which of the touched names, from the file at of, a change of another file begins to
-/// use.
-pub fn newly_used<'a>(
-    touched: &Touched<'a>,
-    of: &str,
-    path: &str,
-    before: &str,
-    after: &str,
-) -> Vec<(&'a str, Touch)> {
-    /// A name that is shorter is likely to be used for other things too.
-    const LONG: usize = 6;
-    if touched.is_empty() {
-        return Vec::new();
-    }
+/// The names that a change of a file begins to use, and does not define there.
+pub fn added<'a>(before: &'a str, after: &'a str) -> BTreeSet<&'a str> {
     let diff = LineDiff::new(before, after, true);
+    let (old, new): (Vec<_>, Vec<_>) = (before.lines().collect(), after.lines().collect());
     let (mut added, mut removed) = (BTreeSet::new(), BTreeSet::new());
-    let mut texts = Vec::new();
     for hunk in diff.hunks(0) {
-        diff.lines(&hunk, |edit, line, _| texts.push((edit, line.to_owned())));
+        let lines = new[hunk.new].iter().filter(|line| !is_comment(line));
+        added.extend(lines.flat_map(|line| words(line)));
+        removed.extend(old[hunk.old].iter().flat_map(|line| words(line)));
     }
-    for (edit, line) in &texts {
-        match edit {
-            Edit::Insert if !is_comment(line) => added.extend(words(line)),
-            Edit::Delete => removed.extend(words(line)),
-            _ => {}
+    added.retain(|name| !removed.contains(name));
+    if !added.is_empty() {
+        for one in definitions(after) {
+            added.remove(one.name);
         }
     }
-    let own: BTreeSet<&str> = definitions(after).iter().map(|one| one.name).collect();
-    let ending = |path: &str| {
-        base_name(path)
-            .rsplit_once('.')
-            .map(|(_, end)| end.to_owned())
-    };
-    let names_file = names_file(after, of);
-    let is_meant = |name: &str| {
-        !own.contains(name) && (names_file || name.len() >= LONG && ending(path) == ending(of))
-    };
-    let used = touched.iter();
-    used.filter(|(name, _)| added.contains(*name) && !removed.contains(*name))
-        .filter(|(name, _)| is_meant(name))
-        .map(|(name, how)| (*name, *how))
-        .collect()
+    added
+}
+
+/// Whether a name in one file is likely to mean what another file has under that name.
+/// text is what the first one holds.
+pub fn can_mean<'a>(path: &'a str, text: &str, of: &'a str) -> impl Fn(&str) -> bool + use<> {
+    /// A name that is shorter is likely to be used for other things too.
+    const LONG: usize = 6;
+    let ending = |path: &'a str| base_name(path).rsplit_once('.').map(|(_, end)| end);
+    let names_file = names_file(text, of);
+    let is_alike = ending(path) == ending(of);
+    move |name| names_file || name.len() >= LONG && is_alike
 }
 
 /// Whether a text names a file, as an import does.
@@ -462,40 +448,6 @@ mod tests {
         assert_eq!(
             names(class, &class.replace("return 1", "return 3")),
             [inside("total")]
-        );
-    }
-
-    #[test]
-    fn a_use_counts_only_if_it_is_new_and_meant() {
-        let before = "export function getUser() {\n  return 1;\n}\nexport function slug() {}\n";
-        let touched = touched(before, "export function fetchUser() {\n  return 1;\n}\n");
-        let used = |path, before: &str, after: &str| {
-            let used = newly_used(&touched, "src/users.js", path, before, after);
-            used.into_iter().map(|(name, _)| name).collect::<Vec<_>>()
-        };
-        let import = "import { getUser, slug } from './users.js';\n";
-        assert_eq!(
-            used("src/a.js", "", &format!("{import}slug();\n")),
-            ["getUser", "slug"]
-        );
-        assert_eq!(
-            used("src/a.js", import, &format!("{import}slug();\n")),
-            ["slug"]
-        );
-        // It was used before, so whoever changed it had to look here.
-        assert_eq!(
-            used("src/a.js", "getUser(1);\n", "getUser(2);\n"),
-            Vec::<&str>::new()
-        );
-        // Without an import, only a name that nobody else would use.
-        assert_eq!(used("src/a.js", "", "getUser(slug());\n"), ["getUser"]);
-        assert_eq!(
-            used("src/a.py", "", "getUser(slug())\n"),
-            Vec::<&str>::new()
-        );
-        assert_eq!(
-            used("src/a.js", "", "function getUser() {}\ngetUser();\n"),
-            Vec::<&str>::new()
         );
     }
 }

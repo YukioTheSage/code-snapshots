@@ -2,10 +2,12 @@
 //! an agent has to know before it writes something that a merge will not like.
 
 use super::copies::others::{Content, Theirs};
-use super::names::{Touch, newly_used, touched};
+use super::names::{Touch, Touched, added, can_mean, touched};
 use super::objects::sha256;
 use crate::diff::{Edit, LineDiff, merge};
 use crate::util::hex;
+use std::cell::OnceCell;
+use std::collections::BTreeSet;
 
 /// How the two versions of a file stand to each other.
 #[derive(PartialEq, Eq, Debug)]
@@ -101,28 +103,78 @@ pub struct Use {
     pub is_certain: bool,
 }
 
-/// What the new text of a file begins to use of what was changed in another one.
-pub fn uses(
-    (path, before, after): (&str, &Content, &Content),
-    (changed, old, new): (&str, &Content, &Content),
-) -> Vec<Use> {
-    let empty = Content::Text(String::new());
-    let or_empty = |content| match content {
-        &Content::None => &empty,
-        other => other,
-    };
-    let (before, new) = (or_empty(before), or_empty(new));
-    let texts = (before.text(), after.text(), old.text(), new.text());
-    let (Some(before), Some(after), Some(old), Some(new)) = texts else {
-        return Vec::new();
-    };
-    let touched = touched(old, new);
-    let used = newly_used(&touched, changed, path, before, after).into_iter();
-    used.map(|(name, how)| Use {
-        name: name.to_owned(),
-        is_certain: how == Touch::Itself,
-    })
-    .collect()
+/// A change of a file, by whoever. What has to be found out about it is kept, as it is
+/// compared with many others.
+pub struct Change<'a> {
+    path: &'a str,
+    /// Nothing if there is no text to compare.
+    texts: Option<(&'a str, &'a str)>,
+    touched: OnceCell<Touched<'a>>,
+    added: OnceCell<BTreeSet<&'a str>>,
+}
+
+impl<'a> Change<'a> {
+    pub fn new(path: &'a str, before: &'a Content, after: &'a Content) -> Change<'a> {
+        let text = |content: &'a Content| match content {
+            Content::None => Some(""),
+            other => other.text(),
+        };
+        Change {
+            path,
+            texts: text(before).zip(text(after)),
+            touched: OnceCell::new(),
+            added: OnceCell::new(),
+        }
+    }
+
+    pub fn of(theirs: &'a Theirs) -> Change<'a> {
+        Change::new(&theirs.path, &theirs.before, &theirs.after)
+    }
+
+    pub fn touched(&self) -> &Touched<'a> {
+        let find = || {
+            self.texts
+                .map_or_else(Touched::new, |(old, new)| touched(old, new))
+        };
+        self.touched.get_or_init(find)
+    }
+
+    fn added(&self) -> &BTreeSet<&'a str> {
+        let find = || {
+            self.texts
+                .map_or_else(BTreeSet::new, |(old, new)| added(old, new))
+        };
+        self.added.get_or_init(find)
+    }
+
+    /// What this one begins to use of what another one changed.
+    pub fn uses(&self, other: &Change) -> Vec<Use> {
+        let (Some((_, text)), Some((old, _))) = (self.texts, other.texts) else {
+            return Vec::new();
+        };
+        // To look for a few names is much faster than to compare the texts.
+        if let Some(touched) = other.touched.get()
+            && !touched.keys().any(|name| text.contains(name))
+        {
+            return Vec::new();
+        }
+        let can_mean = can_mean(self.path, text, other.path);
+        let names = self.added().iter().copied();
+        let names: Vec<&str> = names
+            .filter(|name| old.contains(name) && can_mean(name))
+            .collect();
+        if names.is_empty() {
+            return Vec::new();
+        }
+        let touched = other.touched();
+        let used = names.into_iter().filter_map(|name| {
+            Some(Use {
+                name: name.to_owned(),
+                is_certain: *touched.get(name)? == Touch::Itself,
+            })
+        });
+        used.collect()
+    }
 }
 
 /// The changed lines with a few around them, and at most so many bytes.
@@ -228,5 +280,54 @@ mod tests {
             "{shown}"
         );
         assert_eq!(show_changes("1\n", "2\n", 60), "@@ -1,1 +1,1 @@\n-1\n+2\n");
+    }
+
+    #[test]
+    fn a_use_counts_only_if_it_is_new_and_meant() {
+        let before = "export function getUser() {\n  return 1;\n}\nexport function slug() {}\n";
+        let after = "export function fetchUser() {\n  return 1;\n}\n";
+        let users = file(text(before), text(after));
+        let used = |path, before: &str, after: &str| {
+            let (before, after) = (text(before), text(after));
+            let change = Change::new(path, &before, &after);
+            let used = |known: bool| {
+                let users = Change {
+                    path: "src/users.js",
+                    ..Change::of(&users)
+                };
+                if known {
+                    users.touched();
+                }
+                let used = change.uses(&users).into_iter();
+                used.map(|one| one.name).collect::<Vec<_>>()
+            };
+            // What is known already only makes it faster.
+            assert_eq!(used(true), used(false));
+            used(false)
+        };
+        let import = "import { getUser, slug } from './users.js';\n";
+        assert_eq!(
+            used("src/a.js", "", &format!("{import}slug();\n")),
+            ["getUser", "slug"]
+        );
+        assert_eq!(
+            used("src/a.js", import, &format!("{import}slug();\n")),
+            ["slug"]
+        );
+        // It was used before, so whoever changed it had to look here.
+        assert_eq!(
+            used("src/a.js", "getUser(1);\n", "getUser(2);\n"),
+            Vec::<String>::new()
+        );
+        // Without an import, only a name that nobody else would use.
+        assert_eq!(used("src/a.js", "", "getUser(slug());\n"), ["getUser"]);
+        assert_eq!(
+            used("src/a.py", "", "getUser(slug())\n"),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            used("src/a.js", "", "function getUser() {}\ngetUser();\n"),
+            Vec::<String>::new()
+        );
     }
 }
