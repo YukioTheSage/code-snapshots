@@ -10,6 +10,7 @@
 //! records              copy of all records in one file, only ever a speed-up
 //! manifest             file states seen by the last save, only ever a speed-up
 //! agents               what AI agents are doing now, see steps
+//! told                 what agents here have heard of the work of others, see told
 //! copies               the copies of this project, see copies
 //! copy-of              in a copy: the project it was made from
 //! restore.journal      present only while a restore is under way

@@ -6,6 +6,7 @@
 //! goes the other way.
 
 pub mod absent;
+pub mod alerts;
 pub mod bring;
 pub mod change;
 pub mod check;
@@ -20,6 +21,7 @@ pub mod ignore;
 pub mod left_out;
 pub mod legacy;
 pub mod manifest;
+pub mod names;
 pub mod objects;
 pub mod records;
 pub mod restore;
@@ -30,6 +32,7 @@ pub mod search;
 pub mod snapshot;
 pub mod steps;
 pub mod store;
+pub mod told;
 pub mod tree;
 pub mod zip;
 
@@ -50,6 +53,8 @@ pub struct Config {
     pub max_store_bytes: u64,
     pub max_file_bytes: i64,
     pub add_commit_info: bool,
+    /// Whether agents hear what others change in copies of the same project.
+    pub agent_alerts: bool,
     /// How long to wait for another command that uses the store.
     pub timeout: Duration,
 }

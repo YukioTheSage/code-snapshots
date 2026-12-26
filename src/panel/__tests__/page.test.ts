@@ -394,6 +394,29 @@ describe('the copies for agents', () => {
     });
   });
 
+  it('says which copy the other version is from', () => {
+    showCopies(
+      copy('login', {
+        conflicts: [
+          { path: 'a.ts', from: 'search' },
+          { path: 'gone.ts', from: 'search', deletedIn: 'other' },
+        ],
+      }),
+    );
+    tell({ type: 'revealCopy', name: 'login' });
+    expect(all('.conflict-reason')[1].textContent).toBe(
+      'Deleted in copy search, changed in this copy',
+    );
+    expect(all('.conflict .link').map((link) => link.textContent)).toEqual([
+      "Keep copy's",
+      "Take search's",
+      'Keep file',
+      'Delete file',
+    ]);
+    all('.conflict .link')[3].click();
+    expect(said.pop()).toMatchObject({ command: 'keepProjectVersion' });
+  });
+
   it('shows only itself in a window with a copy', () => {
     tell({
       type: 'copies',

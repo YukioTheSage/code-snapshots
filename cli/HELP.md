@@ -602,6 +602,18 @@ Options:
   --dry-run                  Only show what would change
 ```
 
+### copy take
+
+```text
+Usage: codelapse copy take [name]
+
+Bring what was done in another copy so far into this one, before either is merged
+
+Options:
+  --copy <name>              Which copy gets it (default: the one this is run in)
+  --dry-run                  Only show what would change
+```
+
 ### copy settle
 
 ```text
@@ -610,7 +622,7 @@ Usage: codelapse copy settle <file>
 Solve a conflict in a copy by taking the version of one side
 
 Options:
-  --keep <side>              "copy" or "project"
+  --keep <side>              "copy" for the version it had, "project" for the other one
   --copy <name>              Which copy (default: the one this is run in)
 ```
 
@@ -694,7 +706,7 @@ Options:
 ```text
 Usage: codelapse agent hook <agent>
 
-What the hooks run. It reads JSON and never stops the agent
+What the hooks run. It reads JSON, and tells agents in copies what others change
 ```
 
 ## rules

@@ -212,6 +212,12 @@ impl Current {
         jumps.any(|jump| !jump.files.is_empty() && jump.at > since)
     }
 
+    /// Whether this file went back by itself after the snapshot since.
+    pub fn went_back_alone(&self, path: &str, since: i64) -> bool {
+        let mut jumps = self.jumps.iter().filter(|jump| jump.at > since);
+        jumps.any(|jump| jump.files.iter().any(|file| is_under(path, file)))
+    }
+
     fn came_from(&self, sequence: i64, counts: impl Fn(&Jump) -> bool) -> bool {
         let mut end = i64::MAX;
         for jump in self.jumps.iter().rev().filter(|jump| counts(jump)) {

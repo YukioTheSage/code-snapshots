@@ -130,6 +130,7 @@ codelapse copy list                 # what was done in each, and files that seve
 codelapse copy compare login        # what was changed in one, and by which agent
 codelapse copy merge login          # bring the work into the project
 codelapse copy update search        # bring what is new in the project into a copy
+codelapse copy take login           # in copy search: bring what was done in login so far
 codelapse copy remove login         # refuses if work would be lost
 ```
 
@@ -172,6 +173,43 @@ two versions in it.
 With 10,000 small files on Linux with 4 cores, making a copy took 177 ms, or 23 ms with one
 kept ready, and `git worktree add` 455 ms (medians of 11). With 10 files changed since the
 one kept ready was made, it took 49 ms. Merging 100 changed files took 51 ms (median of 21). Copies have not been run on Windows and macOS yet.
+
+#### Agents that know of each other
+
+Two agents in two copies can change the same lines, or one renames a function that the other
+is about to call. A merge at the end is late for that. If you ran
+[`codelapse agent setup`](#save-every-step-of-an-agent), CodeLapse tells them while they work:
+
+- **After an agent reads a file** that another one changed, it gets a note with the change and
+  what the other agent was asked to do. The same goes for a file that it edits or names in a command.
+- **Before an agent makes an edit that will not fit**, the edit is held. That is so if another
+  one changed the same lines, or if new code uses a name that another one renamed, removed or
+  defined in another way. The agent hears why. If it makes the same edit again, it goes
+  through. Nothing is ever locked.
+- **To get the work of the other one**, the agent runs `codelapse copy take login` in its own
+  copy. This brings what is new there and keeps what is new here. Later merges know what
+  came from where. Conflicts are settled as after an update; `--keep project` then
+  stands for what the other copy has.
+
+Good to know:
+
+- An agent hears of a change when the step that made it has ended, and of each change once.
+- An agent in the project itself hears of the copies too, but nothing is taken from a copy for
+  it. That is what `merge` is for, and you decide on it.
+- It works in Claude Code, Codex and GitHub Copilot CLI. Cursor does not pass on such notes, so an
+  agent there hears nothing, but others hear of its work.
+- Names are found by reading the lines, not by understanding the language. Some uses are missed,
+  and now and then an edit is held for nothing. Run your tests after a merge.
+- The first 300 characters of your message to an agent are kept in `.snapshots` for these notes. They stay on
+  your computer, but the program of the other agent sends them to its model, as it
+  does with all that the agent reads.
+- If you ran `agent setup` with an older version, run it again to get the notes after reads.
+- `codelapse config set agentAlerts false` turns all of this off. Then no message is kept.
+
+With three copies of 10,000 small files on Linux with 4 cores, and 20 files changed in two of
+them in each round, a read took 9 ms longer and an edit 35 ms (medians of 11). In all three
+programs the notes were seen, and held edits stayed out, with a stand-in for the model. It has not been tried
+with real models and this version, or on Windows and macOS.
 
 ## With Git
 

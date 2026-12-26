@@ -6,7 +6,7 @@
 //
 // The first program is the one the others are compared with, so name the same one
 // twice to see how much is noise. --history makes so many steps first. --only
-// steps, or --only copies, leaves out the other half. --dir must not exist yet
+// steps, --only copies or --only alerts, leaves out the rest. --dir must not exist yet
 // and is removed at the end. Each program works in a project of its own, and they
 // take turns in going first.
 
@@ -80,6 +80,7 @@ class Racer {
     if (result.status !== 0 || (options.input && `${result.stderr}`)) {
       throw new Error(`${this.name} ${args}: ${result.stdout}${result.stderr}`);
     }
+    this.said = `${result.stdout}`;
     return ms;
   }
 
@@ -193,6 +194,61 @@ function copies(round, racers) {
   }
 }
 
+/** Steps in one of three copies, while the agents in the others changed 20 files each. */
+function alerts(round, racers) {
+  const names = ['one', 'two', 'three'];
+  const copy = (racer, name) => path.join(racer.dir, '../app-copies', name);
+  if (round === 0) {
+    for (const racer of racers) {
+      for (const name of names) racer.run('copy', 'add', name);
+    }
+  }
+  version++;
+  for (const racer of racers) {
+    for (let i = 0; i < 20; i++) {
+      racer.write((i * 97 + round) % files, version, copy(racer, 'two'));
+      racer.write((i * 89 + round) % files, version, copy(racer, 'three'));
+    }
+    // Others hear of changes when they are saved, as after a step.
+    for (const name of ['two', 'three']) {
+      racer.spawn(['snapshot', 'create', 'step'], { cwd: copy(racer, name) });
+    }
+  }
+  const step = (racer, tool, i, input) => ({
+    cwd: copy(racer, 'one'),
+    tool_name: tool,
+    tool_use_id: `${++racer.count}`,
+    tool_input: { file_path: path.join(copy(racer, 'one'), nameOf(i)), ...input },
+  });
+  // Nobody else changes the first file. The other one is changed in copy two, elsewhere.
+  for (const [what, i] of [
+    ['', (5000 + round) % files],
+    [', shared', (97 + round) % files],
+  ]) {
+    for (const racer of racers) {
+      const read = step(racer, 'Read', i);
+      time(`read${what}`, racer, racer.hook('PostToolUse', read));
+      // An older program tells nothing, so say what is compared.
+      if (what && round === 0) {
+        const heard = racer.said.includes('opy two') ? 'tells' : 'does not tell';
+        console.log(`${racer.name} ${heard} what others change`);
+      }
+    }
+    const last = `, ${19 + (i % 160)});\n`;
+    // Every file that others changed has a v7 too.
+    const line = `export const w${version} = compute(v7, ${version});\n`;
+    const input = { old_string: last, new_string: last + line };
+    const all = racers.map((racer) => [racer, step(racer, 'Edit', i, input)]);
+    for (const [racer, edit] of all) {
+      time(`before edit${what}`, racer, racer.hook('PreToolUse', edit));
+    }
+    for (const [racer, edit] of all) {
+      fs.appendFileSync(edit.tool_input.file_path, line);
+      time(`after edit${what}`, racer, racer.hook('PostToolUse', edit));
+    }
+  }
+}
+
 const middle = (list) => {
   const sorted = [...list].sort((a, b) => a - b);
   const half = sorted.length >> 1;
@@ -217,18 +273,24 @@ try {
   for (let round = 0; round < rounds; round++) {
     const turn = round % racers.length;
     const order = [...racers.slice(turn), ...racers.slice(0, turn)];
-    if (values.only !== 'copies') steps(round, order);
-    if (values.only !== 'steps') copies(round, order);
+    if (!values.only || values.only === 'steps') steps(round, order);
+    if (!values.only || values.only === 'copies') copies(round, order);
+  }
+  // Last, as the copies stay.
+  for (let round = 0; round < rounds; round++) {
+    const turn = round % racers.length;
+    const order = [...racers.slice(turn), ...racers.slice(0, turn)];
+    if (!values.only || values.only === 'alerts') alerts(round, order);
   }
   const names = racers.map((racer) => racer.name);
-  console.log(''.padEnd(16), ...names.map((name) => name.padStart(18)));
+  console.log(''.padEnd(20), ...names.map((name) => name.padStart(18)));
   for (const [what, all] of times) {
     const first = all[names[0]];
     const cells = names.map((name) => {
       const ratio = middle(all[name].map((ms, i) => ms / first[i]));
       return `${middle(all[name]).toFixed(1)} (x${ratio.toFixed(2)})`;
     });
-    console.log(what.padEnd(16), ...cells.map((cell) => cell.padStart(18)));
+    console.log(what.padEnd(20), ...cells.map((cell) => cell.padStart(18)));
   }
 } finally {
   fs.rmSync(base, { recursive: true, force: true });

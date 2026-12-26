@@ -282,6 +282,7 @@ static METHODS: &[Method] = &[
     Method::new("settleProjectCopy", "copy settle").fields(&[arg(0, "filePath|file"), option("copy", "name"), option("keep", "keep")]),
     Method::own("streamLogs", &STREAM_LOGS),
     Method::new("switchBranch", "git checkout").fields(&[arg(0, "name")]),
+    Method::new("takeFromProjectCopy", "copy take").fields(&[optional_arg(0, "from"), option("copy", "name"), option("dry-run", "dryRun")]),
     Method::new("takeSnapshot", "snapshot create").fields(&[optional_arg(0, "description"), option("tags", "tags"), option("notes", "notes"), option("task-ref", "taskReference"), option("favorite", "isFavorite"), option("selective", "isSelective"), option("files", "selectedFiles").all_when_empty(), option("if-changed", "skipUnchanged")]),
     Method::new("testAutoSnapshotRule", "rules test").fields(&[arg(0, "pattern"), option("paths", "samplePaths"), option("path", "testPath|path")]),
     Method::new("toggleAutoSnapshotRule", "rules toggle").fields(&[RULE_ID, option("enabled", "enabled")]),

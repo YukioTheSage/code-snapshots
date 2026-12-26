@@ -269,6 +269,12 @@ in it does not get in the way of you or of other agents.
 the program, for example if one agent renames a function and another one calls it by its old
 name. CodeLapse cannot see that.
 
+**Agents can know of each other while they work.** If they
+[save their steps](../cli/README.md#save-every-step-of-an-agent), an agent that reads a file
+hears what another one changed in it, and an edit that would clash is held once, before it is
+made. [Agents that know of each other](../cli/README.md#agents-that-know-of-each-other) has
+the details, and how to turn it off.
+
 #### Conflicts
 
 If the copy and your project changed the same or neighbouring lines, a merge changes nothing
@@ -281,6 +287,7 @@ it is until you merge again. The panel lists what is left to solve:
 | Both changed a picture or another file that is not text | Click it to see both, then **Keep copy's** or **Keep project's** |
 | One deleted the file, the other one changed it | **Keep file** or **Delete file** |
 | One renamed the file, the other one changed it | Nothing to do: the changes go into the renamed file, if at least half of its lines are still the same |
+| An agent took the work of another copy, and both changed the same | The same choices, but the other version is from that copy. The panel names it |
 | Both renamed the same file, each in its own way | It is not a conflict. You get both files, so delete one |
 
 - **An agent is still working:** if a step is under way, or a file in the copy was changed in
