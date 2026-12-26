@@ -15,7 +15,8 @@ use std::time::Duration;
 use windows_sys::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
 use windows_sys::Win32::Foundation as win;
 use windows_sys::Win32::Storage::FileSystem::*;
-use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
+use windows_sys::Win32::System::Ioctl::{FSCTL_SET_COMPRESSION, FSCTL_SET_REPARSE_POINT};
 
 impl From<std::io::Error> for Error {
     fn from(err: std::io::Error) -> Error {
@@ -369,6 +370,109 @@ pub fn make_link(_path: &str, _target: &[u8]) -> Result<()> {
     Err(Error::Denied)
 }
 
+/// Where a link to a folder leads, as a full path. Links to files are denied: making
+/// one needs special rights.
+pub fn read_folder_link(path: &str) -> Result<Vec<u8>> {
+    let full = system_path(path);
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(&full)?;
+    let tag: FILE_ATTRIBUTE_TAG_INFO = ask(&file)?;
+    let is_link = kind_of(tag.FileAttributes, tag.ReparseTag) == StatKind::Link;
+    if !is_link || tag.FileAttributes & FILE_ATTRIBUTE_DIRECTORY == 0 {
+        return Err(Error::Denied);
+    }
+    let target = std::fs::read_link(&full)?;
+    let target = target.to_str().ok_or(Error::Other)?.replace('\\', "/");
+    let target = target.trim_start_matches("//?/");
+    let is_full = target.as_bytes().get(1) == Some(&b':');
+    if !is_full && target.starts_with('/') {
+        // On another computer, or a drive without a letter.
+        return Err(Error::Denied);
+    }
+    let mut parts: Vec<&str> = match is_full {
+        true => Vec::new(),
+        false => crate::path::parent(path).split('/').collect(),
+    };
+    for part in target.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => drop(parts.pop()),
+            part => parts.push(part),
+        }
+    }
+    Ok(parts.join("/").into_bytes())
+}
+
+/// Makes a junction, which leads to a folder on a drive of this computer. Unlike other
+/// links, everybody may make those.
+pub fn make_folder_link(path: &str, target: &[u8]) -> Result<()> {
+    /// The mark of a junction.
+    const JUNCTION: u32 = 0xA000_0003;
+    let target = std::str::from_utf8(target).map_err(|_| Error::Other)?;
+    if target.as_bytes().get(1) != Some(&b':') {
+        return Err(Error::Denied);
+    }
+    let target = target.replace('/', "\\");
+    let zero_ended = |text: &str| -> Vec<u16> { text.encode_utf16().chain([0]).collect() };
+    let (real, shown) = (zero_ended(&format!(r"\??\{target}")), zero_ended(&target));
+    // Lengths are in bytes, and leave out the zero.
+    let bytes = |text: &[u16]| (text.len() * 2) as u16;
+    let names = [0, bytes(&real) - 2, bytes(&real), bytes(&shown) - 2];
+    let names = names.iter().chain(&real).chain(&shown);
+    let names: Vec<u8> = names.flat_map(|unit| unit.to_le_bytes()).collect();
+    let mut data = JUNCTION.to_le_bytes().to_vec();
+    data.extend((names.len() as u16).to_le_bytes());
+    data.extend([0, 0]);
+    data.extend(names);
+    if data.len() > MAXIMUM_REPARSE_DATA_BUFFER_SIZE as usize {
+        return Err(Error::Other);
+    }
+    mkdir(path)?;
+    let made = control_folder(path, FSCTL_SET_REPARSE_POINT, &data);
+    if made.is_err() {
+        let _ = remove_dir(path);
+    }
+    made
+}
+
+/// Only the link goes, not what it leads to.
+pub fn remove_folder_link(path: &str) -> Result<()> {
+    remove_dir(path)
+}
+
+/// Has the drive compress each file that is made in the folder from now on. Only NTFS
+/// can do that.
+pub fn compress_what_comes(path: &str) -> Result<()> {
+    let format = COMPRESSION_FORMAT_DEFAULT.to_le_bytes();
+    control_folder(path, FSCTL_SET_COMPRESSION, &format)
+}
+
+fn control_folder(path: &str, code: u32, input: &[u8]) -> Result<()> {
+    let folder = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(system_path(path))?;
+    let mut length = 0;
+    // SAFETY: the handle is open, the system only reads as many bytes of input as it
+    // has, and nothing is written but the length, which outlives the call.
+    let ok = unsafe {
+        DeviceIoControl(
+            folder.as_raw_handle(),
+            code,
+            input.as_ptr().cast(),
+            input.len() as u32,
+            std::ptr::null_mut(),
+            0,
+            &mut length,
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 { Err(last_error()) } else { Ok(()) }
+}
+
 fn clear_read_only(path: &Path) {
     if let Ok(found) = std::fs::symlink_metadata(path) {
         let mut permissions = found.permissions();
@@ -526,8 +630,18 @@ impl FolderPair {
         }
     }
 
-    pub fn copy_link(&self, _name: &str, _expected: Expected) -> Result<Option<GitStat>> {
-        Err(Error::Denied)
+    /// Only for links to folders.
+    pub fn copy_link(&self, name: &str, expected: Expected) -> Result<Option<GitStat>> {
+        let Expected::Seen(seen) = expected else {
+            return Err(Error::Denied);
+        };
+        let from = format!("{}/{name}", self.from);
+        let target = read_folder_link(&from)?;
+        if !lstat(&from).is_ok_and(|now| now.same_state(seen)) {
+            return Ok(None);
+        }
+        make_folder_link(&format!("{}/{name}", self.to), &target)?;
+        Ok(Some(GitStat::default()))
     }
 }
 

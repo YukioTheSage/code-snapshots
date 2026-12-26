@@ -14,6 +14,7 @@ mod engine;
 mod fs;
 mod git;
 mod json;
+mod packages;
 mod path;
 mod settings;
 mod setup;

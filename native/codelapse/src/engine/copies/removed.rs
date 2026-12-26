@@ -356,7 +356,8 @@ impl Project {
         let _ = remove_outside(&one.place);
         let had = Note::read(&self.notes(path)).port;
         let missing = one.again.iter();
-        let missing = missing.filter(|name| !fs::exists(&join(path, name)));
+        let missing =
+            missing.filter(|name| crate::packages::is_missing(&join(path, name), one.small));
         Ok(Restored {
             missing: missing.cloned().collect(),
             port: self.give_port(path, had),

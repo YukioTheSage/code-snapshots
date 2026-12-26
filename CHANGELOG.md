@@ -52,6 +52,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Each worktree and copy gets a port of its own, and `codelapse setup "npm ci"` runs a command in
   each new one. See
   [Ports and a command for each new one](docs/WORKTREES.md#ports-and-a-command-for-each-new-one).
+- New worktrees and copies have the installed packages of the project, for all parts of a
+  monorepo, without `--include`. With `codelapse setup "npm ci"`, npm only runs if the lock file
+  asks for other packages, and installs only the difference. `--no-packages` or
+  `codelapse config set copyPackages false` turns it off. See
+  [Packages without installing them again](docs/WORKTREES.md#packages-without-installing-them-again).
 - Rename a snapshot, delete several at once, and find the snapshots that changed
   the open file.
 - **CodeLapse** in the right-click menu of tabs and files.

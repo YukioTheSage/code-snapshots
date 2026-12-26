@@ -157,8 +157,10 @@ two versions in it.
   takes it back and keeps later edits.
 - A copy has no `.git`, so commit in the project after a merge. For a branch for each agent,
   use [worktrees](#worktrees).
-- Ignored files, such as `node_modules` and `.env`, do not come along. Name them with
-  `--include node_modules,.env` if the agent needs them, or once for all copies and worktrees
+- Installed packages in `node_modules` come along, unless you use `--no-packages`. See
+  [Packages without installing them again](https://github.com/YukioTheSage/code-snapshots/blob/main/docs/WORKTREES.md#packages-without-installing-them-again).
+- Other ignored files, such as `.env`, do not. Name them with
+  `--include .env` if the agent needs them, or once for all copies and worktrees
   in a file `.worktreeinclude`, which has the format of `.gitignore`. Think before you add
   secrets. Changes to ignored files are not merged.
 - A removed copy is kept for 30 days if something in it is nowhere else, also an ignored file.
@@ -173,8 +175,8 @@ two versions in it.
 - `codelapse copy prepare` keeps a copy ready, so that the next one takes almost no time.
   It takes as much room as the files of the project. When it is used, the next one is made
   in the background. It may be older than your project, as each new copy is brought up to
-  date first. `--count 3` keeps more, `--count 0` stops it, and `--include node_modules` has
-  them ready as well.
+  date first. `--count 3` keeps more, `--count 0` stops it, and `--include .env` has
+  that ready as well.
 - The same is in the panel of the [VS Code extension](../docs/USER_GUIDE.md#copies-for-several-agents).
 - A merge puts lines together, but does not know what they mean. Run your tests after it.
 
@@ -201,7 +203,7 @@ stops Git. A pull or merge that only moves the branch forward starts no hook.
 ## Worktrees
 
 ```sh
-codelapse worktree prepare --include node_modules # keep one ready from now on
+codelapse worktree prepare                        # keep one ready from now on
 codelapse worktree add ../app-login feature/login # takes no time then
 codelapse worktree list --details                # size, ignored files, and what is merged
 codelapse worktree remove ../app-login            # refuses if something is not committed

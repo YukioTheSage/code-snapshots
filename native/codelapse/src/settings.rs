@@ -60,6 +60,7 @@ pub static SETTINGS: &[Setting] = &[
     setting("maxFileBytes", Kind::Number, "104857600", 0),
     setting("autoSnapshot", Kind::Group, r#"{"rules":[]}"#, 0),
     setting(RULES, Kind::List, "[]", 0),
+    setting(PACKAGES, Kind::Flag, "true", 0),
     setting("git", Kind::Group, r#"{"addCommitInfo":true}"#, 0),
     setting("git.addCommitInfo", Kind::Flag, "true", 0),
     setting(
@@ -75,6 +76,8 @@ pub static SETTINGS: &[Setting] = &[
     setting(SEARCH_KEY, Kind::Text, r#""""#, 0).or("GEMINI_API_KEY"),
 ];
 
+/// Whether installed packages come along to new worktrees and copies.
+pub const PACKAGES: &str = "copyPackages";
 /// The rules for automatic snapshots.
 pub const RULES: &str = "autoSnapshot.rules";
 pub const SEARCH_KEY: &str = "semanticSearch.apiKey";

@@ -51,6 +51,28 @@ jobs:
         env:
           CODELAPSE_TEST_BIN: target/crash/debug/codelapse${{ runner.os == 'Windows' && '.exe' || '' }}
         run: node --test test/*.test.mjs
+      - name: Test packages on a Dev Drive
+        if: runner.os == 'Windows'
+        working-directory: native/codelapse
+        shell: pwsh
+        env:
+          CODELAPSE_TEST_BIN: target/crash/debug/codelapse.exe
+          CODELAPSE_TEST_SHARING: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # It must have 50 GB, but only takes what is used.
+          @"
+          create vdisk file="$env:RUNNER_TEMP\dev.vhdx" maximum=60000 type=expandable
+          attach vdisk
+          convert gpt
+          create partition primary
+          assign letter=V
+          "@ | diskpart
+          Format-Volume -DriveLetter V -DevDrive -Confirm:$false
+          New-Item -ItemType Directory V:\test | Out-Null
+          $env:TEMP = $env:TMP = 'V:\test'
+          node --test test/packages.test.mjs
+          exit $LASTEXITCODE
       - name: Test the extension with it
         run: |
           npm ci

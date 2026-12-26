@@ -223,6 +223,11 @@ pub fn make_link(path: &str, target: &[u8]) -> Result<()> {
     Ok(sys::symlink(target, path)?)
 }
 
+/// Windows treats links to folders in another way.
+pub use {
+    make_link as make_folder_link, read_link as read_folder_link, remove as remove_folder_link,
+};
+
 /// sync_dir makes the new name permanent.
 pub fn rename(from: &str, to: &str, _sync: Sync) -> Result<()> {
     Ok(sys::rename(from, to)?)

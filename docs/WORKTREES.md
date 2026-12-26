@@ -3,7 +3,7 @@
 A worktree is a second folder of the same Git repository, on a branch of its own.
 Several people, or several AI agents, can work on one project that way without
 changing each other's files. `codelapse worktree` makes them faster than
-`git worktree add`, can bring `node_modules` along, and is careful when it removes
+`git worktree add`, brings `node_modules` along, and is careful when it removes
 one. Git registers them, so they are ordinary worktrees for every other tool.
 
 It needs Git 2.36 or newer. If you do not need a branch for each agent, or the project does
@@ -11,7 +11,7 @@ not use Git, [`codelapse copy`](../cli/README.md#several-agents-at-once) also br
 changes together again.
 
 ```sh
-codelapse worktree prepare --include node_modules   # once: keep one ready
+codelapse worktree prepare                          # once: keep one ready
 codelapse worktree add ../app-login feature/login   # takes the one that is ready
 codelapse worktree list --details                   # size, ignored files, and what is merged
 codelapse worktree remove ../app-login
@@ -29,12 +29,87 @@ In VS Code, the commands are **CodeLapse: New Worktree**, **Open Worktree**,
   part of the repository.
 - After `add`, the next spare is made in the background. For several agents at once,
   keep several ready: `prepare --count 4`. Each needs as much room as your files.
+- Installed packages come along by themselves. See
+  [Packages without installing them again](#packages-without-installing-them-again). Other
+  ignored files need `--include .env`, for example.
 - Ignored files can also be named in `.worktreeinclude`, which has the format of
   `.gitignore`. Only files that Git ignores are copied. Think before you add secrets
   such as `.env`.
 
 - Your project can have a command that runs in each new worktree, such as `npm ci`. See
   [Ports and a command for each new one](#ports-and-a-command-for-each-new-one).
+
+## Packages without installing them again
+
+Git ignores `node_modules` in most projects, so `git worktree add` leaves it out, and you
+have to install everything again. `codelapse worktree add` and `codelapse copy add` copy it.
+Git shows no changes, as it still ignores the folder.
+
+- Every `node_modules` that Git ignores and that is next to a `package.json` of your project
+  comes along, so all parts of a monorepo have theirs. Links between the parts lead to the
+  parts in the new folder.
+- Each worktree has files of its own. What you install or edit in one changes no other. Links
+  to one shared folder would save more room, but there `npm install` in one worktree changes
+  the packages of all.
+- On Btrfs, XFS, APFS and Dev Drives, the copies share their room until one changes. On ext4
+  and NTFS each takes its full room.
+- If the main folder has no `node_modules`, nothing is copied, and you install as usual.
+
+The answer says what happened in `packages`:
+
+```json
+"packages": { "copied": ["node_modules"], "upToDate": true }
+```
+
+`upToDate` is `false` if the branch asks for other packages than the main folder has, for
+example because its `package-lock.json` is another one. It is `null` if that is not known,
+as with Yarn and Bun. The program installs nothing by itself, because that uses the network
+and can run what is in the packages. Allow it once for the project:
+
+```sh
+codelapse setup "npm ci"
+```
+
+From then on, each new worktree and copy has the right packages, and `installed` in `setup` says how:
+
+| `installed`    | What was done                                                                     |
+| -------------- | --------------------------------------------------------------------------------- |
+| `"none"`       | Nothing. The copied packages are what the lock file asks for                       |
+| `"difference"` | Only the packages that differ, with `npm install --no-save`. Then all were compared |
+| `"all"`        | The command as it is, because the other two were not possible                      |
+
+- This is for `npm ci` and `npm install` at the start of the command. What comes after `&&`
+  always runs. Other package managers and other options run as they are. pnpm and Yarn find
+  out by themselves that packages are there.
+- If your project has a script that npm runs after an installation, such as `prepare`, then
+  `npm install` still runs for it.
+- Packages come as they are in the main folder. If you installed there without the scripts of
+  the packages (`--ignore-scripts`), those that need them are not built here either. To install
+  everything in a new folder, run `codelapse setup --run` in it.
+- With 20,248 files in `node_modules`, `worktree add` with the command `npm ci` took 0.3 seconds
+  for the same lock file and 2.0 for another one with a package more. With nothing copied it
+  took 8.2 (Linux, ext4, 4 cores, packages in npm's cache, medians of 3).
+
+Packages are left out, and `warnings` says so, if they are of no use there or not complete:
+
+- The branch names another version of Node.js in `.nvmrc` or `.node-version`, or uses another
+  package manager.
+- An installation is under way in the main folder, or was stopped. Run it again there.
+- Not all files can be read.
+
+Caches in `node_modules` (`.cache`, `.vite`, `.vite-temp`) stay where they are. Edits that you
+made in packages by hand come along.
+
+To leave packages out, use `--no-packages` with `add` or `prepare`, or turn it off for the project:
+
+```sh
+codelapse config set copyPackages false
+```
+
+**Not tested on Windows yet.** There, folders of packages have links that Windows calls
+junctions, as those of pnpm and npm workspaces. They are made again in the new folder. NTFS can also
+compress copied packages, which saved 44% of the room in a test of NTFS on Linux. This is off until it is tested
+on Windows. To try it, set the variable `CODELAPSE_COMPRESS_PACKAGES=1`.
 
 ## Clean up safely
 
@@ -67,8 +142,9 @@ codelapse worktree forget ../app-login       # delete it for good now
   files. Its commits stay too, also if they are in no branch.
 - To save room, what can surely be made again is not kept: files that are as in the commit,
   packages in `node_modules` and Python environments as they were installed, and folders
-  that a tool marks as a cache. After a restore, `missing` names them. Install them again.
-- Everything else is kept. If you edited a file inside `node_modules`, the folder stays.
+  that a tool marks as a cache. A restore copies packages from the main folder again. What it
+  does not bring back is in `missing`. Install that again.
+- Everything else is kept, also a file that you edited inside `node_modules`.
 - After 30 days the next `worktree` command deletes it. `list` shows what is kept, and until
   when, in `removed`.
 - `--no-backup` deletes the worktree at once. That cannot be undone.
@@ -83,7 +159,7 @@ too. The same folder gets the same port again if nothing else has it.
 Give the project a command, and it runs in each new worktree and copy:
 
 ```sh
-codelapse setup "npm ci"            # run this from now on
+codelapse setup "npm ci"            # run this from now on, if there is something to install
 codelapse setup                     # show it
 codelapse setup --run               # run it again, in the worktree you are in
 codelapse setup --off               # stop
@@ -132,7 +208,7 @@ the files, with one worker per core, and the gain is expected from the spare alo
 (`.git/index`), in `.git/codelapse`. To use one, Git registers an empty worktree, and
 the folder is renamed to take its place. A rename takes as long for ten files as for a
 million. If the branch has another commit, Git then writes only the files that
-differ. Included folders are compared with the originals first, by the size, times
+differ. Packages and included folders are compared with the originals first, by the size, times
 and number of every file, and copied again if anything was installed since.
 
 **Without a spare**, files are copied from the worktree you are in, on several
@@ -162,6 +238,7 @@ what is done about it.
 | **Git trusts a wrong list of files** and hides changes                                                                                                                      | The list has the state of the new files. Tests compare the result with what Git makes                                                                                                                               |
 | **A power cut** leaves empty files in a spare that is used much later                                                                                                       | On Linux and macOS, a spare is on the drive before it counts as ready. Not on Windows                                                                                                                               |
 | **Old packages** in a spare                                                                                                                                                 | Compared each time, see above                                                                                                                                                                                       |
+| **Half of an installation is copied** while npm is at work                                                                                                                  | Looks for what npm leaves while it works, compares again after copying, and then leaves all of it out                                                                                                               |
 | **Hooks, sparse checkouts, line endings, LFS and filters** are skipped                                                                                                      | `post-checkout` runs. Whatever changes how files are written is left to Git. A spare made under other rules, or files older than the rules, are not used                                                            |
 | **Snapshots of a project with a worktree inside it.** CodeLapse saved those files, and a restore deleted them                                                               | Fixed: another worktree is never saved, changed or deleted                                                                                                                                                          |
 
@@ -176,8 +253,9 @@ remove` keeps them.
   `.codelapse-removed`.
 - A Python environment knows the folder it was made in. It is copied with a warning;
   make it again. Other build folders may hold full paths too.
-- On Windows, folders with links in them, such as those of pnpm, cannot be included.
-  Run the installation in the new worktree.
+- On Windows, a folder with links to files in it cannot be included. Links to folders can.
+- Packages that were built for one version of Node.js do not work with another one. If you
+  change it without `.nvmrc` or `.node-version`, install again.
 - A worktree separates files only. Databases and global caches are shared, and ports are only
   separate if your server uses the one that the worktree has.
 - On Windows, a `post-checkout` hook runs with `GIT_DIR` set, which `git worktree add`
