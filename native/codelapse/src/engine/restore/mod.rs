@@ -105,7 +105,9 @@ pub fn restore(
         backup_id,
     };
     if journal.is_empty() {
-        store.set_current(current)?;
+        if current != *store.current() {
+            store.set_current(current)?;
+        }
         return Ok(result);
     }
     result.files = carry_out(store, &mut journal)?;

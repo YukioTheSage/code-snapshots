@@ -5,16 +5,26 @@ use crate::cli::call::{Call, Reply, Session};
 use crate::cli::command::{Command, Opt};
 use crate::cli::show;
 use crate::engine::bring::{Clash, Kept};
-use crate::engine::copies::{self, Brought, Outcome, Project, Seen, carry, check_name};
+use crate::engine::copies::spares::{Extras, Included, MOST};
+use crate::engine::copies::{
+    self, Brought, Outcome, Project, Seen, carry, check_name, has_link_above,
+};
 use crate::engine::{Config, Store};
 use crate::fs;
 use crate::git::find_repository;
 use crate::path::{base_name, is_full, is_safe, is_under, join, parent, shown};
+use crate::util::run_later;
 use crate::worktree;
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
+const INCLUDE: Opt = Opt::value(
+    "include",
+    "paths",
+    "Also copy these, which snapshots leave out, such as node_modules",
+)
+.short("i");
 const DRY_RUN: Opt = Opt::flag("dry-run", "Only show what would change");
 
 pub static COMMANDS: &[Command] = &[
@@ -35,12 +45,7 @@ pub static COMMANDS: &[Command] = &[
             "folder",
             "Where to put it (default: <project>-copies/<name>, next to the project)",
         ),
-        Opt::value(
-            "include",
-            "paths",
-            "Also copy these, which snapshots leave out, such as node_modules",
-        )
-        .short("i"),
+        INCLUDE,
     ]),
     Command::new(
         "copy list",
@@ -71,6 +76,24 @@ pub static COMMANDS: &[Command] = &[
     )
     .alias("rm")
     .options(&[Opt::flag("force", "Also when work in it would be lost").short("f")]),
+    Command::new(
+        "copy prepare",
+        "",
+        "Keep copies ready, so that the next ones take almost no time",
+        run_prepare,
+    )
+    .options(&[
+        Opt::value("count", "number", "How many; 0 stops it")
+            .short("c")
+            .default("1"),
+        INCLUDE,
+    ]),
+    Command::new(
+        "copy tidy",
+        "",
+        "Delete what stopped commands left, and make missing spare copies now",
+        run_tidy,
+    ),
 ];
 
 /// The settings of another folder. What the command was given counts there too.
@@ -102,17 +125,16 @@ fn named(call: &Call, project: &Project) -> Result<String> {
 fn run_add(call: &Call) -> Result<Reply> {
     let name = call.arg(0);
     check_name(name)?;
-    let mut project = open(call)?;
-    if let Some(here) = &project.here {
-        bail!(
-            "This folder is copy {here} itself. Run this in the project: {}",
-            shown(project.path())
-        );
-    }
+    let mut project = open_outside(call)?;
     let top = project.path().to_owned();
-    let include = include(call, project.store())?;
+    let mut include = include(call, project.store())?;
+    if include.is_empty() {
+        // Without the option, a copy gets what the spares have.
+        include = still_usable(&project, project.spares().wanted.include);
+    }
     let path = place(call, &top, name)?;
-    let copy = project.add(name, &path, call.text("from"))?;
+    let (copy, extras) = project.add(name, &path, call.text("from"))?;
+    let lacks_spares = project.lacks_spares();
     // Others can go on while the rest is copied.
     drop(project);
 
@@ -126,15 +148,23 @@ fn run_add(call: &Call) -> Result<Reply> {
             warnings.push(format!("Not copied: {file} ({err:#})"));
         }
     }
-    let included = add_included(&top, &path, &include, &mut warnings);
+    let from_spare = extras.is_some();
+    let included = add_included(&top, &path, &include, extras, &mut warnings);
     if let Err(err) = included {
         warnings.push(format!("Not all of --include was copied: {err:#}"));
+    }
+    if lacks_spares
+        && std::env::var_os("CODELAPSE_NO_BACKGROUND").is_none()
+        && let Err(err) = run_later(&top, &["copy", "tidy", "--silent"])
+    {
+        warnings.push(format!("The next spare copy was not started: {err}"));
     }
     let mut reply = Reply::new()
         .with("name", copy.name)
         .with("path", shown(&copy.path))
         .with("project", shown(&top))
         .with("from", copy.from)
+        .with("fromSpare", from_spare)
         .with("included", include);
     if !warnings.is_empty() {
         reply.set("warnings", warnings);
@@ -142,16 +172,30 @@ fn run_add(call: &Call) -> Result<Reply> {
     Ok(reply)
 }
 
+/// In a larger repository a copy would show up as new files there.
+fn folder_of_copies(top: &str) -> String {
+    let around = find_repository(top).map_or(top.to_owned(), |found| found.top);
+    format!("{around}-copies")
+}
+
+/// The project, for what cannot be done in a copy.
+fn open_outside(call: &Call) -> Result<Project> {
+    let project = open(call)?;
+    if let Some(here) = &project.here {
+        bail!(
+            "This folder is copy {here} itself. Run this in the project: {}",
+            shown(project.path())
+        );
+    }
+    Ok(project)
+}
+
 /// Where the copy goes. The folder above it is made, and links are followed, so that
 /// it is known by the same path from now on.
 fn place(call: &Call, top: &str, name: &str) -> Result<String> {
     let path = match call.text("path") {
         Some(typed) => call.session.typed_path(typed),
-        None => {
-            // In a larger repository the copy would show up as new files there.
-            let around = find_repository(top).map_or(top.to_owned(), |found| found.top);
-            join(&format!("{around}-copies"), name)
-        }
+        None => join(&folder_of_copies(top), name),
     };
     let path = path.trim_end_matches('/');
     let is_name = !matches!(base_name(path), "" | "." | "..");
@@ -172,18 +216,36 @@ fn place(call: &Call, top: &str, name: &str) -> Result<String> {
     Ok(place)
 }
 
+fn can_be_included(path: &str) -> bool {
+    is_safe(path) && !path.split('/').any(|name| name == ".snapshots")
+}
+
+fn is_in_snapshots(store: &Store, path: &str) -> bool {
+    let last = store.newest_full_snapshot();
+    last.is_some_and(|last| store.find_entry(&last.root, path).is_some())
+}
+
+/// What can still be included of what was named earlier.
+fn still_usable(project: &Project, mut include: Vec<String>) -> Vec<String> {
+    include.retain(|path| {
+        can_be_included(path)
+            && fs::exists(&join(project.path(), path))
+            && !is_in_snapshots(project.store(), path)
+    });
+    include
+}
+
 fn include(call: &Call, store: &Store) -> Result<Vec<String>> {
     let mut include = Vec::new();
     for typed in call.list("include") {
         let path = call.inside(&typed)?;
-        if !is_safe(&path) || path.split('/').any(|name| name == ".snapshots") {
+        if !can_be_included(&path) {
             bail!("Cannot include {typed}");
         }
         if !fs::exists(&join(&store.workspace, &path)) {
             bail!("Cannot include {path}: it does not exist");
         }
-        let last = store.newest_full_snapshot();
-        if last.is_some_and(|last| store.find_entry(&last.root, &path).is_some()) {
+        if is_in_snapshots(store, &path) {
             bail!("Cannot include {path}: snapshots have it, so the copy gets it anyway");
         }
         worktree::add_include(&mut include, &path);
@@ -191,18 +253,126 @@ fn include(call: &Call, store: &Store) -> Result<Vec<String>> {
     Ok(include)
 }
 
-fn add_included(top: &str, to: &str, include: &[String], warnings: &mut Vec<String>) -> Result<()> {
-    if include.is_empty() {
-        return Ok(());
+fn add_included(
+    top: &str,
+    to: &str,
+    include: &[String],
+    ready: Option<Extras>,
+    warnings: &mut Vec<String>,
+) -> Result<()> {
+    let extras = if include.is_empty() {
+        Vec::new()
+    } else {
+        worktree::look_at_all(top, include, to)?
+    };
+    let mut all = Vec::new();
+    for extra in &extras {
+        // What was made in advance is only right if nothing was installed or built since.
+        let is_moved = ready.as_ref().is_some_and(|ready| {
+            let mut included = ready.included.iter();
+            let is_same = included.any(|one| one.path == extra.path && one.print == extra.print);
+            is_same && move_into(&ready.folder, to, &extra.path)
+        });
+        if !is_moved {
+            all.push(extra);
+        }
     }
-    let extras = worktree::look_at_all(top, include, to)?;
-    let all: Vec<_> = extras.iter().collect();
+    if let Some(ready) = ready {
+        // It is in no snapshot, and only takes up room.
+        let _ = fs::remove_tree(&ready.folder);
+    }
     warnings.extend(worktree::copy_extras(top, to, &all)?);
     for extra in &extras {
         worktree::files::move_links(top, to, &extra.links)?;
     }
     warnings.extend(worktree::python_warning(&extras));
     Ok(())
+}
+
+fn move_into(from: &str, to: &str, path: &str) -> bool {
+    let place = join(to, path);
+    !fs::exists(&place)
+        && !has_link_above(to, path)
+        && fs::make_dirs(parent(&place)).is_ok()
+        && fs::rename_folder(&join(from, path), &place).is_ok()
+}
+
+// ---- spares ----
+
+fn run_prepare(call: &Call) -> Result<Reply> {
+    let count = call.number("count", 0)?.unwrap_or(1);
+    let mut project = open_outside(call)?;
+    let include = include(call, project.store())?;
+    project.want_spares(count, include)?;
+    let top = project.path().to_owned();
+    drop(project);
+    fill_up(call, &top)?;
+    Ok(Reply::new().with("spares", spares(&open(call)?)))
+}
+
+fn run_tidy(call: &Call) -> Result<Reply> {
+    let top = open(call)?.path().to_owned();
+    if let Err(err) = fill_up(call, &top) {
+        // It mostly runs where nobody sees what it says.
+        open(call)?.note_problem(format!("{err:#}"))?;
+        return Err(err);
+    }
+    Ok(Reply::new().with("spares", spares(&open(call)?)))
+}
+
+/// Makes the spares that are missing. Others can use the project meanwhile.
+fn fill_up(call: &Call, top: &str) -> Result<()> {
+    let config_of = |folder: &str| config_of(call, folder);
+    // Some can be used while this is at work, but it must not go on for ever.
+    for _ in 0..MOST * 2 {
+        let project = Project::open(top, &config_of)?;
+        let wanted = project.spares().wanted;
+        if wanted.count == 0 {
+            break;
+        }
+        let include = still_usable(&project, wanted.include);
+        drop(project);
+        let extras = worktree::look_at_all(top, &include, "")?;
+        let included: Vec<_> = extras
+            .iter()
+            .map(|extra| Included {
+                path: extra.path.clone(),
+                print: extra.print.clone(),
+            })
+            .collect();
+
+        let mut project = Project::open(top, &config_of)?;
+        let above = worktree::real_or_gone(&folder_of_copies(top))?;
+        fs::make_dirs(&above).with_context(|| format!("Cannot create {above}"))?;
+        let Some(mut spare) = project.start_spare(&above, &included)? else {
+            break;
+        };
+        drop(project);
+        spare.write()?;
+        if !extras.is_empty() {
+            let all: Vec<_> = extras.iter().collect();
+            let problems = worktree::copy_extras(top, &spare.extras_folder()?, &all)?;
+            if let Some(problem) = problems.first() {
+                bail!("{problem}");
+            }
+            spare.set_included(included);
+        }
+        Project::open(top, &config_of)?.finish_spare(spare)?;
+    }
+    Ok(())
+}
+
+fn spares(project: &Project) -> Value {
+    let count = project.spares();
+    let mut state = json!({
+        "ready": count.ready,
+        "wanted": count.wanted.count,
+        "included": count.wanted.include,
+    });
+    if !count.problem.is_empty() {
+        state["problem"] = count.problem.into();
+    }
+    state
 }
 
 // ---- list ----
@@ -229,7 +399,8 @@ fn run_list(call: &Call) -> Result<Reply> {
     Ok(Reply::new()
         .with("project", shown(project.path()))
         .with("copies", shown_all)
-        .with("changedInSeveral", overlaps))
+        .with("changedInSeveral", overlaps)
+        .with("spares", spares(&project)))
 }
 
 fn show_copy(seen: &Seen, here: Option<&str>) -> Value {

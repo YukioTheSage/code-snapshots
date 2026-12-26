@@ -139,6 +139,7 @@ finds the name of the pattern as a word.
 | `listWorktrees` | `worktree list` |  |
 | `mergeProjectCopy` | `copy merge` | name, dryRun |
 | `navigateSnapshot` | `snapshot navigate` | **direction** |
+| `prepareProjectCopies` | `copy prepare` | count, include |
 | `prepareWorktrees` | `worktree prepare` | count, include |
 | `prepareSearch` |  | snapshotIds |
 | `previewRestore` |  | **id**, selectedFiles |

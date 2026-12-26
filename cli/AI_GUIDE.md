@@ -166,6 +166,8 @@ a merge back, run `codelapse agent undo <snapshot.id>`.
 - A copy has no `.git`. Commit in the project after a merge, if the user wants a commit.
 - Ignored files are not copied or merged. `copy add <name> --include node_modules` copies
   them. Ask the user before you include secrets such as `.env`.
+- `codelapse copy prepare --count 3` keeps copies ready, so that `copy add` takes almost no
+  time. Each takes as much room as the files of the project, so ask the user first.
 - If each agent needs a branch of its own, use `codelapse worktree add ../app-login
   feature/login` instead, and `codelapse worktree remove ../app-login` when all is committed.
 

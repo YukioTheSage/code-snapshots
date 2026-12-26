@@ -22,7 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `codelapse copy` lets several AI agents work at once, each in a copy of the project, also
   without Git. `copy merge` brings the changes together line by line, and `copy update` puts
-  both versions into the copy where two changed the same lines. See
+  both versions into the copy where two changed the same lines. `copy prepare` keeps a copy
+  ready, so that the next one takes 23 instead of 177 ms for 10,000 files on Linux. See
   [Several agents at once](cli/README.md#several-agents-at-once).
 - `codelapse agent setup` saves every step of Claude Code, Codex, GitHub Copilot CLI and
   Cursor, also commands. `codelapse agent undo` takes back one step, or all since your last

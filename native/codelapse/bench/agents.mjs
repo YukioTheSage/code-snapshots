@@ -35,6 +35,8 @@ const [files, rounds, history] = ['files', 'rounds', 'history'].map((key) =>
   Number(values[key]),
 );
 
+// What runs on after a command would slow down the next one.
+const env = { ...process.env, CODELAPSE_NO_BACKGROUND: '1' };
 const nameOf = (i) => `pkg${i % 20}/src/m${i % 7}/file${i}.ts`;
 const textOf = (i, version = 0) => {
   const line = (_, n) => {
@@ -61,6 +63,8 @@ class Racer {
     const hooks = { Stop: [{ hooks: [{ type: 'command', command }] }] };
     fs.writeFileSync(settings, JSON.stringify({ hooks }));
     this.run('snapshot', 'create', 'first');
+    const help = spawnSync(this.bin, ['copy', '--help'], { encoding: 'utf8' });
+    this.canPrepare = help.stdout.includes('prepare');
   }
 
   write(i, version, dir = this.dir) {
@@ -71,7 +75,7 @@ class Racer {
 
   spawn(args, options = {}) {
     const started = performance.now();
-    const result = spawnSync(this.bin, args, { cwd: this.dir, ...options });
+    const result = spawnSync(this.bin, args, { cwd: this.dir, env, ...options });
     const ms = performance.now() - started;
     if (result.status !== 0 || (options.input && `${result.stderr}`)) {
       throw new Error(`${this.name} ${args}: ${result.stdout}${result.stderr}`);
@@ -172,6 +176,20 @@ function copies(round, racers) {
   }
   for (const racer of racers) {
     time('copy remove', racer, racer.run('copy', 'remove', 'one'));
+  }
+  // The project has moved on a little since the spare was made.
+  if (!racers.every((racer) => racer.canPrepare)) return;
+  for (const racer of racers) racer.run('copy', 'prepare');
+  version++;
+  for (const racer of racers) {
+    for (let i = 0; i < 10; i++) racer.write((i * 83 + round) % files, version);
+  }
+  for (const racer of racers) {
+    time('copy add, spare', racer, racer.run('copy', 'add', 'one'));
+  }
+  for (const racer of racers) {
+    racer.run('copy', 'remove', 'one');
+    racer.run('copy', 'prepare', '--count', '0');
   }
 }
 

@@ -50,6 +50,7 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `worktree.test.mjs`  | Worktrees, against what git makes, also when stopped midway       |
 | `agent.test.mjs`     | Steps of AI agents, their hooks, and undoing one step             |
 | `copy.test.mjs`      | Copies of a project, and bringing changes together                |
+| `spare.test.mjs`     | Copies made in advance, against others, also when stopped midway  |
 | `extension.test.mjs` | What is passed on to the extension, with a stand-in for it        |
 
 The Node CLI is still on npm (`npm install codelapse-cli@2.1.0`). With
@@ -60,7 +61,7 @@ compare the answers of both programs. Tests about files that cannot be
 read are skipped for root.
 
 `bench/race.mjs` races one or more builds of the program against git; how to run it is at its top.
-`bench/worktree.mjs` races worktrees against git.
+`bench/worktree.mjs` races worktrees and copies against git.
 `bench/agents.mjs` times the hooks of agents, undoing a step, and copies.
 `bench/commands.mjs` times everything else a program answers, with a long history.
 
@@ -199,6 +200,16 @@ for this when a workspace went back, and which merges and updates were undone, a
 delete the snapshots that say so. What was undone can come back later, so it stays in the
 list as `gone`. A merge or an update can only be undone while it still counts. A merge with a conflict changes nothing; an update keeps
 both versions, and until they are settled the copy can neither be merged nor updated.
+
+A spare (`engine/copies/spares.rs`) is a finished copy with a hidden name. `copy add` takes
+one, restores it to the files that the copy begins with, and renames it. So it does not
+matter how old the spare is, and what is wrong in it is put right. Files that were in its
+snapshot and are ignored by now are deleted first, as a restore would leave them. Until the
+rename it stays on the list as a spare or as an unfinished copy, and the next command goes on
+from there or deletes it. While one is made, the project is locked only at the start and at
+the end. The lock of its own store then shows that somebody is at work on it. What
+`--include` names is kept in `.snapshots/included` in the spare, where no scan looks, and is
+used only if it is still the same in the project.
 
 **Worktrees** (`worktree`). [docs/WORKTREES.md](../../docs/WORKTREES.md) says how they are
 made and what is done about the known dangers.
