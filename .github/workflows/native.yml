@@ -1,0 +1,57 @@
+name: Native program
+
+on:
+  pull_request:
+    paths:
+      - 'native/codelapse/**'
+      - 'src/engine.ts'
+      - 'src/snapshotManager.ts'
+      - '.github/workflows/native.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: '1.97.0'
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST_VERSION"
+      - name: Build
+        working-directory: native/codelapse
+        run: |
+          cargo build --locked --release
+          cargo build --locked --features crash-test --target-dir target/crash
+      - name: Check the code
+        working-directory: native/codelapse
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Test
+        working-directory: native/codelapse
+        env:
+          CODELAPSE_TEST_BIN: target/crash/debug/codelapse${{ runner.os == 'Windows' && '.exe' || '' }}
+        run: node --test test/*.test.mjs
+      - name: Test the extension with it
+        run: |
+          npm ci
+          npx jest --ci --forceExit src/__tests__/engine.test.ts

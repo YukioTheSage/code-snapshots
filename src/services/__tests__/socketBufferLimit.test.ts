@@ -1,5 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import { MAX_JSON_PAYLOAD_BYTES } from 'codelapse-core';
+import { MAX_JSON_PAYLOAD_BYTES } from '../../security/limits';
 import { CliConnectorService } from '../cliConnectorService';
 import * as vscode from 'vscode';
 

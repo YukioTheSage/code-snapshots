@@ -39,3 +39,10 @@ security-reports/*.csv
 # .git/info/exclude and a nested .gitignore, neither of which is versioned, so
 # a fresh clone would otherwise see the whole tree as untracked.
 .superpowers/
+# What cargo builds.
+native/codelapse/target/
+# Packages made by cli/pack.mjs.
+cli/out/
+# Packages made by native/vsix/pack.mjs, and the program while it makes them.
+native/vsix/out/
+/bin/

@@ -1,7 +1,4 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
-import * as fs from 'fs';
-import * as os from 'os';
-import * as path from 'path';
 import { CliConnectorService } from '../cliConnectorService';
 import { TerminalApiService } from '../terminalApiService';
 import * as vscode from 'vscode';
@@ -17,8 +14,8 @@ jest.mock('../resultManager');
 jest.mock('../qualityMetricsCalculator');
 
 describe('CliConnectorService config methods', () => {
-  let root: string;
   let service: CliConnectorService;
+  const askProgram = jest.fn();
 
   function dispatch(
     method: string,
@@ -31,15 +28,17 @@ describe('CliConnectorService config methods', () => {
     });
   }
 
-  beforeEach(() => {
-    root = fs.mkdtempSync(path.join(os.tmpdir(), 'codelapse-config-ipc-'));
-    (vscode.workspace as any).workspaceFolders = [{ uri: { fsPath: root } }];
-    // No explicitly-set VS Code values in this fixture.
+  function setInVsCode(values: Record<string, unknown>): void {
     (vscode.workspace as any).getConfiguration = jest.fn(() => ({
-      inspect: () => undefined,
+      inspect: (key: string) => ({ globalValue: values[key] }),
     }));
+  }
+
+  beforeEach(() => {
+    (vscode.workspace as any).workspaceFolders = [{ uri: { fsPath: '/ws' } }];
+    setInVsCode({});
     service = new CliConnectorService(
-      {} as TerminalApiService,
+      { askProgram } as unknown as TerminalApiService,
       {
         extension: { packageJSON: { version: '0.9.5' } },
         subscriptions: [],
@@ -47,51 +46,40 @@ describe('CliConnectorService config methods', () => {
     );
   });
 
-  afterEach(() => {
-    service.dispose();
-    fs.rmSync(root, { recursive: true, force: true });
+  afterEach(() => service.dispose());
+
+  it('lets the program answer', async () => {
+    askProgram.mockResolvedValue({ config: 7 });
+    const { success, result } = await dispatch('getConfig', {
+      key: 'maxSnapshots',
+    });
+    expect(success).toBe(true);
+    expect(result).toMatchObject({ config: 7, value: 7 });
+    await dispatch('exportConfig', { filePath: 'x.json' });
+    expect(askProgram).toHaveBeenLastCalledWith('exportConfig', {
+      filePath: 'x.json',
+    });
   });
 
-  it('sets and gets a shared config key over IPC', async () => {
-    const setResponse = await dispatch('setConfig', {
+  it('says when a VS Code setting wins', async () => {
+    setInVsCode({ maxSnapshots: 9 });
+    askProgram.mockResolvedValue({ config: 7, value: 7 });
+    expect(
+      (await dispatch('getConfig', { key: 'maxSnapshots' })).result,
+    ).toMatchObject({ config: 9, source: 'settings' });
+    const { result } = await dispatch('setConfig', {
       key: 'maxSnapshots',
       value: 7,
     });
-    expect(setResponse.success).toBe(true);
-    expect(setResponse.result.value).toBe(7);
-    expect(fs.existsSync(path.join(root, '.vscode', 'codelapse.json'))).toBe(
-      true,
-    );
-
-    const getResponse = await dispatch('getConfig', { key: 'maxSnapshots' });
-    expect(getResponse.success).toBe(true);
-    expect(getResponse.result.config).toBe(7);
-
-    const schemaResponse = await dispatch('getConfigSchema', {});
-    expect(schemaResponse.result.availableKeys).toContain('maxSnapshots');
-
-    const validateResponse = await dispatch('validateConfig', {});
-    expect(validateResponse.result.isValid).toBe(true);
+    expect(result.value).toBe(7);
+    expect(result.warning).toContain('is explicitly set to 9');
   });
 
-  it('exports and imports the shared config through IPC', async () => {
-    await dispatch('setConfig', { key: 'maxSnapshots', value: 9 });
-
-    const exportResponse = await dispatch('exportConfig', {
-      filePath: 'config-export.json',
-      format: 'json',
+  it('passes on what is wrong', async () => {
+    askProgram.mockRejectedValue(new Error('Unknown setting'));
+    expect(await dispatch('setConfig', { key: 'x', value: 1 })).toMatchObject({
+      success: false,
+      error: 'Unknown setting',
     });
-    expect(exportResponse.success).toBe(true);
-    expect(fs.existsSync(path.join(root, 'config-export.json'))).toBe(true);
-
-    await dispatch('setConfig', { key: 'maxSnapshots', value: 3 });
-    const importResponse = await dispatch('importConfig', {
-      filePath: 'config-export.json',
-      merge: true,
-    });
-    expect(importResponse.success).toBe(true);
-
-    const getResponse = await dispatch('getConfig', { key: 'maxSnapshots' });
-    expect(getResponse.result.config).toBe(9);
   });
 });
