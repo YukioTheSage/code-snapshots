@@ -65,7 +65,10 @@ With `codelapse agent setup claude`, CodeLapse saves every step of the agent by 
 Claude Code, Codex, GitHub Copilot CLI and Cursor.
 [Save every step](cli/README.md#save-every-step-of-an-agent) has the details.
 
-If several agents work at once, give each its own folder with `codelapse worktree add`.
+If several agents work at once, give each its own copy of the project with
+`codelapse copy add <name>`, and bring the work together with `codelapse copy merge <name>`.
+If two changed the same lines, you get both versions. It works without Git, on your computer
+only. See [Several agents at once](cli/README.md#several-agents-at-once).
 
 ## What else it does
 

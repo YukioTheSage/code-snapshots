@@ -49,6 +49,7 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `api.test.mjs`       | `api`, `batch`, `serve` and `watch`                               |
 | `worktree.test.mjs`  | Worktrees, against what git makes, also when stopped midway       |
 | `agent.test.mjs`     | Steps of AI agents, their hooks, and undoing one step             |
+| `copy.test.mjs`      | Copies of a project, and bringing changes together                |
 | `extension.test.mjs` | What is passed on to the extension, with a stand-in for it        |
 
 The Node CLI is still on npm (`npm install codelapse-cli@2.1.0`). With
@@ -176,6 +177,20 @@ one comes back. If it was edited since, the two changes are put together line by
 the same or neighbouring lines are a conflict. The files are written like a restore, with a
 backup and the journal, and the undo is saved as a step.
 
+**Copies for agents** (`engine/copies.rs`, `engine/bring.rs`). A copy is a folder with a
+store of its own. The packs of the project's store are hard links there, so that only the
+files are written. It is made under a hidden name and renamed when it is complete. The
+project has the list of its copies in `store/copies`, each copy names its project in
+`store/copy-of`, and both must agree before anything is read or deleted.
+
+For each copy the project knows the files that both had last. A merge or an update compares
+both sides with these and brings over what the other side changed. It is written like a
+restore and saved as a step. If it is undone, or its folder goes back to an older snapshot,
+what it brought is taken out of the files that both had last. Without this, the next merge
+would take the work of others for something that was deleted. `current` in the store notes
+for this when a workspace went back. A merge with a conflict changes nothing; an update keeps
+both versions, and until they are settled the copy can neither be merged nor updated.
+
 **Worktrees** (`worktree`). [docs/WORKTREES.md](../../docs/WORKTREES.md) says how they are
 made and what is done about the known dangers.
 
@@ -224,4 +239,5 @@ names and removes nothing.
   stop the program.
 - The hooks in Cursor itself, and of any agent on Windows and macOS. Claude Code 2.1.358,
   Codex 0.180.0 and Copilot CLI 1.0.129 were run on Linux, with a stand-in for the model.
+- Copies on Windows and macOS, and with real agents in them.
 - macOS. The code passes the compiler's checks for it, but has not run there.

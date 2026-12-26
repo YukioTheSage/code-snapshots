@@ -247,7 +247,10 @@ snapshot you can look at all it did, and take it back.
   `copilot` or `cursor`. Then you can
   [take back a single step](../cli/README.md#save-every-step-of-an-agent) and keep
   everything that came after it.
-- **Several agents at once:** give each a folder of its own with **CodeLapse: New
+- **Several agents at once:** give each a copy of the project with
+  `codelapse copy add <name>` in a terminal, and
+  [bring the work together](../cli/README.md#several-agents-at-once) with
+  `codelapse copy merge <name>`. If each needs a Git branch of its own, use **CodeLapse: New
   Worktree**.
 
 ## What is in a snapshot

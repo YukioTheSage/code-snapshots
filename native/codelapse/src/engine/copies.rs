@@ -619,6 +619,16 @@ impl Project {
         brought.clashes = plan.clashes;
         if is_refused {
             brought.outcome = Outcome::Refused;
+            if !for_show {
+                for list in [
+                    &mut brought.added,
+                    &mut brought.modified,
+                    &mut brought.deleted,
+                    &mut brought.merged,
+                ] {
+                    list.clear();
+                }
+            }
             return Ok(brought);
         }
         if for_show {
@@ -728,7 +738,7 @@ impl Project {
         if is_under(here, &copy.path) {
             bail!("You are inside {}. Go to another folder first", copy.path);
         }
-        if fs::exists(&copy.path) {
+        if fs::lstat(&copy.path).is_ok_and(|stat| stat.is_dir()) {
             // Closed again at once, as Windows does not rename a folder in use.
             drop(
                 copy.open(self.path(), config_of)

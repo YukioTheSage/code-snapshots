@@ -6,7 +6,9 @@ changing each other's files. `codelapse worktree` makes them faster than
 `git worktree add`, can bring `node_modules` along, and is careful when it removes
 one. Git registers them, so they are ordinary worktrees for every other tool.
 
-It needs Git 2.36 or newer.
+It needs Git 2.36 or newer. If you do not need a branch for each agent, or the project does
+not use Git, [`codelapse copy`](../cli/README.md#several-agents-at-once) also brings the
+changes together again.
 
 ```sh
 codelapse worktree prepare --include node_modules   # once: keep one ready

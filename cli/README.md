@@ -121,6 +121,44 @@ Good to know:
 
 `codelapse agent remove all` takes the hooks out again and leaves other hooks alone.
 
+### Several agents at once
+
+```sh
+codelapse copy add login            # a copy for one agent, in ../<project>-copies/login
+codelapse copy add search           # and one for another
+codelapse copy list                 # what was done in each, and files that several changed
+codelapse copy merge login          # bring the work into the project
+codelapse copy update search        # bring what is new in the project into a copy
+codelapse copy remove login         # refuses if work would be lost
+```
+
+Each copy is an ordinary folder with the files of a snapshot, so agents do not get in each
+other's way. Start one agent in each folder. This works without Git, and nothing leaves
+your computer.
+
+`merge` brings only what was changed in the copy, and keeps what was changed in the project
+meanwhile, also in the same file. If both changed the same or neighbouring lines, it changes
+nothing and names the files in `conflicts`. Then run `copy update`: it puts both versions
+into the copy, where you or the agent choose what counts. The project never gets a file with
+two versions in it.
+
+- In a text file the versions stand between `<<<<<<<` and `>>>>>>>`. Of another file, such as
+  a picture, the version of the project is put beside it, as `logo.from-project.png`. If one
+  side deleted the file, the other version stays in the copy.
+- A merge is saved as a step. `codelapse agent undo <id>` with `snapshot.id` from the answer
+  takes it back and keeps later edits.
+- A copy has no `.git`, so commit in the project after a merge. For a branch for each agent,
+  use [worktrees](#worktrees).
+- Ignored files, such as `node_modules` and `.env`, do not come along. Name them with
+  `--include node_modules,.env` if the agent needs them, and think before you add secrets.
+  Changes to ignored files are not merged.
+- `--from <snapshot>` begins with an older snapshot, and `--path <folder>` puts the copy
+  somewhere else. `merge` and `update` have `--dry-run`.
+- A merge puts lines together, but does not know what they mean. Run your tests after it.
+
+With 10,000 small files on Linux with 4 cores, making a copy took 127 ms, and merging 100
+changed files 146 ms (medians of 9). Copies have not been run on Windows and macOS yet.
+
 ## With Git
 
 ```sh

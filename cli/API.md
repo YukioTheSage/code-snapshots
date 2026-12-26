@@ -56,7 +56,7 @@ the current folder is used, as for all commands.
 
 | Commands | Without VS Code |
 | --- | --- |
-| `snapshot`, `files`, `filter`, `git`, `worktree`, `rules`, `config`, `store`, `diagnostics`, `utility` | Yes |
+| `snapshot`, `files`, `filter`, `git`, `worktree`, `copy`, `rules`, `config`, `store`, `diagnostics`, `utility` | Yes |
 | `status`, `watch`, `api`, `batch`, `serve`, `workspace info` | Yes |
 | `search`, `search-enhanced` | Yes, except with options that judge code, such as `--quality-min` or `--patterns` |
 | `analyze`, `chunk`, `workspace state`, `workspace files`, `diagnostics logs --follow` | No |
@@ -78,6 +78,7 @@ finds the name of the pattern as a word.
 | `analyzeChunk` |  | Answered by VS Code |
 | `analyzeFile` |  | Answered by VS Code |
 | `analyzeQuality` |  | Answered by VS Code |
+| `addProjectCopy` | `copy add` | **name**, from, path, include |
 | `autoSnapshotBeforeGitOperation` | `git auto-commit` | **operation**, description, includeUntracked |
 | `batchAnalyze` |  | Answered by VS Code |
 | `batchSearch` |  | Answered by VS Code |
@@ -133,13 +134,16 @@ finds the name of the pattern as a word.
 | `installGitHooks` | `git install-hooks` | upgrade |
 | `listBranches` | `git branches` |  |
 | `listChunks` |  | Answered by VS Code |
+| `listProjectCopies` | `copy list` |  |
 | `listSnapshotFiles` | `files list` | **snapshotId**, changedOnly, includeContent, pattern, sortBy, sortOrder |
 | `listWorktrees` | `worktree list` |  |
+| `mergeProjectCopy` | `copy merge` | name, dryRun |
 | `navigateSnapshot` | `snapshot navigate` | **direction** |
 | `prepareWorktrees` | `worktree prepare` | count, include |
 | `prepareSearch` |  | snapshotIds |
 | `previewRestore` |  | **id**, selectedFiles |
 | `removeAutoSnapshotRule` | `rules remove` | **ruleId** |
+| `removeProjectCopy` | `copy remove` | **name**, force |
 | `removeWorktree` | `worktree remove` | **path**, force |
 | `resetConfig` | `config reset` | key |
 | `restoreSnapshot` | `snapshot restore` | **id**, backup, selectedFiles |
@@ -158,6 +162,7 @@ finds the name of the pattern as a word.
 | `undoAgentStep` | `agent undo` | **id**, wholeTurn, dryRun, skipConflicts |
 | `uninstallGitHooks` | `git uninstall-hooks` |  |
 | `updateAutoSnapshotRule` | `rules update` | **ruleId**, pattern, intervalMinutes, description, tags, enabled |
+| `updateProjectCopy` | `copy update` | name, dryRun |
 | `updateSnapshotMetadata` | `snapshot edit` | **id**, description, tags, notes, taskReference, isFavorite |
 | `validateConfig` | `config validate` |  |
 | `validateSnapshot` | `utility validate` | **id** |

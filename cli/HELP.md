@@ -21,6 +21,7 @@ Groups, each with its own --help:
   filter, f                            Find snapshots and edit their details
   git, g                               Work with git
   worktree, wt                         Git worktrees that are ready at once
+  copy                                 Copies of the project in which agents work at the same time, merged when done
   agent                                Steps of AI agents: save each one, and undo one alone
   rules, r                             Rules for automatic snapshots
   config, cfg                          Settings
@@ -543,6 +544,62 @@ Options:
 Usage: codelapse worktree tidy
 
 Delete removed worktrees and make missing spares now
+```
+
+## copy
+
+### copy add
+
+```text
+Usage: codelapse copy add <name>
+
+Make a copy of the project, in which an agent can work alone
+
+Options:
+  --from <snapshot>          Begin with this snapshot (default: the files as they are now)
+  --path <folder>            Where to put it (default: <project>-copies/<name>, next to the project)
+  -i, --include <paths>      Also copy these, which snapshots leave out, such as node_modules
+```
+
+### copy list
+
+```text
+Usage: codelapse copy list
+
+List the copies, what was done in each, and which files several of them changed
+```
+
+### copy merge
+
+```text
+Usage: codelapse copy merge [name]
+
+Bring the work in a copy into the project, unless both changed the same lines
+
+Options:
+  --dry-run                  Only show what would change
+```
+
+### copy update
+
+```text
+Usage: codelapse copy update [name]
+
+Bring what is new in the project into a copy, with both versions where they clash
+
+Options:
+  --dry-run                  Only show what would change
+```
+
+### copy remove
+
+```text
+Usage: codelapse copy remove <name>
+
+Delete a copy, unless it has work that is not in the project
+
+Options:
+  -f, --force                Also when work in it would be lost
 ```
 
 ## agent
