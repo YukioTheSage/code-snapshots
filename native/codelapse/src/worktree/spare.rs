@@ -14,6 +14,7 @@
 //! spares/<id>/info.json
 //! building-<id>        one that is being made
 //! taken-<id>           one that is being used
+//! removed-<id>         a worktree that git is being told to forget
 //! trash/<id>           what is to be deleted
 //! ```
 //!
@@ -43,6 +44,9 @@ pub struct Settings {
 #[derive(Serialize, Deserialize, Default)]
 struct Info {
     commit: String,
+    /// See Settings::rules.
+    #[serde(default)]
+    rules: String,
     include: Vec<Included>,
 }
 
@@ -99,21 +103,57 @@ pub fn problem(repo: &Repo) -> String {
 }
 
 /// A place that nothing uses, for something that is to be deleted.
-pub fn trash_place(repo: &Repo) -> Result<String> {
+fn trash_place(repo: &Repo) -> Result<String> {
     let trash = join(&repo.home, "trash");
     fs::make_dirs(&trash).with_context(|| format!("Cannot create {trash}"))?;
     Ok(join(&trash, &random_hex::<8>()))
 }
 
-fn throw_away(repo: &Repo, path: &str) -> Result<()> {
+/// Moves a folder. One that nobody may write to cannot be moved to another
+/// place either, so that is changed.
+pub fn rename_folder(from: &str, to: &str) -> fs::Result<()> {
+    match fs::rename(from, to, Sync::None) {
+        Err(fs::Error::Denied) if cfg!(unix) => {
+            let found = fs::lstat(from)?;
+            if !found.is_dir() || found.mode & 0o200 != 0 {
+                return Err(fs::Error::Denied);
+            }
+            fs::set_mode(from, found.mode | 0o700)?;
+            fs::rename(from, to, Sync::None).inspect_err(|_| {
+                let _ = fs::set_mode(from, found.mode);
+            })
+        }
+        other => other,
+    }
+}
+
+pub fn throw_away(repo: &Repo, path: &str) -> Result<()> {
     if fs::exists(path) {
         let trash = trash_place(repo)?;
-        fs::rename(path, &trash, Sync::None).with_context(|| format!("Cannot move {path}"))?;
+        rename_folder(path, &trash).with_context(|| format!("Cannot move {path}"))?;
     }
     Ok(())
 }
 
 // ---- Using one ----
+
+/// Whether two commits have other rules for how files are written. Git writes
+/// only the files that differ, so the others would keep the old line endings.
+fn other_rules(repo: &Repo, a: &str, b: &str) -> bool {
+    let args = [
+        "diff-tree",
+        "-r",
+        "--name-only",
+        "--no-renames",
+        "-z",
+        a,
+        b,
+        "--",
+        ":(top,glob)**/.gitattributes",
+    ];
+    // Without an answer, the old commit may be gone.
+    !repo.git(&args).run().is_ok_and(|answer| answer.is_empty())
+}
 
 /// Takes a spare, best one of the same commit. The caller holds the lock.
 pub fn take(repo: &Repo, commit: &str) -> Result<Option<Spare>> {
@@ -126,7 +166,12 @@ pub fn take(repo: &Repo, commit: &str) -> Result<Option<Spare>> {
         })
         .collect();
     found.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
-    for (_, name, info) in found {
+    let mut unfit = String::new();
+    for (is_other, name, info) in found {
+        if is_other && (info.commit == unfit || other_rules(repo, &info.commit, commit)) {
+            unfit = info.commit;
+            continue;
+        }
         let taken = join(&repo.home, &format!("taken-{name}"));
         // On Windows it can be in use, for example by a virus scanner.
         if fs::rename(&join(&dir, &name), &taken, Sync::None).is_ok() {
@@ -138,6 +183,11 @@ pub fn take(repo: &Repo, commit: &str) -> Result<Option<Spare>> {
 }
 
 impl Spare {
+    /// Whether its files were written the way they would be now.
+    pub fn has_rules(&self, rules: &str) -> bool {
+        self.info.rules == rules
+    }
+
     pub fn give_back(&self, repo: &Repo) {
         if let Some((_, name)) = self.dir.rsplit_once("taken-") {
             let _ = fs::rename(&self.dir, &join(&spares(repo), name), Sync::None);
@@ -187,6 +237,10 @@ impl Spare {
 /// that file.
 fn swap(files: &str, path: &str) -> Result<bool> {
     let (link, moved) = (join(path, ".git"), join(files, ".git"));
+    // The user may have made the folder, and let nobody else look into it.
+    let mode = fs::lstat(path).map(|stat| stat.mode);
+    mode.and_then(|mode| fs::set_mode(files, mode))
+        .with_context(|| format!("Cannot look at {path}"))?;
     match fs::rename(&link, &moved, Sync::None) {
         Err(fs::Error::CrossDevice) => return Ok(false),
         other => other.context("Cannot move .git")?,
@@ -203,6 +257,9 @@ fn swap(files: &str, path: &str) -> Result<bool> {
         fs::rename(&join(files, &name), &join(path, &name), Sync::None)
             .with_context(|| format!("Cannot move {name} to {path}"))?;
     }
+    if !fs::list(files).is_ok_and(|left| left.is_empty()) {
+        bail!("Cannot move everything to {path}");
+    }
     Ok(true)
 }
 
@@ -213,9 +270,12 @@ pub fn prepare(repo: &Repo, count: usize, include: Vec<String>) -> Result<usize>
     if count > MOST {
         bail!("At most {MOST} spare worktrees can be kept ready");
     }
+    let mut wanted = Vec::new();
     for path in &include {
         super::check_include(repo, path)?;
+        super::add_include(&mut wanted, path);
     }
+    let include = wanted;
     let _lock = repo
         .lock("prepare.lock", Duration::from_secs(600))?
         .context("Another command is still preparing worktrees")?;
@@ -274,7 +334,11 @@ fn clean(repo: &Repo) -> Result<()> {
         // Nobody is using a spare while this has the lock.
         let _lock = repo.lock_worktrees()?;
         for name in names(&repo.home) {
-            if name.starts_with("taken-") || name.starts_with("building-") {
+            let is_left = |start: &&str| name.starts_with(start);
+            if ["taken-", "building-", "removed-", "t-"]
+                .iter()
+                .any(is_left)
+            {
                 throw_away(repo, &join(&repo.home, &name))?;
             }
         }
@@ -307,11 +371,13 @@ fn fill_up(repo: &Repo) -> Result<()> {
     // What was installed or committed since shows here.
     let commit = source.head()?;
     let extras = extras_of(&source, &settings)?;
+    let rules = super::Settings::ask(&source).answer().rules(&source);
     for name in names(&spares(repo)) {
         let dir = join(&spares(repo), &name);
         let info: Option<Info> = read_json(&join(&dir, "info.json"));
         let is_fresh = info.is_some_and(|info| {
             info.commit == commit
+                && info.rules == rules
                 && info.include.len() == extras.len()
                 && extras.iter().all(|extra| {
                     let same = |had: &Included| had.path == extra.path && had.print == extra.print;
@@ -332,7 +398,7 @@ fn fill_up(repo: &Repo) -> Result<()> {
 }
 
 fn extras_of(source: &Repo, settings: &Settings) -> Result<Vec<Extra>> {
-    let mut include = settings.include.clone();
+    let mut include = source.usable(settings.include.clone())?;
     super::add_listed(source, &mut include)?;
     look_at_all(source, &include, "")
 }
@@ -360,10 +426,14 @@ fn build(repo: &Repo, source: &Repo, commit: &str, settings: &Settings) -> Resul
         });
         let info = Info {
             commit: commit.to_owned(),
+            rules: git_settings.rules(source),
             include: include.collect(),
         };
         write_json(&join(&dir, "info.json"), &info)?;
         fs::make_dirs(&spares(repo)).context("Cannot create the folder for spares")?;
+        // It can be used long after a power cut, when nobody would think that
+        // files are empty because they never reached the drive.
+        let _ = fs::sync_all(&repo.home);
         crash_point();
         fs::rename(&dir, &join(&spares(repo), &name), Sync::None)
             .context("Cannot finish the spare worktree")
@@ -380,20 +450,26 @@ pub fn tidy_later(repo: &Repo) {
     if !has_work || std::env::var_os("CODELAPSE_NO_BACKGROUND").is_some() {
         return;
     }
+    // Windows removes no folder that a program was started in. From the .git
+    // folder, the main worktree is found, unless there is none.
+    let same = Repo::find(&repo.common).is_ok_and(|found| found.common == repo.common);
+    let folder = if same { &repo.common } else { &repo.top };
     let started = std::env::current_exe().and_then(|program| {
         let mut command = Command::new(program);
         command
             .args(["worktree", "tidy", "--silent"])
-            .current_dir(&repo.top)
+            .current_dir(folder)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
         fs::detach(&mut command);
         command.spawn()
     });
-    if let Err(err) = started {
-        warn(format!(
+    match started {
+        // This program may go on for long, and then has to take note of the end.
+        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
+        Err(err) => warn(format!(
             "Warning: the next spare worktree was not started: {err}"
-        ));
+        )),
     }
 }

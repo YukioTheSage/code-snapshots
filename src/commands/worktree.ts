@@ -41,9 +41,23 @@ export function registerWorktreeCommands(deps: CommandDependencies): void {
   });
 }
 
-/** Next to the main worktree, so that no search or snapshot of it is in the way. */
-export function worktreePath(main: string, branch: string): string {
-  return path.join(`${main}.worktrees`, branch.replace(/\//g, '-'));
+/**
+ * Next to the main worktree, so that no search or snapshot of it is in the way.
+ * The branches a/b and a-b would have the same folder, so one gets a number.
+ */
+export function worktreePath(
+  main: string,
+  branch: string,
+  taken: string[] = [],
+): string {
+  const wanted = path.join(`${main}.worktrees`, branch.replace(/\//g, '-'));
+  // Many drives take A and a for the same name.
+  const used = new Set(taken.map((folder) => folder.toLowerCase()));
+  let free = wanted;
+  for (let i = 2; used.has(free.toLowerCase()); i++) {
+    free = `${wanted}-${i}`;
+  }
+  return free;
 }
 
 async function newWorktree({ snapshotManager }: Deps): Promise<void> {
@@ -67,7 +81,11 @@ async function newWorktree({ snapshotManager }: Deps): Promise<void> {
     path: string;
     warnings?: string[];
   }>('createWorktree', {
-    path: worktreePath(worktrees[0].path, branch),
+    path: worktreePath(
+      worktrees[0].path,
+      branch,
+      worktrees.map((worktree) => worktree.path),
+    ),
     branch,
   });
   const choice = await (made.warnings

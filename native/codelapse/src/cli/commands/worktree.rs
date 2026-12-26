@@ -3,9 +3,10 @@
 use crate::cli::call::{Call, Reply};
 use crate::cli::command::{Command, Opt};
 use crate::fs;
+use crate::git::check_branch_name;
 use crate::path::{base_name, join, shown};
 use crate::worktree::{self, Repo, Wish, spare};
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
 const INCLUDE: Opt = Opt::value(
@@ -60,21 +61,26 @@ pub static COMMANDS: &[Command] = &[
     ),
 ];
 
-fn include(call: &Call) -> Result<Vec<String>> {
-    call.list("include")
-        .iter()
-        .map(|typed| call.inside(typed))
-        .collect()
+/// The project can be a part of the worktree. A path is one in the folder the
+/// command runs in, or else one in the project.
+fn include(call: &Call, repo: &Repo) -> Result<Vec<String>> {
+    let find = |typed: &String| {
+        let here = repo.typed(&call.session.folder, typed);
+        match here {
+            Ok(path) if fs::exists(&join(&repo.top, &path)) => Ok(path),
+            _ => repo.typed(call.workspace(), typed),
+        }
+    };
+    call.list("include").iter().map(find).collect()
 }
 
 /// Without the option, a worktree gets what the spares have.
 fn wanted(call: &Call, repo: &Repo) -> Result<Vec<String>> {
     if call.has("include") {
-        return include(call);
+        return include(call, repo);
     }
     let prepared = spare::settings(repo).map_or(Vec::new(), |settings| settings.include);
-    let is_there = |path: &String| fs::exists(&join(&repo.top, path));
-    Ok(prepared.into_iter().filter(is_there).collect())
+    repo.usable(prepared)
 }
 
 fn run_add(call: &Call) -> Result<Reply> {
@@ -85,6 +91,11 @@ fn run_add(call: &Call) -> Result<Reply> {
     let detach = call.has("detach");
     let branch = Some(call.arg(1)).filter(|name| !name.is_empty());
     let branch = branch.or_else(|| (!detach).then(|| base_name(&path)));
+    if let Some(name) = branch.filter(|_| call.arg(1).is_empty()) {
+        check_branch_name(name).context(
+            "The name of the folder cannot be that of a branch. Name one after the path, or use --detach",
+        )?;
+    }
     let wish = Wish {
         branch,
         from: call.text("from"),
@@ -167,7 +178,7 @@ fn run_remove(call: &Call) -> Result<Reply> {
 fn run_prepare(call: &Call) -> Result<Reply> {
     let repo = Repo::find(call.workspace())?;
     let count = call.number("count", 0)?.unwrap_or(1);
-    spare::prepare(&repo, count, include(call)?)?;
+    spare::prepare(&repo, count, include(call, &repo)?)?;
     Ok(Reply::new().with("spares", spares(&repo)))
 }
 

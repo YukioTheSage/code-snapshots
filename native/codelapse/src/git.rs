@@ -226,7 +226,7 @@ pub struct Git<'a> {
 }
 
 /// What git tells the programs it starts, such as hooks, about where they are.
-const PLACE: [&str; 7] = [
+pub const PLACE: [&str; 7] = [
     "GIT_COMMON_DIR",
     "GIT_DIR",
     "GIT_INDEX_FILE",
@@ -272,7 +272,12 @@ impl<'a> Git<'a> {
 
     /// Does not wait, so that several questions can be asked at once.
     pub fn start(self) -> Running {
-        let name = self.args[0].to_owned();
+        // Settings for this one command come first.
+        let mut words = self
+            .args
+            .iter()
+            .filter(|arg| !arg.contains('=') && **arg != "-c");
+        let name = words.next().unwrap_or(&"").to_string();
         let git = find_git().unwrap_or_default();
         let real = ONLY_READS
             .contains(&self.args[0])

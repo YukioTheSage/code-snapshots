@@ -52,10 +52,24 @@ impl Folder {
     }
 }
 
-/// Everything git's list has, apart from what is left out.
+/// Everything git's list has, apart from what is left out, and files that are
+/// older than the rules for them. Git does not write a file again when rules
+/// for line endings or filters change, but a new worktree has the new ones.
+/// all_rules is when the rules for all files changed, in seconds.
 #[cfg(unix)]
-pub fn tracked(index: &super::index::Index, leave_out: &[&str]) -> Folder {
+pub fn tracked(index: &super::index::Index, leave_out: &[&str], all_rules: u32) -> Folder {
     use super::index::EntryKind;
+    /// Files that are written together are not in order.
+    const TOGETHER: u32 = 2;
+    let mut rules: hashbrown::HashMap<&str, u32> = hashbrown::HashMap::new();
+    rules.insert("", all_rules);
+    for entry in &index.entries {
+        let path = index.path(entry);
+        if path.ends_with(".gitattributes") && base_name(path) == ".gitattributes" {
+            let changed = rules.entry(parent(path)).or_default();
+            *changed = (*changed).max(entry.stat.mtime[0]);
+        }
+    }
     let leave_out: hashbrown::HashSet<&str> = leave_out.iter().copied().collect();
     let mut top = Folder::default();
     let entries = index.entries.iter().enumerate();
@@ -68,6 +82,12 @@ pub fn tracked(index: &super::index::Index, leave_out: &[&str]) -> Folder {
     while let Some((_, first)) = entries.peek() {
         let dir = parent(index.path(first));
         let folder = top.inside(dir);
+        let mut above = Some(dir);
+        let mut changed = 0;
+        while let Some(dir) = above {
+            changed = changed.max(rules.get(dir).copied().unwrap_or(0));
+            above = (!dir.is_empty()).then(|| parent(dir));
+        }
         while let Some((number, entry)) =
             entries.next_if(|(_, entry)| parent(index.path(entry)) == dir)
         {
@@ -75,6 +95,9 @@ pub fn tracked(index: &super::index::Index, leave_out: &[&str]) -> Folder {
             if entry.kind == EntryKind::Submodule {
                 // Git makes an empty folder for it.
                 folder.folders.entry(name).or_default();
+                continue;
+            }
+            if entry.stat.mtime[0].saturating_add(TOGETHER) < changed {
                 continue;
             }
             folder.files.push(File {

@@ -64,6 +64,16 @@ describe('worktree commands', () => {
     );
   });
 
+  it('gives two branches with alike names a folder each', () => {
+    const taken = ['/code/app', worktreePath('/code/app', 'a-b')];
+    expect(worktreePath('/code/app', 'A/b', taken)).toBe(
+      path.join('/code/app.worktrees', 'A-b-2'),
+    );
+    expect(worktreePath('/code/app', 'c', taken)).toBe(
+      path.join('/code/app.worktrees', 'c'),
+    );
+  });
+
   it('asks before work is lost, and never offers the open one', async () => {
     const removeWorktree = ({ force }: { force: boolean }) => {
       if (!force) {

@@ -385,7 +385,7 @@ check('a Python environment is copied with a warning', (w) => {
 check('what cannot be included', (w) => {
   assert.match(fails(w, 'add', '../new', '--include', 'src'), /git tracks/);
   assert.match(fails(w, 'add', '../new', '--include', 'gone'), /not exist/);
-  assert.match(fails(w, 'add', '../new', '--include', '../x'), /not inside/);
+  assert.match(fails(w, 'add', '../new', '--include', '../x'), /inside/);
   assert.match(
     fails(w, 'add', '../new', '--include', '.git'),
     /Cannot include/,
@@ -613,6 +613,275 @@ check('one whose folder is gone can be removed', (w) => {
   assert.equal(w.wt('list').worktrees[1].missing, true);
   w.wt('remove', '../new');
   assert.equal(w.wt('list').worktrees.length, 1);
+});
+
+// ---- Found in an audit ----
+
+const text = (w, name, file) => fs.readFileSync(w.at(name, file), 'utf8');
+
+both('new rules for line endings reach old files', (w, add, prepare) => {
+  w.write('lines.txt', 'one\ntwo\n');
+  w.git('add', '-A');
+  w.git('commit', '-qm', 'two');
+  settle(w);
+  prepare();
+  // Git leaves the files that are there as they are.
+  w.write('.gitattributes', '*.txt text eol=crlf\n');
+  w.git('add', '-A');
+  w.git('commit', '-qm', 'three');
+  w.wt('add', '../new', '--detach');
+  assert.equal(text(w, 'new', 'lines.txt'), 'one\r\ntwo\r\n');
+  sameAsGit(w, 'new');
+});
+
+for (const [name, change] of [
+  ['core.autocrlf', (w) => w.git('config', 'core.autocrlf', 'true')],
+  [
+    'core.eol',
+    (w) => {
+      w.write('.gitattributes', '*.txt text\n');
+      w.git('add', '-A');
+      w.git('commit', '-qm', 'two');
+      settle(w);
+      w.git('config', 'core.eol', 'crlf');
+    },
+  ],
+  [
+    'info/attributes',
+    (w) => w.write('.git/info/attributes', '*.txt text eol=crlf\n'),
+  ],
+]) {
+  check(`a change of ${name} reaches old files`, (w) => {
+    w.wt('prepare');
+    change(w);
+    w.wt('add', '../new');
+    assert.equal(text(w, 'new', 'a.txt'), 'a\r\n');
+    sameAsGit(w, 'new');
+    w.wt('tidy');
+    assert.equal(w.wt('add', '../spare').fromSpare, true);
+    sameAsGit(w, 'spare');
+  });
+}
+
+check('a spare is not used for other sparse settings', (w) => {
+  w.wt('prepare');
+  w.git('sparse-checkout', 'set', 'many');
+  assert.equal(w.wt('add', '../few').fromSpare, false);
+  sameAsGit(w, 'few');
+  w.wt('tidy');
+  assert.equal(w.wt('add', '../few2').fromSpare, true);
+  sameAsGit(w, 'few2');
+  w.wt('tidy');
+  w.git('sparse-checkout', 'disable');
+  assert.equal(w.wt('add', '../all').fromSpare, false);
+  sameAsGit(w, 'all');
+});
+
+check('included paths are those of the project in a subfolder', (w) => {
+  w.write('node_modules/top.js', 'top');
+  w.write('app/package.json', '{}');
+  w.write('app/node_modules/app.js', 'app');
+  w.git('add', '-A');
+  w.git('commit', '-qm', 'two');
+  const main = w.dir;
+  w.dir = path.join(main, 'app');
+  const include = ['--include', 'node_modules'];
+  assert.deepEqual(w.wt('add', '../../new', ...include).included, [
+    'app/node_modules',
+  ]);
+  assert.equal(text(w, 'new', 'app/node_modules/app.js'), 'app');
+  assert.ok(!fs.existsSync(w.at('new', 'node_modules')));
+  w.wt('prepare', '--include', 'node_modules,../node_modules');
+  const { included, fromSpare } = w.wt('add', '../../both');
+  assert.ok(fromSpare);
+  assert.deepEqual(included, ['app/node_modules', 'node_modules']);
+  assert.equal(text(w, 'both', 'node_modules/top.js'), 'top');
+  // Also from a folder that is no project of its own.
+  w.dir = path.join(main, 'src');
+  w.write('build.log', 'x');
+  assert.deepEqual(
+    w.wt('add', '../../third', '--include', 'build.log').included,
+    ['src/build.log'],
+  );
+  assert.match(fails(w, 'add', '../../no', '--include', '../../x'), /inside/);
+});
+
+check('a path that is named twice is copied once', (w) => {
+  w.write('node_modules/x/one.js', '1');
+  w.write('.worktreeinclude', 'node_modules/x\nnode_modules\n');
+  const twice = ['--include', 'node_modules/x,node_modules'];
+  const { included, warnings } = w.wt('add', '../new', ...twice);
+  assert.deepEqual([included, warnings], [['node_modules'], undefined]);
+  assert.equal(w.wt('prepare', ...twice).spares.ready, 1);
+});
+
+check('a prepared path that git tracks by now is left to git', (w) => {
+  w.write('node_modules/x.js', 'x');
+  w.wt('prepare', '--include', 'node_modules');
+  w.git('add', '-f', 'node_modules');
+  w.git('commit', '-qm', 'two');
+  assert.deepEqual(w.wt('add', '../new').included, []);
+  sameAsGit(w, 'new');
+  assert.equal(w.wt('tidy').spares.ready, 1);
+  assert.equal(w.wt('add', '../next').fromSpare, true);
+  sameAsGit(w, 'next');
+});
+
+check('an included file that changed does not stop the tidying', (w) => {
+  w.write('.env', '1');
+  w.wt('prepare', '--include', '.env');
+  w.write('.env', '22');
+  w.wt('add', '../new');
+  assert.equal(text(w, 'new', '.env'), '22');
+  assert.equal(w.wt('tidy').spares.ready, 1);
+  assert.deepEqual(fs.readdirSync(w.path('.git/codelapse/trash')), []);
+});
+
+test(
+  'folders that nobody may write to can be replaced and removed',
+  { skip: windows },
+  (t) => {
+    const w = repository(t);
+    const close = (mode) => fs.chmodSync(w.path('node_modules'), mode);
+    w.write('node_modules/x.js', 'x');
+    close(0o555);
+    w.wt('prepare', '--include', 'node_modules');
+    close(0o755);
+    w.write('node_modules/y.js', 'y');
+    close(0o555);
+    assert.equal(w.wt('add', '../new').fromSpare, true);
+    assert.equal(text(w, 'new', 'node_modules/y.js'), 'y');
+    w.wt('remove', '../new');
+    w.wt('tidy');
+    assert.deepEqual(fs.readdirSync(w.path('.git/codelapse/trash')), []);
+    close(0o755);
+  },
+);
+
+test(
+  'a folder that was there keeps its permissions',
+  { skip: windows },
+  (t) => {
+    const w = repository(t);
+    w.wt('prepare');
+    fs.mkdirSync(w.at('new'), { mode: 0o700 });
+    assert.equal(w.wt('add', '../new').fromSpare, true);
+    assert.equal(fs.statSync(w.at('new')).mode & 0o777, 0o700);
+  },
+);
+
+test('those that come too late leave no branch', async (t) => {
+  const w = repository(t);
+  const all = await Promise.all(
+    [0, 1, 2, 3].map((i) => w.start(['worktree', 'add', '../same', `b${i}`])),
+  );
+  assert.equal(all.filter(({ out }) => out.success).length, 1);
+  assert.equal(w.git('branch', '--list', 'b*').trim().split('\n').length, 1);
+});
+
+check('a folder that is gone but still registered', (w) => {
+  w.wt('add', '../new');
+  fs.rmSync(w.at('new'), { recursive: true });
+  assert.match(fails(w, 'add', '../new', 'other'), /worktree remove/);
+  assert.equal(w.git('branch', '--list', 'other'), '');
+  w.git('worktree', 'lock', w.at('new'));
+  assert.equal(w.wt('list').worktrees[1].missing, true);
+});
+
+check('nothing of a branch from the server stays after a failure', (w) => {
+  w.git('checkout', '-q', '-b', 'theirs');
+  w.write('only-here.txt', 'broken content\n');
+  w.git('add', '-A');
+  w.git('commit', '-qm', 'two');
+  const hash = w.git('rev-parse', 'HEAD:only-here.txt').trim();
+  w.git('checkout', '-q', 'main');
+  w.git('update-ref', 'refs/remotes/origin/theirs', 'theirs');
+  w.git('branch', '-qD', 'theirs');
+  w.git('remote', 'add', 'origin', w.at('nowhere'));
+  fs.rmSync(w.path(`.git/objects/${hash.slice(0, 2)}/${hash.slice(2)}`), {
+    force: true,
+  });
+  const before = w.read('.git/config');
+  assert.match(fails(w, 'add', '../new', 'theirs'), /could not write/);
+  assert.equal(w.git('branch', '--list', 'theirs'), '');
+  assert.equal(w.read('.git/config'), before);
+});
+
+check('hidden edits count as work', (w) => {
+  w.wt('add', '../new');
+  const at = w.at('new');
+  const file = path.join(at, 'a.txt');
+  for (const mark of ['skip-worktree', 'assume-unchanged']) {
+    w.gitIn(at, 'update-index', `--${mark}`, 'a.txt');
+    fs.writeFileSync(file, 'mine');
+    assert.match(fails(w, 'remove', '../new'), /not committed: a.txt/);
+    fs.writeFileSync(file, 'a\n');
+    w.gitIn(at, 'update-index', `--no-${mark}`, 'a.txt');
+  }
+  w.gitIn(at, 'update-index', '--skip-worktree', 'a.txt');
+  w.wt('remove', '../new');
+});
+
+check('snapshots are found wherever they are', (w) => {
+  w.write('.gitignore', '.snapshots\nsaved\n.vscode\n');
+  w.write('app/package.json', '{}');
+  w.git('add', '-A');
+  w.git('commit', '-qm', 'two');
+  const main = w.dir;
+  const inside = (folder, prepare = () => {}) => {
+    w.wt('add', '../new', '--detach');
+    w.dir = w.at('new', folder);
+    prepare();
+    w.create();
+    w.dir = main;
+    assert.match(fails(w, 'remove', '../new'), /snapshots of its own/);
+    w.wt('remove', '../new', '--force');
+  };
+  inside('app');
+  inside('', () => w.ok('config', 'set', 'snapshotLocation', 'saved'));
+  w.wt('add', '../new', '--detach');
+  fs.mkdirSync(w.at('new', '.snapshots'));
+  fs.writeFileSync(w.at('new', '.snapshots/index.json'), '{}');
+  assert.match(fails(w, 'remove', '../new'), /snapshots of its own/);
+});
+
+check('another folder in the place of a worktree is never deleted', (w) => {
+  w.wt('add', '../new');
+  fs.renameSync(w.at('new'), w.at('moved'));
+  fs.mkdirSync(w.at('new'));
+  fs.writeFileSync(w.at('new', 'precious'), 'mine');
+  assert.match(fails(w, 'remove', '../new', '--force'), /no longer/);
+  // One of another repository is no better.
+  w.gitIn(w.at('new'), 'init', '-q');
+  assert.match(fails(w, 'remove', '../new', '--force'), /no longer/);
+  assert.equal(text(w, 'new', 'precious'), 'mine');
+  fs.rmSync(w.at('new'), { recursive: true });
+  w.wt('remove', '../new');
+  assert.equal(w.wt('list').worktrees.length, 1);
+});
+
+test('hooks are not told a git folder', { skip: windows }, (t) => {
+  const w = repository(t);
+  fs.mkdirSync(w.path('.git/hooks'), { recursive: true });
+  for (const [folder, name] of [
+    ['.git/hooks', 'one'],
+    ['shared', 'two'],
+  ]) {
+    // Without a first line that names the shell, as git allows.
+    w.write(
+      `${folder}/post-checkout`,
+      'cd src\n{ echo "[$GIT_DIR]"; git rev-parse --show-toplevel; } > ../hooked.log\nsleep 20 &\n',
+    );
+    fs.chmodSync(w.path(`${folder}/post-checkout`), 0o755);
+    if (folder === 'shared') {
+      w.git('config', 'core.hooksPath', w.path('shared'));
+    }
+    const started = Date.now();
+    assert.equal(w.wt('add', `../${name}`).warnings, undefined);
+    // It does not wait for what the hook leaves running.
+    assert.ok(Date.now() - started < 10_000);
+    assert.equal(text(w, name, 'hooked.log'), `[]\n${w.at(name)}\n`);
+  }
 });
 
 // ---- Snapshots of the project around a worktree ----

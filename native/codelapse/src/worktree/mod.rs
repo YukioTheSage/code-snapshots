@@ -9,6 +9,7 @@
 //! missing.
 
 pub mod files;
+mod hook;
 // Windows only asks it what git tracks.
 #[cfg_attr(windows, allow(dead_code))]
 mod index;
@@ -16,10 +17,14 @@ pub mod spare;
 
 use crate::fs::{self, StatKind};
 use crate::git::{self, Git, Repository, check_branch_name, git, is_commit, read_ref};
-use crate::path::{base_name, from_system, is_full, is_safe, is_under, join, parent};
-use crate::util::{cores, crash_point, start_threads};
+use crate::json;
+use crate::path::{base_name, from_system, inside, is_full, is_safe, is_under, join, parent};
+use crate::settings;
+use crate::util::{cores, crash_point, hex, random_hex, start_threads};
 use anyhow::{Context, Result, bail};
 use files::{Extra, Folder};
+use serde_json::Value;
+use sha1::{Digest, Sha1};
 use spare::Spare;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::time::{Duration, Instant};
@@ -48,6 +53,9 @@ impl Repo {
         let common = git::common_dir(folder).context("Not a Git repository")?;
         // Without the dots that the file of a linked worktree has.
         let common = real_path(&common)?;
+        // Links that name a place in the worktree have the real path. Windows
+        // would turn the letter of a network drive into something else.
+        let top = if cfg!(windows) { top } else { real_path(&top)? };
         Ok(Repo {
             top,
             git_dir,
@@ -92,6 +100,43 @@ impl Repo {
         }
         self.resolve("HEAD")
             .context("A worktree needs a commit to start from, and there is none yet")
+    }
+
+    /// The path from the top folder to something the user typed, as seen from a
+    /// folder in this worktree.
+    pub fn typed(&self, folder: &str, typed: &str) -> Result<String> {
+        let above = git::prefix(folder)?;
+        let path = from_system(typed);
+        let found = if is_full(&path) {
+            let here = inside(folder, &path).map(|path| above + &path);
+            here.or_else(|| inside(&self.top, &path))
+        } else {
+            let mut parts: Vec<&str> = above.split('/').filter(|part| !part.is_empty()).collect();
+            let mut is_inside = true;
+            for part in path.split('/') {
+                match part {
+                    "" | "." => {}
+                    ".." => is_inside &= parts.pop().is_some(),
+                    part => parts.push(part),
+                }
+            }
+            is_inside.then(|| parts.join("/"))
+        };
+        found.filter(|path| is_safe(path)).with_context(|| {
+            format!("Cannot include {typed:?}: it must be a path inside the worktree")
+        })
+    }
+
+    /// The included paths that can still be copied. One that git tracks by now
+    /// comes from the commit.
+    pub fn usable(&self, include: Vec<String>) -> Result<Vec<String>> {
+        let mut usable = Vec::new();
+        for path in include {
+            if fs::exists(&join(&self.top, &path)) && !has_tracked(self, &path)? {
+                usable.push(path);
+            }
+        }
+        Ok(usable)
     }
 
     /// Held by commands that register worktrees or take spares. Git's own
@@ -183,13 +228,16 @@ struct Start<'a> {
 
 pub fn add(repo: &Repo, wish: &Wish) -> Result<Added> {
     let start = find_start(repo, wish)?;
-    let mut include = wish.include.clone();
-    for path in &include {
+    let mut include = Vec::new();
+    for path in &wish.include {
         check_include(repo, path)?;
+        add_include(&mut include, path);
     }
     add_listed(repo, &mut include)?;
 
     let lock = repo.lock_worktrees()?;
+    // Another command may have made it while this one waited.
+    check_free(&wish.path)?;
     let spare = spare::take(repo, &start.commit)?;
     let settings = Settings::ask(repo);
     // Asked now, because git answers while the worktree is registered.
@@ -216,7 +264,13 @@ pub fn add(repo: &Repo, wish: &Wish) -> Result<Added> {
         };
         let extras = look_at_all(repo, &include, &path)?;
         let used = match &spare {
-            Some(spare) => spare.move_to(repo, &path, &admin, &extras)?,
+            Some(spare) if spare.has_rules(&settings.rules(repo)) => {
+                spare.move_to(repo, &path, &admin, &extras)?
+            }
+            Some(spare) => {
+                spare.give_back(repo);
+                None
+            }
             None => None,
         };
         // Others can go on while the files are copied.
@@ -247,7 +301,7 @@ pub fn add(repo: &Repo, wish: &Wish) -> Result<Added> {
         crash_point();
         // Only now does it count as a worktree like any other.
         fs::remove(&join(&admin, "locked")).context("Cannot unlock the worktree")?;
-        warnings.extend(run_hook(repo, &settings, &path, &commit));
+        warnings.extend(hook::run(repo, &settings, &path, &commit));
         Ok(Added {
             branch: match git::read_head(&path).0 {
                 name if name == "HEAD" => String::new(),
@@ -332,6 +386,7 @@ fn register(repo: &Repo, wish: &Wish, start: &Start) -> Result<String> {
         None => {}
     }
     args.extend(["--", &wish.path, &start.target]);
+    let mut made_branch = false;
     let mut wait = Duration::from_millis(10);
     loop {
         let Err(err) = repo.git(&args).run() else {
@@ -342,20 +397,38 @@ fn register(repo: &Repo, wish: &Wish, start: &Start) -> Result<String> {
         let is_passing = ["could not lock", "commondir", "Unable to create"]
             .iter()
             .any(|sign| text.contains(sign));
+        // It can fail after it has made the branch.
+        if let Some(name) = start.new_branch
+            && !made_branch
+            && !text.contains("already exists")
+            && repo.find_ref(&format!("refs/heads/{name}")).as_deref() == Some(&start.commit)
+        {
+            made_branch = true;
+            args.truncate(7);
+            args.extend(["--", &wish.path, name]);
+        }
         if !is_passing || wait > Duration::from_millis(1000) {
+            if made_branch {
+                take_back_branch(repo, start);
+            }
+            if text.contains("missing but already registered")
+                || text.contains("missing but locked")
+            {
+                bail!(
+                    "{0} is still registered as a worktree, but its folder is gone. Remove it first with: codelapse worktree remove \"{0}\"",
+                    wish.path
+                );
+            }
             return Err(err);
         }
         std::thread::sleep(wait);
         wait *= 3;
-        if let Some(name) = start.new_branch
-            && repo.find_ref(&format!("refs/heads/{name}")).as_deref() == Some(&start.commit)
-        {
-            // It failed after it had made the branch.
-            args.truncate(7);
-            args.extend(["--", &wish.path, name]);
-        }
     }
-    admin_dir(&wish.path)
+    let admin = admin_dir(&wish.path);
+    if admin.is_err() {
+        take_back(repo, wish, start);
+    }
+    admin
 }
 
 fn admin_dir(worktree: &str) -> Result<String> {
@@ -372,32 +445,20 @@ fn take_back(repo: &Repo, wish: &Wish, start: &Start) {
     let _ = fs::remove_tree(&wish.path);
     let args = ["worktree", "remove", "--force", "--force", "--", &wish.path];
     let _ = repo.git(&args).run();
-    if let Some(name) = start.new_branch {
-        // Only as long as it is where it was made.
-        let name = format!("refs/heads/{name}");
-        let _ = repo.git(&["update-ref", "-d", &name, &start.commit]).run();
-    }
+    take_back_branch(repo, start);
 }
 
-/// Git runs this hook when it fills a new worktree itself. Starting git to find
-/// out that there is none would take longer than all else.
-fn run_hook(repo: &Repo, settings: &Settings, path: &str, commit: &str) -> Option<String> {
-    if !fs::exists(&join(&repo.common, "hooks/post-checkout")) && !settings.may_have_hooks() {
-        return None;
+fn take_back_branch(repo: &Repo, start: &Start) {
+    let Some(name) = start.new_branch else {
+        return;
+    };
+    // Only as long as it is where it was made.
+    let full = format!("refs/heads/{name}");
+    let deleted = repo.git(&["update-ref", "-d", &full, &start.commit]).run();
+    if deleted.is_ok() && start.follows {
+        let section = format!("branch.{name}");
+        let _ = repo.git(&["config", "--remove-section", &section]).run();
     }
-    let nothing = "0".repeat(commit.len());
-    let args = [
-        "hook",
-        "run",
-        "--ignore-missing",
-        "post-checkout",
-        "--",
-        &nothing,
-        commit,
-        "1",
-    ];
-    let err = git(path, &args).only_folder().run().err()?;
-    Some(format!("The post-checkout hook failed: {err:#}"))
 }
 
 /// All settings of git for this repository.
@@ -407,7 +468,7 @@ struct AskedSettings(git::Running);
 
 impl AskedSettings {
     fn answer(self) -> Settings {
-        Settings(self.0.finish().unwrap_or_default().to_lowercase())
+        Settings(self.0.finish().unwrap_or_default())
     }
 }
 
@@ -421,20 +482,48 @@ impl Settings {
         all.map(|setting| setting.split_once('\n').unwrap_or((setting, "true")))
     }
 
-    /// The settings can name another folder with hooks, or hooks themselves.
-    fn may_have_hooks(&self) -> bool {
-        self.all()
-            .any(|(name, _)| name == "core.hookspath" || name.starts_with("hook."))
+    /// What says which files a worktree has, and how they are written. A spare
+    /// made under other rules cannot be used.
+    fn rules(&self, repo: &Repo) -> String {
+        const NAMES: [&str; 6] = [
+            "core.attributesfile",
+            "core.autocrlf",
+            "core.eol",
+            "core.sparsecheckout",
+            "core.sparsecheckoutcone",
+            "core.symlinks",
+        ];
+        let mut hash = Sha1::new();
+        for (name, value) in self.all() {
+            if NAMES.contains(&name) || name.starts_with("filter.") {
+                hash.update(format!("{name}={value}\0"));
+            }
+        }
+        for file in [
+            join(&repo.common, "info/attributes"),
+            join(&repo.git_dir, "info/sparse-checkout"),
+        ] {
+            hash.update(fs::read(&file).unwrap_or_default());
+            hash.update(b"\0");
+        }
+        hex(&hash.finalize())
     }
 
-    /// Whether every file of a commit is in the worktree, and git's list has
-    /// the format that is known here.
+    /// Whether every file of a commit is in the worktree with the line endings
+    /// it has in git, and git's list has the format that is known here.
     #[cfg(unix)]
     fn is_plain(&self) -> bool {
+        let is_off = |value: &str| {
+            let off = ["false", "no", "off", "0", ""];
+            off.iter().any(|word| value.eq_ignore_ascii_case(word))
+        };
         !self.0.is_empty()
             && !self.all().any(|(name, value)| match name {
-                "core.sparsecheckout" => !matches!(value, "false" | "no" | "off" | "0" | ""),
-                "extensions.objectformat" => value != "sha1",
+                "core.sparsecheckout" => !is_off(value),
+                // The files here may be older than this setting.
+                "core.autocrlf" => !is_off(value) && !value.eq_ignore_ascii_case("input"),
+                "core.eol" => value.eq_ignore_ascii_case("crlf"),
+                "extensions.objectformat" => !value.eq_ignore_ascii_case("sha1"),
                 _ => false,
             })
     }
@@ -538,7 +627,10 @@ impl Source {
         {
             return Ok(false);
         }
-        let folder = files::tracked(&index, &differences);
+        // Newer rules than the files were written with may be in this one.
+        let rules = fs::stat(&join(&repo.common, "info/attributes"));
+        let rules = rules.map_or(0, |stat| (stat.mtime / 1_000_000_000) as u32);
+        let folder = files::tracked(&index, &differences, rules);
         let copied = files::copy(&repo.top, place.files, &[&folder])?;
         let submodules = index
             .entries
@@ -591,6 +683,14 @@ fn has_tracked(repo: &Repo, path: &str) -> Result<bool> {
     Ok(!repo.git(&args).env(&literally).run()?.is_empty())
 }
 
+/// Nothing is copied twice, so what is inside another one is left out.
+fn add_include(include: &mut Vec<String>, path: &str) {
+    if !include.iter().any(|other| is_under(path, other)) {
+        include.retain(|other| !is_under(other, path));
+        include.push(path.to_owned());
+    }
+}
+
 /// Adds the ignored files that .worktreeinclude names.
 fn add_listed(repo: &Repo, include: &mut Vec<String>) -> Result<()> {
     if !fs::exists(&join(&repo.top, INCLUDE_FILE)) {
@@ -613,8 +713,8 @@ fn add_listed(repo: &Repo, include: &mut Vec<String>) -> Result<()> {
     let ignored = repo.git(&["check-ignore", "-z", "--stdin"]).input(named);
     for path in ignored.run().unwrap_or_default().split('\0') {
         let path = path.trim_end_matches('/');
-        if is_safe(path) && !include.iter().any(|other| is_under(path, other)) {
-            include.push(path.to_owned());
+        if is_safe(path) {
+            add_include(include, path);
         }
     }
     Ok(())
@@ -712,6 +812,10 @@ pub fn list(repo: &Repo) -> Result<Vec<Worktree>> {
             _ => {}
         }
     }
+    // Git does not say this of a locked one.
+    for worktree in &mut found {
+        worktree.is_missing |= worktree.locked.is_some() && !fs::exists(&worktree.path);
+    }
     Ok(found)
 }
 
@@ -754,14 +858,31 @@ pub fn remove(repo: &Repo, path: &str, force: bool, here: &str) -> Result<()> {
             inner.path
         );
     }
+    if worktree.is_unfinished() && !force {
+        bail!(
+            "{path} was never finished, or is still being made. Use --force if no other command is making it"
+        );
+    }
     if fs::exists(&real) {
-        if !force {
+        // Something else can be there by now, which nobody asked to delete.
+        if !worktree.is_unfinished() && !is_free(&real) && !is_ours(repo, &real) {
+            bail!(
+                "{path} is no longer the worktree git knows: its .git file is gone or belongs to something else. Move or delete the folder yourself, and then run this again"
+            );
+        }
+        if !force && !is_free(&real) {
             check_nothing_lost(repo, &real, worktree)?;
         }
         move_away(repo, &real, worktree)?;
         return Ok(());
     }
     unregister(repo, &worktree.path)
+}
+
+/// Whether the folder is a worktree of this repository.
+fn is_ours(repo: &Repo, path: &str) -> bool {
+    let admin = admin_dir(path).and_then(|admin| real_path(&admin));
+    admin.is_ok_and(|admin| parent(&admin) == join(&repo.common, "worktrees"))
 }
 
 fn unregister(repo: &Repo, path: &str) -> Result<()> {
@@ -771,11 +892,6 @@ fn unregister(repo: &Repo, path: &str) -> Result<()> {
 }
 
 fn check_nothing_lost(repo: &Repo, path: &str, worktree: &Worktree) -> Result<()> {
-    if worktree.is_unfinished() {
-        bail!(
-            "{path} was never finished, or is still being made. Use --force if no other command is making it"
-        );
-    }
     let admin = admin_dir(path)?;
     let args = [
         "status",
@@ -783,14 +899,13 @@ fn check_nothing_lost(repo: &Repo, path: &str, worktree: &Worktree) -> Result<()
         "-z",
         "--untracked-files=all",
         "--ignore-submodules=none",
+        "--ignored=matching",
     ];
-    let status = git::Status::parse(&git(path, &args).only_folder().run()?);
-    if !status.changes.is_empty() {
-        let changed: Vec<String> = status
-            .changes
-            .into_iter()
-            .map(|change| change.path)
-            .collect();
+    let status = git(path, &args).only_folder().run()?;
+    let changes = git::Status::parse(&status).changes.into_iter();
+    let mut changed: Vec<String> = changes.map(|change| change.path).collect();
+    changed.extend(hidden_changes(path, &admin)?);
+    if !changed.is_empty() {
         bail!(
             "{path} has changes that are not committed: {}. Commit them, or use --force to lose them",
             crate::util::name_some(&changed)
@@ -805,16 +920,85 @@ fn check_nothing_lost(repo: &Repo, path: &str, worktree: &Worktree) -> Result<()
         let args = ["for-each-ref", "--count=1", "--contains", &worktree.commit];
         if repo.git(&args).run()?.trim().is_empty() {
             bail!(
-                "{path} has commits that are in no branch. Make one with: git branch <name> {}",
+                "{path} has commits that are in no branch. Make one with: git branch <name> {}, or use --force to lose them",
                 &worktree.commit[..worktree.commit.len().min(12)]
             );
         }
     }
-    let snapshots = join(path, ".snapshots/store/snapshots");
-    if fs::list(&snapshots).is_ok_and(|entries| !entries.is_empty()) {
+    let ignored = status
+        .split('\0')
+        .filter_map(|item| item.strip_prefix("! "));
+    let mut places: Vec<String> = ignored
+        .map(|item| item.trim_end_matches('/').to_owned())
+        .collect();
+    let location = settings::load(path, &Value::Null)
+        .and_then(|found| settings::check_location(path, json::text(&found, "snapshotLocation")));
+    places.extend(location);
+    if places.iter().any(|place| has_snapshots(&join(path, place))) {
         bail!("{path} has CodeLapse snapshots of its own. Use --force to lose them");
     }
     Ok(())
+}
+
+/// Whether a folder is where snapshots are kept, and has any.
+fn has_snapshots(folder: &str) -> bool {
+    let is_empty = |entries: Vec<_>| entries.is_empty();
+    match fs::list(&join(folder, "store/snapshots")) {
+        Ok(entries) => !is_empty(entries),
+        // The format of older versions.
+        Err(_) => base_name(folder) == ".snapshots" && fs::exists(&join(folder, "index.json")),
+    }
+}
+
+/// Changed files that git was told not to look at, and so does not tell of.
+fn hidden_changes(path: &str, admin: &str) -> Result<Vec<String>> {
+    let index = join(admin, "index");
+    // A list that can be read here has no such files.
+    if index::Index::read(&index).is_some() {
+        return Ok(Vec::new());
+    }
+    let files = git(path, &["ls-files", "-v", "-z"]).only_folder().run()?;
+    let hidden: Vec<&str> = files
+        .split('\0')
+        .filter_map(|line| line.split_once(' '))
+        .filter(|(mark, file)| {
+            let is_hidden = *mark == "S" || mark.starts_with(|c: char| c.is_ascii_lowercase());
+            is_hidden && fs::exists(&join(path, file))
+        })
+        .map(|(_, file)| file)
+        .collect();
+    if hidden.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Asked with a list that does not have these marks.
+    let copy = join(admin, &format!("codelapse-{}", random_hex::<8>()));
+    let env = [("GIT_INDEX_FILE", copy.as_str())];
+    let names = hidden.join("\0");
+    let changed = (|| {
+        let list = fs::read(&index).with_context(|| format!("Cannot read {index}"))?;
+        fs::write(&copy, &list, fs::Mode::File, fs::Sync::None)
+            .with_context(|| format!("Cannot write {copy}"))?;
+        for mark in ["--no-assume-unchanged", "--no-skip-worktree"] {
+            let args = ["update-index", mark, "-z", "--stdin"];
+            let marked = git(path, &args).only_folder().env(&env);
+            marked.input(names.clone()).run()?;
+        }
+        // This also reads files that only look different.
+        let args = [
+            "diff",
+            "--name-only",
+            "--no-ext-diff",
+            "--no-textconv",
+            "-z",
+        ];
+        git(path, &args).only_folder().env(&env).run()
+    })();
+    let _ = fs::remove(&copy);
+    let changed: std::collections::HashSet<String> =
+        changed?.split('\0').map(str::to_owned).collect();
+    // Others that are missing were left out of the worktree on purpose.
+    let hidden = hidden.into_iter().filter(|file| changed.contains(*file));
+    Ok(hidden.map(str::to_owned).collect())
 }
 
 /// Moving a folder takes no time, however much is in it. It is deleted later,
@@ -822,8 +1006,9 @@ fn check_nothing_lost(repo: &Repo, path: &str, worktree: &Worktree) -> Result<()
 /// nothing has happened to it.
 fn move_away(repo: &Repo, path: &str, worktree: &Worktree) -> Result<()> {
     let _lock = repo.lock_worktrees()?;
-    let trash = spare::trash_place(repo)?;
-    match fs::rename(path, &trash, fs::Sync::None) {
+    // Not with the trash yet, which others empty at any time.
+    let gone = join(&repo.home, &format!("removed-{}", random_hex::<8>()));
+    match spare::rename_folder(path, &gone) {
         Ok(()) => {}
         Err(fs::Error::CrossDevice) => {
             unlock_unfinished(path, worktree)?;
@@ -838,10 +1023,14 @@ fn move_away(repo: &Repo, path: &str, worktree: &Worktree) -> Result<()> {
     }
     crash_point();
     if let Err(err) = unregister(repo, &worktree.path) {
-        let _ = fs::rename(&trash, path, fs::Sync::None);
-        return Err(err);
+        // Another git can have found out that it is gone, which is as good.
+        let is_known = list(repo)?.iter().any(|one| one.path == worktree.path);
+        if is_known {
+            let _ = fs::rename(&gone, path, fs::Sync::None);
+            return Err(err);
+        }
     }
-    Ok(())
+    spare::throw_away(repo, &gone)
 }
 
 fn unlock_unfinished(path: &str, worktree: &Worktree) -> Result<()> {

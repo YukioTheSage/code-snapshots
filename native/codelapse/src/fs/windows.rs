@@ -29,6 +29,7 @@ impl From<std::io::Error> for Error {
             win::ERROR_DIR_NOT_EMPTY => Error::NotEmpty,
             win::ERROR_NOT_SAME_DEVICE => Error::CrossDevice,
             win::ERROR_SHARING_VIOLATION | win::ERROR_LOCK_VIOLATION => Error::Busy,
+            win::ERROR_DISK_FULL | win::ERROR_HANDLE_DISK_FULL => Error::Full,
             _ => Error::Other,
         }
     }

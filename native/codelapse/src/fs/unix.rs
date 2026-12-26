@@ -19,6 +19,7 @@ impl From<Errno> for Error {
             Errno::XDEV => Error::CrossDevice,
             Errno::BUSY | Errno::TXTBSY | Errno::AGAIN => Error::Busy,
             Errno::LOOP => Error::IsLink,
+            Errno::NOSPC | Errno::DQUOT => Error::Full,
             _ => Error::Other,
         }
     }
@@ -135,6 +136,20 @@ pub fn read_into(path: &str, data: &mut Vec<u8>) -> Result<Stat> {
 
 fn new_mode(mode: Mode) -> sys::Mode {
     sys::Mode::from_raw_mode(if mode == Mode::Program { 0o777 } else { 0o666 })
+}
+
+/// The permissions that the user wants no new file to have. A clone has those of
+/// the original instead.
+#[cfg(target_os = "macos")]
+fn forbidden() -> sys::Mode {
+    use std::sync::OnceLock;
+    static FORBIDDEN: OnceLock<sys::Mode> = OnceLock::new();
+    // It can only be asked for by setting it.
+    *FORBIDDEN.get_or_init(|| {
+        let mode = rustix::process::umask(sys::Mode::from_raw_mode(0o077));
+        rustix::process::umask(mode);
+        mode
+    })
 }
 
 /// Creates a file, or replaces all that is in it.
@@ -372,12 +387,16 @@ impl FolderPair {
         #[cfg(target_os = "macos")]
         if sys::fclonefileat(from, &self.to, name, sys::CloneFlags::empty()).is_ok() {
             let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-            let to = File::from(sys::openat(&self.to, name, flags, sys::Mode::empty())?);
-            if mode == Mode::File || mode == Mode::Program {
-                let wanted = if mode == Mode::Program { 0o755 } else { 0o644 };
-                sys::fchmod(&to, sys::Mode::from_raw_mode(wanted))?;
-            }
-            return Ok(to);
+            let finish = || {
+                let to = File::from(sys::openat(&self.to, name, flags, sys::Mode::empty())?);
+                if mode == Mode::File || mode == Mode::Program {
+                    sys::fchmod(&to, new_mode(mode) & !forbidden())?;
+                }
+                Ok(to)
+            };
+            return finish().inspect_err(|_: &Error| {
+                let _ = sys::unlinkat(&self.to, name, AtFlags::empty());
+            });
         }
         let flags =
             OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
@@ -418,19 +437,21 @@ impl FolderPair {
 }
 
 /// Lets the copy use the same place on the drive until one of the two changes.
-/// Few file systems can. Once one refuses, no other file is tried.
+/// Few file systems can. Once one refuses, no other file on it is tried.
 #[cfg(target_os = "linux")]
-fn share_data(from: &File, to: &File, _stat: &sys::Stat) -> bool {
-    use std::sync::atomic::{AtomicBool, Ordering};
-    static REFUSED: AtomicBool = AtomicBool::new(false);
-    if REFUSED.load(Ordering::Relaxed) {
+fn share_data(from: &File, to: &File, stat: &sys::Stat) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    /// The number of its drive. No drive with files has 0.
+    static REFUSED: AtomicU64 = AtomicU64::new(0);
+    if REFUSED.load(Ordering::Relaxed) == stat.st_dev {
         return false;
     }
-    let done = sys::ioctl_ficlone(to, from).is_ok();
-    if !done {
-        REFUSED.store(true, Ordering::Relaxed);
+    let done = sys::ioctl_ficlone(to, from);
+    // Between two drives it never works, which says nothing about this one.
+    if done.is_err_and(|err| err != Errno::XDEV) {
+        REFUSED.store(stat.st_dev, Ordering::Relaxed);
     }
-    done
+    done.is_ok()
 }
 
 #[cfg(not(target_os = "linux"))]

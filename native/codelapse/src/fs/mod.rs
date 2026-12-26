@@ -31,6 +31,7 @@ pub enum Error {
     CrossDevice,
     Busy,
     IsLink,
+    Full,
     Other,
 }
 
@@ -44,6 +45,7 @@ impl Error {
             Error::CrossDevice => "on another drive",
             Error::Busy => "in use by another program",
             Error::IsLink => "is a link",
+            Error::Full => "the drive is full",
             Error::Other => "the system reported an error",
         }
     }
@@ -181,6 +183,20 @@ pub fn exists(path: &str) -> bool {
     lstat(path).is_ok()
 }
 
+/// Sends everything that was written so far to the drive, where the system can
+/// do that at once. Windows only can for administrators.
+pub fn sync_all(dir: &str) -> Result<()> {
+    if CAN_SYNC_DRIVE {
+        return sync_drive(dir);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        rustix::fs::sync();
+        finish_batch(dir)?;
+    }
+    Ok(())
+}
+
 fn write_all(mut file: &File, mut rest: &[u8]) -> Result<()> {
     while !rest.is_empty() {
         let mut chunk = rest;
@@ -246,13 +262,18 @@ pub fn temporary_name(dir: &str) -> String {
     format!("{dir}/t-{}", random_hex::<8>())
 }
 
-/// Deletes a folder with all that is in it. Links are deleted, and never what
+/// Deletes a file, or a folder with all that is in it. Links are deleted, and never what
 /// they point to.
 pub fn remove_tree(path: &str) -> Result<()> {
     let is_gone = |result: Result<()>| match result {
         Err(Error::NotFound) => Ok(()),
         other => other,
     };
+    match lstat(path) {
+        Err(Error::NotFound) => return Ok(()),
+        Ok(stat) if matches!(stat.kind, StatKind::File | StatKind::Other) => return remove(path),
+        _ => {}
+    }
     match is_gone(remove_all(path)) {
         Err(Error::Denied) => {
             // Some tools make their folders read-only.
