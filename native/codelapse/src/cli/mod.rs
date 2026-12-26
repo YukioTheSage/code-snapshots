@@ -68,7 +68,15 @@ pub fn run(args: Vec<String>) -> bool {
 }
 
 fn carry_out(request: Request) -> Result<Reply> {
-    let session = Session::here(request.timeout)?;
+    let mut session = Session::here(request.timeout)?;
+    // The steps are where the hooks were set up, which can be further up.
+    if matches!(
+        request.command.name,
+        "agent steps" | "agent undo" | "agent remove"
+    ) && let Some(project) = agents::project_of(&session.folder)
+    {
+        session.workspace = project;
+    }
     let mut call = Call::new(request.command, &session);
     call.args = request.args;
     call.options = request.options;

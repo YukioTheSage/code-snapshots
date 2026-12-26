@@ -379,6 +379,7 @@ check('putting packs together can be stopped anywhere', (w, t) => {
 });
 
 check('an undo of a step stopped at any moment is undone or complete', (w) => {
+  w.followAgents();
   const hook = (event) => {
     const input = JSON.stringify({
       session_id: 's',

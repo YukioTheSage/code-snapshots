@@ -12,7 +12,11 @@ import { program, windows, workspace } from './engine.mjs';
 const TEN = Array.from({ length: 10 }, (_, i) => `line ${i}\n`).join('');
 
 const check = (name, body, options = {}) =>
-  test(name, options, (t) => body(new Agent(workspace(t)), t));
+  test(name, options, (t) => {
+    const a = new Agent(workspace(t));
+    a.w.followAgents();
+    return body(a, t);
+  });
 
 /** Plays the part of an agent's program. */
 class Agent {
@@ -449,6 +453,31 @@ check('steps make room before snapshots that were taken on purpose', (a) => {
 
 // ---- What the programs say ----
 
+check('a long step outlives the limit', (a) => {
+  const { w } = a;
+  w.config({ maxSnapshots: 3 });
+  const mine = w.create('mine');
+  w.write('a.txt', 'x\n');
+  const end = a.before('Bash', { command: 'make' });
+  const other = a.other('s2');
+  for (let i = 0; i < 6; i++) {
+    other.edit(`other${i}.txt`, 'x\n');
+  }
+  w.write('made.txt', 'x\n');
+  end();
+  assert.deepEqual(a.last().files, ['made.txt']);
+  assert.ok(w.list().includes(mine));
+  // Now the limit counts again, also after a step that was given up.
+  assert.equal(w.list().length, 3);
+  a.before('Bash', { command: 'make' });
+  for (let i = 0; i < 6; i++) {
+    other.edit(`other${i}.txt`, 'y\n');
+  }
+  assert.ok(w.list().length > 6);
+  a.tell('UserPromptSubmit', { prompt: 'next' });
+  assert.equal(w.list().length, 3);
+});
+
 check('Codex names its files in a patch', (a) => {
   const { w } = a;
   a.name = 'codex';
@@ -568,6 +597,65 @@ check('an agent in a folder of the project uses the same store', (a) => {
   assert.equal(w.exists('packages/x/.snapshots'), false);
 });
 
+check('an agent that left the project is still followed', (a, t) => {
+  const { w } = a;
+  const away = fs.mkdtempSync(path.join(os.tmpdir(), 'codelapse-away-'));
+  t.after(() => fs.rmSync(away, { recursive: true, force: true }));
+  const fields = { tool_name: 'Bash', tool_input: {}, tool_use_id: '1' };
+  const env = { CLAUDE_PROJECT_DIR: w.dir };
+  a.tell('PreToolUse', fields);
+  w.write('a.txt', 'a\n');
+  a.tell('PostToolUse', { ...fields, cwd: away }, env);
+  assert.deepEqual(a.last().files, ['a.txt']);
+  assert.deepEqual(fs.readdirSync(away), []);
+});
+
+test('hooks do nothing in a project that was not set up', (t) => {
+  const a = new Agent(workspace(t));
+  fs.mkdirSync(a.w.path('.git'));
+  a.before('Bash', { command: 'make' })();
+  assert.equal(a.w.exists('.snapshots'), false);
+});
+
+check('a worktree of the project has steps of its own', (a) => {
+  const { w } = a;
+  const git = (...args) => {
+    const who = ['-c', 'user.name=t', '-c', 'user.email=t@example.com'];
+    const { status, stderr } = spawnSync('git', [...who, ...args], {
+      cwd: w.dir,
+      encoding: 'utf8',
+    });
+    assert.equal(status, 0, stderr);
+  };
+  git('init', '-q');
+  git('add', 'package.json');
+  git('commit', '-qm', 'x');
+  git('worktree', 'add', '-q', '.claude/worktrees/one');
+  const cwd = w.path('.claude/worktrees/one');
+  const fields = { cwd, tool_name: 'Bash', tool_input: {}, tool_use_id: '1' };
+  a.tell('PreToolUse', fields);
+  w.write('.claude/worktrees/one/a.txt', 'a\n');
+  a.tell('PostToolUse', fields);
+  assert.equal(a.steps().length, 0);
+  assert.ok(w.exists('.claude/worktrees/one/.snapshots'));
+});
+
+check('steps are found from a folder that looks like a project', (a) => {
+  const { w } = a;
+  w.write('app/package.json', '{}');
+  a.run(() => w.write('app/a.txt', 'a\n'));
+  const [file, ...first] = w.engine.command;
+  const run = (...args) =>
+    JSON.parse(
+      spawnSync(file, [...first, 'agent', ...args], {
+        ...w.options({}),
+        cwd: w.path('app'),
+      }).stdout,
+    );
+  assert.equal(run('steps').steps.length, 1);
+  assert.deepEqual(run('undo', 'last').changes.deleted, ['app/a.txt']);
+});
+
 check('a hook that fails says so and does not stop the agent', (a) => {
   const { w } = a;
   w.write('.snapshots', 'a file where the folder should be');
@@ -580,6 +668,9 @@ check('a hook that fails says so and does not stop the agent', (a) => {
 
 // ---- Setup ----
 
+const bare = (name, body) =>
+  test(name, (t) => body(new Agent(workspace(t)), t));
+
 /** A folder with this program under its usual name, for the PATH. */
 function onPath(w, t) {
   const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'codelapse-bin-'));
@@ -590,7 +681,7 @@ function onPath(w, t) {
   w.env = { [key]: `${bin}${path.delimiter}${process.env[key]}` };
 }
 
-check('setup adds hooks, once, and keeps everything else', (a, t) => {
+bare('setup adds hooks, once, and keeps everything else', (a, t) => {
   const { w } = a;
   onPath(w, t);
   const mine = {
@@ -623,7 +714,15 @@ check('setup adds hooks, once, and keeps everything else', (a, t) => {
   }
 });
 
-check('setup changes nothing it does not understand', (a, t) => {
+bare('setup warns when few snapshots are kept', (a, t) => {
+  const { w } = a;
+  onPath(w, t);
+  assert.equal(w.ok('agent', 'setup', 'codex').warning, undefined);
+  w.config({ maxSnapshots: 50 });
+  assert.match(w.ok('agent', 'setup', 'codex').warning, /keeps 50 snapshots/);
+});
+
+bare('setup changes nothing it does not understand', (a, t) => {
   const { w } = a;
   onPath(w, t);
   const fails = (name, reason) => {
@@ -643,7 +742,7 @@ check('setup changes nothing it does not understand', (a, t) => {
   }
 });
 
-check('setup wants this version on the PATH', (a) => {
+bare('setup wants this version on the PATH', (a) => {
   a.w.env = { PATH: windows ? process.env.SystemRoot + '\\System32' : '/nowhere' };
   const { code, out } = a.w.run(['agent', 'setup', 'claude']);
   assert.equal(code, 1);

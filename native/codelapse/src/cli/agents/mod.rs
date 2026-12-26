@@ -5,6 +5,10 @@
 pub mod hook;
 pub mod setup;
 
+use crate::cli::call::{homes, is_same, is_top_of_drive};
+use crate::git::{find_repository, is_linked_worktree};
+use crate::path::parent;
+
 /// How the command starts that is run as a hook.
 pub const HOOK_COMMAND: &str = "codelapse agent hook";
 
@@ -107,4 +111,27 @@ pub fn find(name: &str) -> Option<&'static Agent> {
 pub fn names() -> String {
     let names: Vec<_> = AGENTS.iter().map(|agent| agent.name).collect();
     names.join(", ")
+}
+
+/// The nearest folder where agents were set up. An agent can go into a folder of
+/// the project that looks like a project itself, and its steps must not end up in
+/// a store there. A worktree of such a project has files of its own, and gets its
+/// own store.
+pub fn project_of(folder: &str) -> Option<String> {
+    let homes = homes();
+    let above = std::iter::successors(Some(folder), |folder| Some(parent(folder)))
+        .take_while(|folder| !is_top_of_drive(folder))
+        .take_while(|folder| !homes.iter().any(|home| is_same(home, folder)));
+    for folder in above {
+        if setup::is_set_up(folder) {
+            return Some(folder.to_owned());
+        }
+        if is_linked_worktree(folder) {
+            // It names main/.git/worktrees/<name>.
+            let main = find_repository(folder)?.git_dir;
+            let main = parent(parent(parent(&main)));
+            return setup::is_set_up(main).then(|| folder.to_owned());
+        }
+    }
+    None
 }

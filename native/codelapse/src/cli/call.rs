@@ -71,7 +71,7 @@ pub fn is_top_of_drive(folder: &str) -> bool {
 /// The nearest folder that looks like a project, or else start itself. The home
 /// folder is only the project when the command is run right in it: programs keep
 /// their settings there, and VS Code does so in a folder called .vscode.
-pub fn find_workspace<'a>(start: &'a str, homes: &[String]) -> &'a str {
+fn find_workspace<'a>(start: &'a str, homes: &[String]) -> &'a str {
     const SIGNS: [&str; 5] = [
         ".git",
         "package.json",

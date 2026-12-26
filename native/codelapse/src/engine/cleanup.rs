@@ -1,8 +1,9 @@
 //! Removes old snapshots and content that no snapshot uses, and keeps the
 //! number of packs down.
 
-use super::{Config, Snapshot, Store};
+use super::{Config, Snapshot, Store, steps};
 use anyhow::{Result, bail};
+use hashbrown::HashSet;
 use std::fmt;
 
 /// A save normally puts the history one snapshot above the limit. When it is
@@ -13,6 +14,13 @@ const MOST_AT_ONCE: usize = 3;
 
 /// The tag of snapshots that a timer, a rule or a git hook made.
 const AUTOMATIC: &str = "auto";
+
+/// What steps of agents that are under way need, see steps.
+pub struct InUse {
+    pub ids: HashSet<String>,
+    /// So many more were needed until now.
+    pub released: usize,
+}
 
 /// What the limits did to older snapshots.
 #[derive(Default)]
@@ -53,8 +61,10 @@ impl Store {
     /// are too many. Favourites stay, and so do the one that was just created and
     /// the one named protect.
     pub fn prune(&mut self, config: &Config, created: &str, protect: &str) -> Result<()> {
-        let old = self.above_limits(config, &[created, protect], MOST_AT_ONCE)?;
-        let is_too_many = old.ids.len() > MOST_AT_ONCE;
+        let released = self.in_use.as_ref().map_or(0, |in_use| in_use.released);
+        let most = MOST_AT_ONCE + released;
+        let old = self.above_limits(config, &[created, protect], most)?;
+        let is_too_many = old.ids.len() > most;
         if is_too_many {
             self.cleaned.too_many = Some(TooMany {
                 count: old.ids.len(),
@@ -100,13 +110,23 @@ impl Store {
     /// ones could push out everything that was saved on purpose. The limit of bytes takes long to work out,
     /// so for that it stops looking once there are more than enough.
     fn above_limits(&self, config: &Config, keep: &[&str], enough: usize) -> Result<Old> {
+        let in_use = match &self.in_use {
+            Some(in_use) => &in_use.ids,
+            None => &steps::in_use(self),
+        };
+        let is_kept = |id: &String| keep.contains(&id.as_str()) || in_use.contains(id);
         let mut may_go: Vec<&Snapshot> = self
             .snapshots()
             .iter()
-            .filter(|snapshot| !snapshot.is_favorite && !keep.contains(&snapshot.id.as_str()))
+            .filter(|snapshot| !snapshot.is_favorite && !is_kept(&snapshot.id))
             .collect();
         may_go.sort_by_key(|snapshot| !snapshot.tags.iter().any(|tag| tag == AUTOMATIC));
-        let above = self.snapshots().len().saturating_sub(config.max_snapshots);
+        // Those in use come on top, or they would push out what may go.
+        let held = self.snapshots().iter().filter(|snapshot| {
+            in_use.contains(&snapshot.id) && !keep.contains(&snapshot.id.as_str())
+        });
+        let most = config.max_snapshots + held.count();
+        let above = self.snapshots().len().saturating_sub(most);
         let by_count = above.min(may_go.len());
         let mut count = by_count;
         if config.max_store_bytes > 0 && !self.is_damaged() {

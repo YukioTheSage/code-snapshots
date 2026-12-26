@@ -76,6 +76,51 @@ running and answers one call a line, which saves starting a program each time.
 [AI_GUIDE.md](AI_GUIDE.md) has a [short prompt](AI_GUIDE.md#a-prompt-to-paste) to paste
 into your `AGENTS.md` or `CLAUDE.md`, and a full guide for the agent.
 
+### Save every step of an agent
+
+```sh
+codelapse agent setup claude,codex,copilot,cursor # or only those you use
+```
+
+Run it in the folder where you start the agent, then start the agent again. From then on
+CodeLapse takes a snapshot around every step that changes files, also around commands
+such as `npm install`. The agent does not have to do anything for it.
+
+```sh
+codelapse agent steps                  # what the agents did, the newest last
+codelapse agent undo last              # take back the last step
+codelapse agent undo <id>              # or any other one
+codelapse agent undo last --turn       # all steps since your last message
+codelapse agent undo last --dry-run    # only show what would change
+```
+
+An undo takes out what this step changed and leaves the rest: later edits by you, by the
+same agent or by another one stay, also in the same file. If the same lines were changed
+since, nothing is undone and `conflicts` names the files. `--skip-conflicts` undoes the
+others. An undo is a step too, so `codelapse agent undo <its id>` brings the work back.
+
+| Agent | Hooks are in | Before it works |
+| --- | --- | --- |
+| Claude Code | `.claude/settings.local.json` | Start it again |
+| Codex | `.codex/hooks.json` | Trust the hooks with `/hooks` |
+| GitHub Copilot CLI | `.github/hooks/codelapse.json` | Trust the folder when it asks |
+| Cursor | `.cursor/hooks.json` | Trust the project |
+
+Good to know:
+
+- What you change while a command of the agent runs, or waits for your permission, counts
+  as part of that command. An edit counts only for the files that it names.
+- What a program changes after its step has ended, such as a server in the background, is
+  saved with the next step but belongs to none.
+- Files that snapshots leave out, such as ignored ones, cannot be brought back.
+- Steps count towards `maxSnapshots`. They are deleted before snapshots that you took
+  yourself.
+- The text of commands is not kept, because it can hold a password. The description that
+  the agent gives, or else the name of the program, is.
+- If a snapshot fails, the agent goes on without it.
+
+`codelapse agent remove all` takes the hooks out again and leaves other hooks alone.
+
 ## With Git
 
 ```sh

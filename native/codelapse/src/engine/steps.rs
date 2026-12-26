@@ -11,6 +11,7 @@
 //! also in the same file, stay. Where that is not clear, nothing is changed.
 
 use super::absent::{Absences, Reason};
+use super::cleanup::InUse;
 use super::compare::differing;
 use super::restore::{Found, Journal, Planner, carry_out, keep_unsaved_work, look_at};
 use super::save::{self, Details};
@@ -107,6 +108,37 @@ impl Running {
     }
 }
 
+/// The snapshots that a limit must not delete now, however many others are saved
+/// meanwhile: what steps under way began with, and the steps since then, which
+/// would else count as theirs.
+pub fn in_use(store: &Store) -> HashSet<String> {
+    needed(store, &Running::load(store).steps)
+}
+
+fn needed(store: &Store, steps: &[Started]) -> HashSet<String> {
+    let mut ids: HashSet<String> = steps.iter().map(|step| step.before.clone()).collect();
+    let began = store
+        .snapshots()
+        .iter()
+        .find(|snapshot| ids.contains(&snapshot.id));
+    if let Some(began) = began.map(|began| began.sequence) {
+        let since = store.snapshots().iter();
+        let since = since.filter(|other| other.sequence > began && other.step.is_some());
+        ids.extend(since.map(|other| other.id.clone()));
+    }
+    ids
+}
+
+/// Lets go of what only a step needed that is over now. All of that may be
+/// deleted at once, or the limit would not be reached again.
+fn release(store: &mut Store, before: usize, running: &Running) {
+    let ids = needed(store, &running.steps);
+    store.in_use = Some(InUse {
+        released: before.saturating_sub(ids.len()),
+        ids,
+    });
+}
+
 fn details(description: String) -> Details {
     Details {
         description,
@@ -117,8 +149,9 @@ fn details(description: String) -> Details {
 
 /// The user has sent a message. Steps that did not end were stopped, and what
 /// changed since then can be the user's. Helpers go on in the background.
-pub fn begin_turn(store: &Store, session: &str, id: &str) -> Result<()> {
+pub fn begin_turn(store: &mut Store, config: &Config, session: &str, id: &str) -> Result<()> {
     let mut running = Running::load(store);
+    let used = needed(store, &running.steps).len();
     let is_over = |work: &Work| work.session == session && work.worker.is_empty();
     running.steps.retain(|step| !is_over(&step.work));
     running.turns.retain(|turn| turn.session != session);
@@ -127,7 +160,19 @@ pub fn begin_turn(store: &Store, session: &str, id: &str) -> Result<()> {
         id: id.to_owned(),
         at: now_ms(),
     });
-    running.save(store)
+    running.save(store)?;
+    release(store, used, &running);
+    tidy(store, config)
+}
+
+/// Keeps the limits when no save does it.
+fn tidy(store: &mut Store, config: &Config) -> Result<()> {
+    let is_needed = store.in_use.as_ref().is_some_and(|used| used.released > 0);
+    let newest = store.snapshots().last().map(|newest| newest.id.clone());
+    match newest {
+        Some(newest) if is_needed => store.prune(config, &newest, ""),
+        _ => Ok(()),
+    }
 }
 
 /// Before a step: saves what is new, so that it does not count as the agent's.
@@ -206,6 +251,8 @@ fn finish(
     let Started { work, before, .. } = started;
     let turn = others.turn_of(&work);
     let title = work.title.clone();
+    let used = in_use(store).len();
+    release(store, used, others);
     let saved = save::create_for_step(store, config, details(title), |store, now| {
         // It can only be gone if somebody deleted it.
         let Some(before) = store.snapshot(&before) else {
@@ -226,6 +273,9 @@ fn finish(
             undoes: Vec::new(),
         }))
     })?;
+    if saved.is_none() {
+        tidy(store, config)?;
+    }
     Ok(saved.filter(|snapshot| snapshot.step.is_some()))
 }
 

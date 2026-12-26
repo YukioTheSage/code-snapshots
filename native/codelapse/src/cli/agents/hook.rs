@@ -3,9 +3,8 @@
 //! end up in the conversation, or be taken for an answer to whether the step may
 //! go on. It never stops the agent either. If a snapshot fails, it says so.
 
-use super::setup::is_set_up;
-use super::{Agent, find, names};
-use crate::cli::call::{Call, Reply, Session, find_workspace, homes, is_same, is_top_of_drive};
+use super::{Agent, find, names, project_of};
+use crate::cli::call::{Call, Reply, Session, is_top_of_drive};
 use crate::engine::steps::{self, NO_ID, Work};
 use crate::engine::{Access, Store};
 use crate::fs;
@@ -55,8 +54,13 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<()> {
         return Ok(());
     }
 
-    let folder = folder_of(&said, &call.session.folder);
-    let workspace = find_project(&folder);
+    let folders = folders_of(&said, &call.session.folder);
+    // An agent can go anywhere on the computer. Only projects that somebody set
+    // up get a store.
+    let Some(workspace) = folders.iter().find_map(|folder| project_of(folder)) else {
+        return Ok(());
+    };
+    let folder = folders[0].clone();
     let here = Session {
         folder: folder.clone(),
         workspace: workspace.clone(),
@@ -88,7 +92,7 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<()> {
                 "" => random_hex::<8>(),
                 id => id.to_owned(),
             };
-            steps::begin_turn(&store, session, &id)
+            steps::begin_turn(&mut store, &config, session, &id)
         }
     }
 }
@@ -109,36 +113,29 @@ fn first_text<'a>(value: &'a Value, names: &[&str]) -> &'a str {
     texts.find(|text| !text.is_empty()).unwrap_or_default()
 }
 
-/// Where the agent is at work.
-fn folder_of(said: &Value, own: &str) -> String {
+/// Where the agent is at work, and then where it was started, as a command can
+/// have taken it out of the project.
+fn folders_of(said: &Value, own: &str) -> Vec<String> {
+    let started = std::env::var("CLAUDE_PROJECT_DIR").unwrap_or_default();
     let roots = json::list(said, "workspace_roots").iter();
     let named = [json::text(said, "cwd")]
         .into_iter()
         .chain(roots.filter_map(Value::as_str))
+        .chain([&started[..], own])
         .map(from_system)
         // Cursor writes "/c:/project" on Windows.
         .map(|path| match path.strip_prefix('/') {
             Some(rest) if cfg!(windows) && is_full(rest) => rest.to_owned(),
             _ => path,
         });
-    named
+    let mut folders: Vec<_> = named
         .map(|path| path.trim_end_matches('/').to_owned())
-        .find(|path| is_full(path) && !is_top_of_drive(path) && fs::exists(path))
-        .unwrap_or_else(|| own.to_owned())
-}
-
-/// The folder where the hooks were set up, or else the top of the repository. An
-/// agent can go into a folder of the project that looks like a project itself,
-/// and its steps must not end up in a store there.
-fn find_project(folder: &str) -> String {
-    let homes = homes();
-    let mut above = std::iter::successors(Some(folder), |folder| Some(parent(folder)))
-        .take_while(|folder| !is_top_of_drive(folder))
-        .take_while(|folder| !homes.iter().any(|home| is_same(home, folder)));
-    let found = above.find(|folder| is_set_up(folder) || fs::exists(&join(folder, ".git")));
-    found
-        .unwrap_or_else(|| find_workspace(folder, &homes))
-        .to_owned()
+        .filter(|path| is_full(path) && !is_top_of_drive(path) && fs::exists(path))
+        .collect();
+    if folders.is_empty() {
+        folders.push(own.to_owned());
+    }
+    folders
 }
 
 /// "str_replace_editor" and "StrReplaceEditor" are the same tool.
@@ -255,16 +252,28 @@ fn what_ran(input: &Value) -> Option<String> {
         Value::Array(parts) => parts.last()?.as_str()?,
         _ => return None,
     };
-    let is_name = |word: &str| {
-        let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_.".contains(c);
-        !word.is_empty() && !word.starts_with('-') && word.chars().all(is_plain)
-    };
-    // Settings in front, such as TOKEN=..., are passed over.
-    let program = command
-        .split_whitespace()
-        .find(|word| !word.contains('='))?;
-    let program = base_name(program);
-    is_name(program).then(|| format!("Run {program}"))
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_./\\:,+@%".contains(c);
+    // "cd app && npm test" is about npm.
+    let mut parts = command.split(['&', ';', '\n']).map(str::trim);
+    let is_left_out = |part: &str| part.is_empty() || part.starts_with("cd ");
+    let part = parts.find(|part| !is_left_out(part) || part.contains(['\'', '"']))?;
+    if is_left_out(part) {
+        return None;
+    }
+    for word in part.split_whitespace() {
+        // A setting in front, such as TOKEN=... If it is more than one word,
+        // there is no telling where it ends.
+        if let Some((_, value)) = word.split_once('=') {
+            if value.chars().all(is_plain) {
+                continue;
+            }
+            return None;
+        }
+        let name = base_name(word);
+        let is_name = !name.is_empty() && !name.starts_with('-') && word.chars().all(is_plain);
+        return is_name.then(|| format!("Run {name}"));
+    }
+    None
 }
 
 /// The files that an edit names, as they are written there.
@@ -346,6 +355,10 @@ mod tests {
         assert_eq!(ran("/usr/bin/mysql -psecret").as_deref(), Some("Run mysql"));
         assert_eq!(ran("\"$SECRET\" x"), None);
         assert_eq!(ran("echo${KEY}"), None);
+        assert_eq!(ran("TOKEN='a hunter2 b' npm test"), None);
+        assert_eq!(ran("TOKEN=$(cat secret file) npm test"), None);
+        assert_eq!(ran("cd 'a; hunter2 b' && x"), None);
+        assert_eq!(ran("cd app && npm test").as_deref(), Some("Run npm"));
         assert_eq!(ran(""), None);
         let input = json!({ "command": "x -p secret", "description": "Run the tests\nmore" });
         assert_eq!(title(input).as_deref(), Some("Run the tests"));

@@ -15,7 +15,7 @@
 //! tmp/                 unfinished work, emptied by the next writer
 //! ```
 
-use super::cleanup::Cleaned;
+use super::cleanup::{Cleaned, InUse};
 use super::objects::Objects;
 use super::records::{self, Known};
 use super::snapshot::{Current, Snapshot};
@@ -55,6 +55,8 @@ pub struct Store {
     current: Current,
     /// What the limits did to older snapshots since the store was opened.
     pub cleaned: Cleaned,
+    /// Read when a limit is kept, unless it is known already.
+    pub in_use: Option<InUse>,
     /// Last, so that it is given back after everything else is closed.
     lock: Option<Lock>,
 }
@@ -80,6 +82,7 @@ impl Store {
             damaged_records: Vec::new(),
             current: Current::default(),
             cleaned: Cleaned::default(),
+            in_use: None,
             lock: None,
         };
         let has_old = !legacy::find_new(&store).is_empty();

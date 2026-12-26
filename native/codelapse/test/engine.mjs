@@ -122,6 +122,13 @@ class Workspace {
     fs.rmSync(this.path(rel), { recursive: true });
   }
 
+  /** As if "agent setup cursor" had been run. The hooks do nothing elsewhere. */
+  followAgents() {
+    const hook = { command: 'codelapse agent hook cursor' };
+    const hooks = { version: 1, hooks: { stop: [hook] } };
+    this.write('.cursor/hooks.json', JSON.stringify(hooks));
+  }
+
   config(settings) {
     this.write('.vscode/codelapse.json', JSON.stringify(settings));
   }

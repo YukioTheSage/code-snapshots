@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `codelapse agent setup` saves every step of Claude Code, Codex, GitHub Copilot CLI and
+  Cursor, also commands. `codelapse agent undo` takes back one step, or all since your last
+  message, and keeps later edits. See
+  [Save every step of an agent](cli/README.md#save-every-step-of-an-agent).
 - `codelapse worktree` makes Git worktrees faster than Git: 70 instead of 451 ms for
   10,000 files on Linux, or 11 ms with one kept ready. It can bring `node_modules`
   along, and does not remove a worktree that has work in it. VS Code has the commands

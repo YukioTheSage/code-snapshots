@@ -6,6 +6,9 @@ new files and edits that Git does not have yet.
 
 - **You use an AI agent:** paste [the short prompt](#a-prompt-to-paste) into the
   file with your agent's instructions, such as `AGENTS.md` or `CLAUDE.md`.
+- **You want every step saved without asking the agent:** run
+  [`codelapse agent setup`](README.md#save-every-step-of-an-agent). It works with Claude
+  Code, Codex, GitHub Copilot CLI and Cursor.
 - **You are the agent:** follow [the guide](#the-guide). It holds everything the
   short prompt says, and more.
 
@@ -96,6 +99,11 @@ The dry run answers with the files in `changes.added`, `changes.modified` and
 - **Undo only your files:** `codelapse snapshot restore <id> --files src/a.ts,src/b`
   puts these files and folders back and touches nothing else. It removes nothing, so
   delete the files you added yourself.
+- **Undo one step:** if the user ran `codelapse agent setup`, every step of yours is saved.
+  `codelapse agent steps` lists them, and `codelapse agent undo <id> --dry-run`, then
+  without `--dry-run`, takes one back and keeps all later edits. Prefer this to a restore
+  when others work in the folder too. If it answers with `conflicts`, nothing was changed:
+  tell the user, and do not add `--skip-conflicts` on your own.
 - **In a long task**, take a snapshot after each step that works. Unchanged files take
   no more space.
 
@@ -111,6 +119,8 @@ The dry run answers with the files in `changes.added`, `changes.modified` and
 | Read a file as it was | `codelapse files show <id> <path>` |
 | See when a file changed | `codelapse files history <path>` |
 | Find code in all snapshots, also deleted code | `codelapse search query "<question>" --limit 5` |
+| List the saved steps of agents | `codelapse agent steps --limit 10` or `--file <path>` |
+| Undo one step and keep later edits | `codelapse agent undo <id>` |
 | Commit a snapshot, if the user asked for a commit | `codelapse git commit <id> -m "<message>"` |
 | Check that nothing is damaged | `codelapse store verify` |
 

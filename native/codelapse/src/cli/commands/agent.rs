@@ -84,6 +84,9 @@ fn agents(call: &Call) -> Result<Vec<&'static Agent>> {
     found
 }
 
+/// With fewer snapshots than this, the steps of a morning do not fit.
+const ENOUGH: usize = 200;
+
 fn run_setup(call: &Call) -> Result<Reply> {
     let agents = agents(call)?;
     check_is_on_path()?;
@@ -97,7 +100,19 @@ fn run_setup(call: &Call) -> Result<Reply> {
             "note": agent.note,
         }));
     }
-    Ok(Reply::new().with("results", results))
+    let mut reply = Reply::new()
+        .with("workspace", call.workspace())
+        .with("results", results);
+    let limit = call.config()?.max_snapshots;
+    if limit < ENOUGH {
+        reply.set(
+            "warning",
+            format!(
+                "This project keeps {limit} snapshots, and every step can take two. Older steps are soon gone. To keep more: codelapse config set maxSnapshots 1000"
+            ),
+        );
+    }
+    Ok(reply)
 }
 
 /// The hooks name the program alone, so that they work on every computer and

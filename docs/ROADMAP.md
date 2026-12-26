@@ -10,12 +10,14 @@ CodeLapse should stay simple: easy to start with, quick, next to Git and not in 
 
 - Run all tests on macOS. The program has only been compiled for it.
 - Test and time worktrees on Windows and macOS.
+- Try `codelapse agent` in Cursor itself, and with all agents on Windows and macOS.
 - Try the new panel and the search page in VS Code itself on Windows and macOS.
 
 ## Next
 
 - Compare any two snapshots in VS Code. The command line can.
 - Compare a snapshot with a commit in VS Code. The command line can.
+- Show the steps of agents in VS Code, and undo them there.
 - Keep the filter of the list when a project is opened again.
 - Take a snapshot when you switch to another Git branch.
 - Take a snapshot when many lines have changed.
