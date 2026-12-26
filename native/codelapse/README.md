@@ -233,12 +233,19 @@ says how far it is, and the next command goes on from there. A commit in no bran
 `refs/codelapse/removed/<id>`. The snapshots of a copy are moved with it, so it does not matter
 what becomes of those of the project.
 
-Only then is it made smaller, and only by what surely comes back. **What is not known is kept.**
-A tracked file goes if Git's list proves that it is as in the commit and no filter changes it.
-Packages go if the installer's mark is there and no file changed after it, by the time that
-programs cannot set back (`ctime`), and if the installer lists it, as npm and pip do. A
-repository or snapshot store inside is kept as a whole. A file that is also in the main
-folder is not reported, but kept, as the one there can change.
+Only then is it made smaller, and only by what surely comes back. **What is not known is
+kept.** A tracked file goes if Git's list proves that it is as in the commit and no filter
+changes it. Packages go if the installer's mark is there, the installer lists them, as npm
+and pip do, and no file changed after the installation that brought its package. An
+installation writes its files without a pause, so the times that programs cannot set back
+(`ctime`) show each one as a group, also if more was installed since. A file that was
+created by one and written in place later is an edit too. A repository or snapshot store
+inside is kept as a whole. A file that is also in the main folder is not reported, but kept,
+as the one there can change.
+
+Before anything is deleted from packages, it is written down that they are not complete. A
+folder leaves in one step and is deleted then, so a stop never leaves half of one that looks
+like all of it.
 
 **The setup command** (`setup.rs`) is only read from the home folder of the user, never from the
 project, where a stranger could have written it. It runs after the lock is given back.

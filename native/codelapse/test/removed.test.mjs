@@ -36,6 +36,16 @@ const npmList = (...packages) =>
     ),
   });
 
+/** Writes files as an installer does, without a pause, also on a busy computer. */
+const install = (w, files) => {
+  for (let i = 0; i < 20; i++) {
+    for (const file of Object.keys(files)) fs.rmSync(w.at('new', file), { force: true });
+    const start = Date.now();
+    for (const [file, text] of Object.entries(files)) put(w, 'new', file, text);
+    if (Date.now() - start < 60) return;
+  }
+};
+
 const kept = (w) => w.wt('list').removed;
 const keptFiles = (w, i = 0) =>
   tree(w.path(`.git/codelapse/kept/${kept(w)[i].id}/files`)).filter(
@@ -129,7 +139,10 @@ check('only what surely comes back is deleted from what is kept', (w) => {
   left.push('packages/x/node_modules/c/index.js');
   assert.deepEqual(names(keptFiles(w)), left);
   const back = w.wt('restore');
-  assert.deepEqual(back.missing, ['node_modules', 'target']);
+  // One of them is there, but only with the file that somebody added.
+  const missing = ['node_modules', 'packages/x/node_modules', 'target'];
+  assert.deepEqual(back.missing, missing);
+  assert.match(back.message, /changed are back in packages\/x\/node_modules, so copy/);
   assert.match(back.message, /Install or build again/);
   assert.equal(w.gitIn(w.at('new'), 'status', '--porcelain'), '');
 });
@@ -156,25 +169,94 @@ check('a package that was moved in after the installation is kept', (w) => {
   put(w, 'new', 'node_modules/a/index.js');
   put(w, 'new', 'mine.log/index.js', 'my own\n');
   put(w, 'new', 'node_modules/.yarn-integrity', '{}');
-  later();
+  later(300);
   fs.renameSync(w.at('new', 'mine.log'), w.at('new', 'node_modules/mine'));
   const { kept: info } = w.wt('remove', '../new');
   assert.deepEqual(info.onlyHere, ['node_modules/mine/index.js']);
 });
 
-test('what was there before the last installation, but is not of it', async (t) => {
-  const w = repository(t);
+check('an edit is kept, also if something is installed right after it', (w) => {
+  w.write('.gitignore', 'node_modules\n');
+  w.git('commit', '-qam', 'two');
+  const files = ['index.js', 'lib/one.js', 'lib/two.js', 'package.json'];
+  for (const file of files) w.write(`node_modules/a/${file}`, `${file}\n`);
+  w.write('node_modules/single/package.json', '{}');
+  w.write('node_modules/.package-lock.json', npmList('a', 'single'));
+  const list = 'node_modules/.package-lock.json';
+  // The packages come from the main folder, or are installed there.
+  for (const include of [['--include', 'node_modules'], []]) {
+    w.wt('add', '../new', ...include);
+    if (include.length === 0) {
+      const packages = files.map((file) => [`node_modules/a/${file}`, `${file}\n`]);
+      install(w, {
+        ...Object.fromEntries(packages),
+        'node_modules/single/package.json': '{}',
+        [list]: npmList('a', 'single'),
+      });
+    }
+    later(150);
+    // In place, so nothing but the file itself shows it.
+    fs.appendFileSync(w.at('new', 'node_modules/a/lib/one.js'), 'debugging\n');
+    fs.appendFileSync(w.at('new', 'node_modules/single/package.json'), '\n');
+    later(150);
+    install(w, {
+      'node_modules/left-pad/index.js': 'x\n',
+      'node_modules/other/index.js': 'x\n',
+      [list]: npmList('a', 'single', 'left-pad', 'other'),
+    });
+    const edited = ['node_modules/a/lib/one.js', 'node_modules/single/package.json'];
+    const { kept: info, message } = w.wt('remove', '../new');
+    assert.deepEqual(info.onlyHere, edited);
+    assert.match(message, /Not kept, as a tool makes them again: node_modules/);
+    w.wt('tidy');
+    assert.deepEqual(names(keptFiles(w)), edited);
+    const back = w.wt('restore');
+    assert.deepEqual(back.missing, ['node_modules']);
+    assert.match(back.message, /so copy those before you install/);
+    assert.match(
+      fs.readFileSync(w.at('new', 'node_modules/a/lib/one.js'), 'utf8'),
+      /debugging/,
+    );
+    w.wt('remove', '../new', '--no-backup');
+    w.git('branch', '-qD', 'new');
+  }
+});
+
+check('files that came long before are kept if they are moved into packages', (w) => {
+  // Older than the worktree, so only the move shows that they do not belong to it.
+  put(w, 'elsewhere', 'lib/mine.js');
+  put(w, 'elsewhere', 'own/index.js');
+  w.write('node_modules/a/index.js', 'a\n');
+  w.write('node_modules/.yarn-integrity', '{}');
+  later(150);
+  w.wt('add', '../new', '--include', 'node_modules');
+  later(150);
+  fs.renameSync(w.at('elsewhere', 'lib'), w.at('new', 'node_modules/a/lib'));
+  fs.renameSync(w.at('elsewhere', 'own'), w.at('new', 'node_modules/own'));
+  later(150);
+  put(w, 'new', 'node_modules/b/index.js');
+  put(w, 'new', 'node_modules/.yarn-integrity', '{"b": 1}');
+  const { kept: info } = w.wt('remove', '../new');
+  assert.deepEqual(info.onlyHere, [
+    'node_modules/a/lib/mine.js',
+    'node_modules/own/index.js',
+  ]);
+});
+
+check('what was there before the last installation, but is not of it', (w) => {
   w.write('.gitignore', 'node_modules\n.venv\n');
   w.git('commit', '-qam', 'two');
   w.wt('add', '../new');
   const site = '.venv/lib/python3.12/site-packages';
   put(w, 'new', '.venv/pyvenv.cfg', 'home = /usr/bin\n');
-  put(w, 'new', '.venv/bin/activate');
-  put(w, 'new', 'node_modules/a/index.js');
-  put(w, 'new', 'node_modules/a/other.js');
-  put(w, 'new', 'node_modules/a/test/node_modules/c/index.js');
-  put(w, 'new', 'node_modules/.package-lock.json', npmList('a'));
-  await new Promise((resolve) => setTimeout(resolve, 10_500));
+  put(w, 'new', '.venv/bin/activate', 'hash -r\n');
+  install(w, {
+    'node_modules/a/index.js': 'a\n',
+    'node_modules/a/other.js': 'a\n',
+    'node_modules/a/test/node_modules/c/index.js': 'c\n',
+    'node_modules/.package-lock.json': npmList('a'),
+  });
+  later(300);
   put(w, 'new', 'node_modules/a/index.js', 'debugging\n');
   // None of these was made by an installer.
   put(w, 'new', 'node_modules/a/test/node_modules/mine/index.js');
@@ -184,16 +266,15 @@ test('what was there before the last installation, but is not of it', async (t) 
   put(w, 'new', `${site}/mine.py`);
   put(w, 'new', `${site}/local/__init__.py`);
   // Then something is installed.
-  put(w, 'new', 'node_modules/b/index.js');
-  put(w, 'new', 'node_modules/.package-lock.json', npmList('a', 'b'));
-  put(w, 'new', `${site}/pkg/__init__.py`);
-  put(w, 'new', `${site}/pkg/with, comma.py`);
-  put(
-    w,
-    'new',
-    `${site}/pkg-1.dist-info/RECORD`,
-    'pkg/__init__.py,,\n"pkg/with, comma.py",,\npkg-1.dist-info/RECORD,,\n',
-  );
+  later(300);
+  install(w, {
+    'node_modules/b/index.js': 'b\n',
+    'node_modules/.package-lock.json': npmList('a', 'b'),
+    [`${site}/pkg/__init__.py`]: 'one\n',
+    [`${site}/pkg/with, comma.py`]: 'two\n',
+    [`${site}/pkg-1.dist-info/RECORD`]:
+      'pkg/__init__.py,,\n"pkg/with, comma.py",,\npkg-1.dist-info/RECORD,,\n',
+  });
   const { kept: info } = w.wt('remove', '../new');
   const left = [
     `${site}/local/__init__.py`,

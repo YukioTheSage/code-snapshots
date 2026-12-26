@@ -10,6 +10,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// Programs that can be run get 755 from the tests, and from this program what the user
+// allows for new files, as from git. So these must be the same.
+process.umask(0o022);
+
 const here = path.dirname(fileURLToPath(import.meta.url));
 const suffix = process.platform === 'win32' ? '.exe' : '';
 

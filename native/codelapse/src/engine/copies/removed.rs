@@ -4,7 +4,7 @@
 //! limit or cleanup in the project deletes anything in it.
 
 use super::{ConfigOf, Copy, Project, Seen, has_link_above};
-use crate::aside::{OUTSIDE, make_outside, remove_outside, until};
+use crate::aside::{OUTSIDE, delete_folder, delete_rest, make_outside, remove_outside, until};
 use crate::at_risk::{self, Found, Look};
 use crate::engine::restore::restore;
 use crate::engine::{Access, Store, save};
@@ -42,6 +42,8 @@ pub struct Removed {
     small: bool,
     /// Folders that a tool makes again.
     pub again: Vec<String>,
+    /// Those of which something was deleted, or was about to be.
+    incomplete: Vec<String>,
     /// The first files that exist only here, and how many there are.
     pub at_risk: Vec<String>,
     pub at_risk_count: usize,
@@ -73,7 +75,10 @@ impl Removed {
 
 pub struct Restored {
     pub copy: Copy,
+    /// What was not kept and has to be made again.
     pub missing: Vec<String>,
+    /// Those of them that are there, with files that somebody edited.
+    pub partly: Vec<String>,
     pub port: Option<u16>,
     pub skipped: Vec<crate::engine::Skipped>,
 }
@@ -261,11 +266,18 @@ impl Project {
             };
             let found = at_risk::look(&look, &[String::new()]);
             drop(store);
+            self.list.removed[i].incomplete = found.incomplete(&look);
             self.list.removed[i].again = found.again;
             self.save_list()?;
+            crash_point();
+            delete_rest(&one.place).with_context(|| format!("Cannot delete in {}", one.place))?;
             for path in found.spare {
                 let full = join(&top, &path);
-                fs::remove_tree(&full).with_context(|| format!("Cannot delete {full}"))?;
+                match fs::lstat(&full).is_ok_and(|stat| stat.is_dir()) {
+                    true => delete_folder(&one.place, &full),
+                    false => fs::remove_tree(&full),
+                }
+                .with_context(|| format!("Cannot delete {full}"))?;
                 crash_point();
             }
             self.list.removed[i].small = true;
@@ -350,15 +362,17 @@ impl Project {
         let path = &one.copy.path;
         let skipped = write_missing(path, &one, config_of)?;
         crash_point();
+        // What is left there is only what was to be deleted.
+        let _ = remove_outside(&one.place);
         self.list.copies.push(one.copy.clone());
         self.list.removed.remove(at);
         self.save_list()?;
-        let _ = remove_outside(&one.place);
         let had = Note::read(&self.notes(path)).port;
-        let missing = one.again.iter();
-        let missing = missing.filter(|name| !fs::exists(&join(path, name)));
+        let partly = one.incomplete.iter();
+        let partly = partly.filter(|name| fs::exists(&join(path, name)));
         Ok(Restored {
-            missing: missing.cloned().collect(),
+            partly: partly.cloned().collect(),
+            missing: one.incomplete.clone(),
             port: self.give_port(path, had),
             copy: one.copy.clone(),
             skipped,

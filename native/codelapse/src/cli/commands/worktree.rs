@@ -390,21 +390,28 @@ fn run_remove(call: &Call) -> Result<Reply> {
         let undo = format!("codelapse worktree restore \"{}\"", shown(&info.path));
         reply.set(
             "message",
-            kept_message(info.at_risk_count, info.until(), &undo),
+            kept_message(info.at_risk_count, info.until(), &info.again, &undo),
         );
     }
     Ok(reply)
 }
 
 /// What people have to know once something was removed. The same for copies.
-pub fn kept_message(count: usize, until: i64, undo: &str) -> String {
+pub fn kept_message(count: usize, until: i64, again: &[String], undo: &str) -> String {
     let what = match count {
         0 => "What was only there is kept".into(),
         1 => "1 file or folder that was only there is kept".into(),
         _ => format!("{count} files that were only there are kept"),
     };
     let day = crate::dates::day(until);
-    format!("{what} until {day}. Undo with: {undo}")
+    let again = match again {
+        [] => String::new(),
+        _ => format!(
+            " Not kept, as a tool makes them again: {}.",
+            crate::util::name_some(again)
+        ),
+    };
+    format!("{what} until {day}.{again} Undo with: {undo}")
 }
 
 fn run_restore(call: &Call) -> Result<Reply> {
@@ -422,7 +429,7 @@ fn run_restore(call: &Call) -> Result<Reply> {
         .with("port", back.port)
         .with("missing", back.missing.clone());
     if !back.missing.is_empty() {
-        reply.set("message", missing_message(&back.missing));
+        reply.set("message", missing_message(&back.missing, &back.partly));
     }
     if !back.warnings.is_empty() {
         reply.set("warnings", back.warnings);
@@ -430,11 +437,19 @@ fn run_restore(call: &Call) -> Result<Reply> {
     Ok(reply)
 }
 
-pub fn missing_message(missing: &[String]) -> String {
-    format!(
+pub fn missing_message(missing: &[String], partly: &[String]) -> String {
+    let message = format!(
         "Not kept, as a tool makes them again: {}. Install or build again there",
         crate::util::name_some(missing)
-    )
+    );
+    match partly {
+        [] => message,
+        // npm ci, for example, deletes the folder first.
+        _ => format!(
+            "{message}. Files that you changed are back in {}, so copy those before you install",
+            crate::util::name_some(partly)
+        ),
+    }
 }
 
 fn run_forget(call: &Call) -> Result<Reply> {

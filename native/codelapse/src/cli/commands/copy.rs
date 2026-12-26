@@ -855,7 +855,7 @@ fn run_remove(call: &Call) -> Result<Reply> {
     if let Some(kept) = kept {
         reply.set("kept", show_removed(&kept));
         let undo = format!("codelapse copy restore {}", copy.name);
-        let message = kept_message(kept.at_risk_count, kept.until(), &undo);
+        let message = kept_message(kept.at_risk_count, kept.until(), &kept.again, &undo);
         reply.set("message", message);
     }
     Ok(reply)
@@ -882,7 +882,7 @@ fn run_restore(call: &Call) -> Result<Reply> {
         .with("port", back.port)
         .with("missing", back.missing.clone());
     if !back.missing.is_empty() {
-        reply.set("message", missing_message(&back.missing));
+        reply.set("message", missing_message(&back.missing, &back.partly));
     }
     Ok(reply.with_skipped(&back.skipped))
 }
