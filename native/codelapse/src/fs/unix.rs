@@ -4,6 +4,7 @@ use super::{
     DirEntry, Error, Expected, GitStat, Mode, Overwrite, Result, Stat, StatKind, Sync, write_all,
 };
 use compact_str::CompactString;
+use rayon::prelude::*;
 use rustix::fs::{self as sys, AtFlags, FileType, OFlags};
 use rustix::io::Errno;
 use std::fs::File;
@@ -494,8 +495,55 @@ pub fn touch(path: &str) -> Result<()> {
     Ok(file.set_modified(std::time::SystemTime::now())?)
 }
 
+/// Deletes a folder with several threads. Each waits for the drive most of the time, so
+/// there are more than cores.
 pub fn remove_all(path: &str) -> Result<()> {
-    Ok(std::fs::remove_dir_all(path)?)
+    if wants_one_thread(path) {
+        return Ok(std::fs::remove_dir_all(path)?);
+    }
+    let threads = (crate::util::cores() * 2).clamp(2, 8);
+    let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build();
+    let Ok(pool) = pool else {
+        return Ok(std::fs::remove_dir_all(path)?);
+    };
+    pool.install(|| empty(open_folder(sys::CWD, path)?))?;
+    Ok(sys::rmdir(path)?)
+}
+
+fn open_folder(above: impl std::os::fd::AsFd, name: impl rustix::path::Arg) -> Result<File> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    Ok(sys::openat(above, name, flags, sys::Mode::empty())?.into())
+}
+
+/// Deletes all that is in an open folder. Everything is named from there, so that nobody
+/// can lead this elsewhere with a link.
+fn empty(dir: File) -> Result<()> {
+    let is_gone = |result: rustix::io::Result<()>| match result {
+        Err(Errno::NOENT) => Ok(()),
+        other => other,
+    };
+    let mut folders = Vec::new();
+    for item in sys::Dir::read_from(&dir)? {
+        let item = item?;
+        let name = item.file_name();
+        if name == c"." || name == c".." {
+            continue;
+        }
+        let mut kind = item.file_type();
+        if kind == FileType::Unknown {
+            let stat = sys::statat(&dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+            kind = FileType::from_raw_mode(stat.st_mode);
+        }
+        if kind == FileType::Directory {
+            folders.push(name.to_owned());
+        } else {
+            is_gone(sys::unlinkat(&dir, name, AtFlags::empty()))?;
+        }
+    }
+    folders.par_iter().with_max_len(1).try_for_each(|name| {
+        empty(open_folder(&dir, name)?)?;
+        Ok(is_gone(sys::unlinkat(&dir, name, AtFlags::REMOVEDIR))?)
+    })
 }
 
 pub fn set_mode(path: &str, mode: u32) -> Result<()> {

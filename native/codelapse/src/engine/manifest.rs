@@ -8,7 +8,7 @@
 
 use super::scan::{Folder, Item};
 use super::{Hash, Kind, NO_HASH, Store};
-use crate::fs::{self, Mode, Stat, Sync};
+use crate::fs::{self, Mode, Prepared, Stat, Sync};
 use bytemuck::{Pod, Zeroable};
 use std::collections::VecDeque;
 use xxhash_rust::xxh3::xxh3_64;
@@ -136,8 +136,15 @@ impl Manifest {
             .then(|| &self.folders()[item.folder as usize])
     }
 
-    /// Losing the manifest only costs time, so a failure is not reported.
-    pub fn save(store: &Store, root: &Folder, started: i64, file_count: usize) {
+    /// Writes a new one, which counts once it is put in place. Losing the manifest only
+    /// costs time, so a failure is not reported.
+    pub fn prepare(
+        path: &str,
+        tmp_dir: &str,
+        root: &Folder,
+        settled_before: i64,
+        file_count: usize,
+    ) -> Option<Prepared> {
         let mut folders = Vec::new();
         let mut items = Vec::with_capacity(file_count + 64);
         let mut names = Vec::with_capacity(file_count * 16);
@@ -153,7 +160,7 @@ impl Manifest {
                     numbered += 1;
                     queue.push_back(child);
                 }
-                items.push(saved(item, names.len() as u32, number, started));
+                items.push(saved(item, names.len() as u32, number, settled_before));
                 names.extend_from_slice(item.name.as_bytes());
             }
             let count = items.len() as u32 - first;
@@ -164,7 +171,7 @@ impl Manifest {
             });
         }
         if items.len() >= u32::MAX as usize || names.len() >= u32::MAX as usize {
-            return;
+            return None;
         }
         let mut data = Vec::with_capacity(
             HEAD + size_of_val(&folders[..]) + size_of_val(&items[..]) + names.len(),
@@ -181,23 +188,25 @@ impl Manifest {
             name_bytes: names.len() as u64,
         };
         data[..HEAD].copy_from_slice(bytemuck::bytes_of(&head));
-        let tmp = fs::temporary_name(&store.tmp_dir());
-        let written = fs::write(&tmp, &data, Mode::File, Sync::None);
-        if written
-            .and_then(|()| fs::rename(&tmp, &store.path("manifest"), Sync::None))
-            .is_err()
-        {
-            let _ = fs::remove(&tmp);
-        }
+        Prepared::write(path, &data, tmp_dir, Mode::File, Sync::None).ok()
     }
 }
 
 /// Whether the file was last changed long enough before then.
 pub fn is_older(stat: &Stat, then: i64) -> bool {
-    stat.mtime.max(stat.ctime) < then - SETTLE_TIME
+    is_before(stat, settled_before(then))
 }
 
-fn saved(item: &Item, name_start: u32, folder: u32, started: i64) -> SavedItem {
+/// A file last changed before this can be told from one that changes after now.
+pub fn settled_before(now: i64) -> i64 {
+    now - SETTLE_TIME
+}
+
+pub fn is_before(stat: &Stat, then: i64) -> bool {
+    stat.mtime.max(stat.ctime) < then
+}
+
+fn saved(item: &Item, name_start: u32, folder: u32, settled_before: i64) -> SavedItem {
     let Stat {
         size,
         mtime,
@@ -215,7 +224,9 @@ fn saved(item: &Item, name_start: u32, folder: u32, started: i64) -> SavedItem {
         name_start,
         name_bytes: item.name.len() as u16,
         kind: item.kind as u8,
-        trusted: (item.settled && is_older(&item.stat, started)) as u8,
+        // If it is known, it was trusted before and is still the same.
+        trusted: (item.known && !item.kept || item.settled && is_before(&item.stat, settled_before))
+            as u8,
         folder,
         mode,
     }

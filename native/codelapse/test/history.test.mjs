@@ -140,3 +140,43 @@ test('a snapshot with missing content does not hide the others', (t) => {
   assert.equal(files['b/b.txt'], undefined);
   assert.deepEqual(files['c/c.txt'], [2]);
 });
+
+test('a long history is read in parts, also when the copy is damaged', async (t) => {
+  const w = workspace(t);
+  const first = w.create('first');
+  const folder = '.snapshots/store/snapshots';
+  const record = JSON.parse(w.read(`${folder}/${first}.json`));
+  for (let i = 1; i < 700; i++) {
+    // Not in the order of their numbers.
+    const id = `snapshot-${1000 + ((i * 37) % 700)}-0000000${i % 10}`;
+    const other = { ...record, id, sequence: i + 1, description: `${i}` };
+    w.write(`${folder}/${id}.json`, JSON.stringify(other));
+  }
+  await new Promise((resolve) => setTimeout(resolve, 2100));
+  const list = () =>
+    w.ok('snapshot', 'list').snapshots.map((snapshot) => snapshot.description);
+  const expected = [
+    'first',
+    ...Array.from({ length: 699 }, (_, i) => `${i + 1}`),
+  ];
+  const copy = '.snapshots/store/records';
+  assert.deepEqual(list(), expected);
+  assert.ok(w.exists(copy));
+  assert.deepEqual(list(), expected);
+
+  const good = w.read(copy, null);
+  for (const at of [8, 16, 20, 30, good.length >> 1, good.length - 1]) {
+    const bad = Buffer.from(good);
+    bad[at] ^= 1;
+    w.write(copy, bad);
+    assert.deepEqual(list(), expected);
+  }
+  w.write(copy, good.subarray(0, good.length >> 1));
+  assert.deepEqual(list(), expected);
+  w.write(copy, good);
+  w.ok('snapshot', 'delete', `snapshot-${1000 + 37}-00000001`);
+  assert.deepEqual(
+    list(),
+    expected.filter((name) => name !== '1'),
+  );
+});

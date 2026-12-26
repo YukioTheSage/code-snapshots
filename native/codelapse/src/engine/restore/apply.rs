@@ -16,11 +16,16 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 /// Restored files only have to be permanent before restore.journal is removed.
 /// Until then a power cut is undone like any other interruption.
-const SYNC: Sync = if fs::CAN_SYNC_DRIVE {
-    Sync::None
-} else {
-    Sync::Batch
-};
+///
+/// Where one call can do that for all files, it also writes out what other programs have
+/// left to write. For a few files it takes less to sync each.
+fn syncs_drive(journal: &Journal) -> bool {
+    const FEW: usize = 24;
+    let is_small = journal.folders.is_empty()
+        && journal.created.is_empty()
+        && journal.writes.len() + journal.deletes.len() <= FEW;
+    fs::CAN_SYNC_DRIVE && !is_small
+}
 
 thread_local! {
     static CONTENT: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
@@ -29,6 +34,8 @@ thread_local! {
 /// What the threads share.
 struct Apply<'a> {
     store: &'a Store,
+    /// How each file is written.
+    sync: Sync,
     files: AtomicUsize,
     /// The first error. The other threads stop when they see it.
     err: OnceLock<Error>,
@@ -37,22 +44,27 @@ struct Apply<'a> {
 /// Returns how many files were written.
 pub fn apply(store: &Store, journal: &Journal) -> Result<usize> {
     start_threads();
+    let syncs_drive = syncs_drive(journal);
     let mut apply = Apply {
         store,
+        sync: if syncs_drive { Sync::None } else { Sync::Batch },
         files: AtomicUsize::new(0),
         err: OnceLock::new(),
     };
-    let changed =
-        if fs::CAN_SYNC_DRIVE && !(journal.created.is_empty() && journal.writes.is_empty()) {
-            apply.change_files_while_syncing(journal)
-        } else {
-            apply.change_files(journal)
-        };
+    let changed = if syncs_drive && !(journal.created.is_empty() && journal.writes.is_empty()) {
+        apply.change_files_while_syncing(journal)
+    } else {
+        apply.change_files(journal)
+    };
     changed?;
     if let Some(err) = apply.err.take() {
         return Err(err);
     }
-    sync(store, journal)?;
+    if syncs_drive {
+        sync(store, journal)?;
+    } else {
+        sync_folders(store, journal)?;
+    }
     Ok(apply.files.into_inner())
 }
 
@@ -61,16 +73,24 @@ pub fn sync(store: &Store, journal: &Journal) -> Result<()> {
     if fs::CAN_SYNC_DRIVE && fs::sync_drive(&store.workspace).is_ok() {
         return Ok(());
     }
+    sync_folders(store, journal)
+}
+
+/// Enough if each file was synced when it was written.
+fn sync_folders(store: &Store, journal: &Journal) -> Result<()> {
     let changes = journal.writes.iter().chain(&journal.deletes);
     let paths = changes
         .map(|change| &change.path)
         .chain(journal.created.iter().map(|folder| &folder.path));
     let folders: BTreeSet<&str> = paths.map(|path| parent(path)).collect();
     let sync_all = || {
-        for folder in folders {
-            match fs::sync_dir(&join(&store.workspace, folder)) {
-                Err(fs::Error::NotFound) => {}
-                other => other?,
+        for mut folder in folders {
+            // An emptied folder is gone, and the one above it has to say so.
+            loop {
+                match fs::sync_dir(&join(&store.workspace, folder)) {
+                    Err(fs::Error::NotFound) if !folder.is_empty() => folder = parent(folder),
+                    other => break other?,
+                }
             }
         }
         fs::finish_batch(&store.tmp_dir())
@@ -203,7 +223,7 @@ impl Apply<'_> {
                     })?;
                 }
             }
-            if !fs::CAN_SYNC_DRIVE {
+            if self.sync != Sync::None {
                 fs::sync_dir(&full).context(path)?;
             }
             Ok(())
@@ -233,7 +253,7 @@ impl Apply<'_> {
             let edited = || format!("{path} was edited during the restore");
             let kind = change.before.kind;
             if kind == change.after.kind && kind.is_regular() {
-                match fs::overwrite(&full, data, &change.stat, SYNC) {
+                match fs::overwrite(&full, data, &change.stat, self.sync) {
                     Ok(Overwrite::NotPossible) => {}
                     Ok(Overwrite::Changed) => bail!(edited()),
                     Ok(Overwrite::Done) => return self.count(path, Ok(())),
@@ -256,7 +276,7 @@ impl Apply<'_> {
         let result = if state.kind == Kind::Link {
             fs::make_link(&full, data)
         } else {
-            fs::create(&full, data, state.write_mode(), SYNC)
+            fs::create(&full, data, state.write_mode(), self.sync)
         };
         self.count(path, result)
     }

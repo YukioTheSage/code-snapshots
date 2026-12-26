@@ -176,7 +176,11 @@ impl Store {
     /// Every file that restoring some snapshot brings back. What only the undo of
     /// a step needs is not among them.
     pub fn restorable(&self) -> Result<HashSet<Hash>> {
-        let roots = self.snapshots().iter().map(|snapshot| snapshot.root);
+        self.files_under(self.snapshots().iter().map(|snapshot| snapshot.root))
+    }
+
+    /// The hashes of all files in some folders.
+    pub fn files_under(&self, roots: impl Iterator<Item = Hash>) -> Result<HashSet<Hash>> {
         Ok(self.all_under(roots, Err)?.1)
     }
 

@@ -19,7 +19,7 @@ use super::snapshot::Step;
 use super::tree::FileMap;
 use super::{Config, Snapshot, Store, TreeEntry};
 use crate::diff::{as_text, merge};
-use crate::fs::{self, Mode};
+use crate::fs::{self, Mode, Prepared, Sync};
 use crate::path::is_under;
 use crate::util::now_ms;
 use anyhow::{Context, Result, bail};
@@ -94,7 +94,10 @@ impl Running {
 
     fn save(&self, store: &Store) -> Result<()> {
         let data = serde_json::to_vec(self)?;
-        fs::write_soon(&store.path(RUNNING), &data, &store.tmp_dir(), Mode::File)
+        // A power cut also ends the agent, so this does not wait for the drive.
+        let path = store.path(RUNNING);
+        Prepared::write(&path, &data, &store.tmp_dir(), Mode::File, Sync::None)
+            .and_then(Prepared::put_in_place)
             .context("Cannot save what the agent is doing")
     }
 
@@ -447,6 +450,8 @@ impl TakeBack<'_> {
         let old = self.files.store.flatten(&step.before)?;
         let new = self.files.store.flatten(&step.after)?;
         let paths: BTreeSet<&String> = old.keys().chain(new.keys()).collect();
+        self.files
+            .look_ahead(&paths.iter().copied().collect::<Vec<_>>());
         for path in paths {
             let now = match self.files.now(path, &new) {
                 Ok(now) => now,

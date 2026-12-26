@@ -246,15 +246,48 @@ pub fn write_soon(path: &str, data: &[u8], tmp_dir: &str, mode: Mode) -> Result<
 }
 
 fn replace(path: &str, data: &[u8], tmp_dir: &str, mode: Mode, sync: Sync) -> Result<()> {
-    let tmp = temporary_name(tmp_dir);
-    let written = write(&tmp, data, mode, sync).and_then(|()| {
-        crash_point();
-        rename(&tmp, path, sync)
-    });
-    if written.is_err() {
-        let _ = remove(&tmp);
+    Prepared::write(path, data, tmp_dir, mode, sync)?.put_in_place()
+}
+
+/// The new version of a small file, written but not in its place yet. If it never
+/// gets there, it is deleted.
+pub struct Prepared {
+    tmp: String,
+    path: String,
+    sync: Sync,
+}
+
+impl Prepared {
+    pub fn write(
+        path: &str,
+        data: &[u8],
+        tmp_dir: &str,
+        mode: Mode,
+        sync: Sync,
+    ) -> Result<Prepared> {
+        let prepared = Prepared {
+            tmp: temporary_name(tmp_dir),
+            path: path.to_owned(),
+            sync,
+        };
+        write(&prepared.tmp, data, mode, sync)?;
+        Ok(prepared)
     }
-    written
+
+    pub fn put_in_place(mut self) -> Result<()> {
+        crash_point();
+        rename(&self.tmp, &self.path, self.sync)?;
+        self.tmp.clear();
+        Ok(())
+    }
+}
+
+impl Drop for Prepared {
+    fn drop(&mut self) {
+        if !self.tmp.is_empty() {
+            let _ = remove(&self.tmp);
+        }
+    }
 }
 
 /// A new name in dir for a file that is not finished yet.

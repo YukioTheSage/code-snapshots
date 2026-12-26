@@ -11,6 +11,7 @@ import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
+import { isDeepStrictEqual } from 'node:util';
 import { windows, workspace } from './engine.mjs';
 
 const bin =
@@ -410,7 +411,10 @@ check('an undo of a step stopped at any moment is undone or complete', (w) => {
   const [step] = w.ok('agent', 'steps').steps;
   // In no snapshot when the undo begins.
   for (let i = 0; i < 6; i++) {
-    w.write(`edited${i}`, lines.with(2, 'agent\n').with(15, `u${i}\n`).join(''));
+    w.write(
+      `edited${i}`,
+      lines.with(2, 'agent\n').with(15, `u${i}\n`).join(''),
+    );
   }
   const before = w.files();
   const work = (files) => files.edited3;
@@ -578,3 +582,41 @@ check('making and removing a copy can be stopped at any moment', (w) => {
     }
   }
 });
+
+check(
+  'a restore of a few files, stopped or failed anywhere, is undone',
+  (w) => {
+    // A few files are each sent to the drive on their own.
+    const change = () => {
+      w.write('a/one.txt', '1\n');
+      w.write('a/two.txt', '2\n');
+      w.write('gone/deep/file.txt', 'deleted by the restore of old\n');
+      w.write('b.txt', 'long '.repeat(1000));
+    };
+    change();
+    w.create('new', '--favorite');
+    const now = w.files();
+    w.remove('gone');
+    w.write('a/one.txt', 'old\n');
+    w.write('b.txt', 'old '.repeat(1000));
+    const old = w.create('old', '--favorite');
+    const before = w.files();
+    for (const at of [crashAt, failAt]) {
+      let stopped = 0;
+      for (let n = 1; ; n++) {
+        assert.ok(n < 300);
+        change();
+        const { code } = at(w, n, 'snapshot', 'restore', old);
+        if (code === 0) break;
+        stopped++;
+        w.ok('status');
+        const found = w.files();
+        const is = (files) => isDeepStrictEqual(found, files);
+        assert.ok(is(now) || is(before), `stopped at ${n}`);
+      }
+      assert.ok(stopped > 2);
+      assert.deepEqual(w.files(), before);
+    }
+    verify(w);
+  },
+);

@@ -654,3 +654,50 @@ check('the API has the same', (w) => {
   call('updateProjectCopy', { name: 'one' });
   assert.equal(call('removeProjectCopy', { name: 'one' }).removed, true);
 });
+
+// ---- Shortcuts that must not change the result ----
+
+check('an edit right after a copy was made is seen, even if it hides', (w) => {
+  for (let i = 0; i < 60; i++) w.write(`many/${i}.txt`, `file ${i} old\n`);
+  for (let round = 0; round < 3; round++) {
+    const name = `c${round}`;
+    const a = copy(w, name);
+    for (let i = 0; i < 60; i++) {
+      // The same size, and the time it had.
+      const file = a.path(`many/${i}.txt`);
+      const { atime, mtime } = fs.statSync(file);
+      fs.writeFileSync(file, `file ${i} n${round}w\n`);
+      fs.utimesSync(file, atime, mtime);
+    }
+    assert.equal(list(w).copies.find((one) => one.name === name).changedCount, 60);
+    assert.equal(merge(w, name).changes.modified.length, 60);
+    assert.equal(w.read('many/7.txt'), `file 7 n${round}w\n`);
+    a.write('many/7.txt', `file 7 m${round}w\n`);
+    assert.deepEqual(merge(w, name).changes.modified, ['many/7.txt']);
+    assert.equal(w.read('many/7.txt'), `file 7 m${round}w\n`);
+    w.write('many/8.txt', `file 8 p${round}w\n`);
+    update(w, name);
+    assert.equal(a.read('many/8.txt'), `file 8 p${round}w\n`);
+    a.ok('store', 'verify');
+    w.ok('copy', 'remove', name);
+  }
+  w.ok('store', 'verify');
+});
+
+check('removing a copy deletes all of it and nothing a link leads to', (w) => {
+  const a = copy(w, 'one');
+  const outside = path.join(path.dirname(w.dir), 'outside');
+  fs.mkdirSync(outside);
+  fs.writeFileSync(path.join(outside, 'keep.txt'), 'keep\n');
+  const deep = Array.from({ length: 150 }, () => 'd').join('/');
+  a.write(`node_modules/${deep}/file.txt`, 'x');
+  for (let i = 0; i < 300; i++) a.write(`node_modules/m${i % 30}/${i}.js`, 'x');
+  if (!windows) {
+    fs.symlinkSync(outside, a.path('node_modules/link'));
+    fs.chmodSync(a.path('node_modules/m3'), 0o555);
+  }
+  w.ok('copy', 'remove', 'one');
+  const folder = path.dirname(a.dir);
+  assert.deepEqual(fs.existsSync(folder) ? fs.readdirSync(folder) : [], []);
+  assert.deepEqual(fs.readdirSync(outside), ['keep.txt']);
+});
