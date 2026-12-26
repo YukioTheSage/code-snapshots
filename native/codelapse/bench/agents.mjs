@@ -4,6 +4,7 @@
 //   node agents.mjs --dir /tmp/agents --files 10000 --rounds 15 \
 //     old=path/to/codelapse new=path/to/another
 //
+// --requests saves what the user asks for, and times codelapse why.
 // The first program is the one the others are compared with, so name the same one
 // twice to see how much is noise. --history makes so many steps first. --only
 // steps, --only copies or --only alerts, leaves out the rest. --dir must not exist yet
@@ -24,6 +25,7 @@ const { values, positionals } = parseArgs({
     rounds: { type: 'string', default: '15' },
     history: { type: 'string', default: '0' },
     only: { type: 'string', default: '' },
+    requests: { type: 'boolean', default: false },
   },
 });
 if (!values.dir || !positionals.length) {
@@ -55,6 +57,7 @@ class Racer {
     this.bin = path.resolve(bin);
     this.dir = path.join(base, name, 'app');
     this.count = 0;
+    this.turn = 1;
     for (let i = 0; i < files; i++) this.write(i, 0);
     // The setup itself wants the program on the PATH.
     const settings = path.join(this.dir, '.claude/settings.local.json');
@@ -62,8 +65,15 @@ class Racer {
     const command = 'codelapse agent hook claude';
     const hooks = { Stop: [{ hooks: [{ type: 'command', command }] }] };
     fs.writeFileSync(settings, JSON.stringify({ hooks }));
+    if (values.requests) {
+      const config = path.join(this.dir, '.vscode/codelapse.json');
+      fs.mkdirSync(path.dirname(config));
+      fs.writeFileSync(config, JSON.stringify({ saveAgentRequests: true }));
+    }
     this.run('snapshot', 'create', 'first');
     const help = spawnSync(this.bin, ['copy', '--help'], { encoding: 'utf8' });
+    const why = spawnSync(this.bin, ['why', '--help'], { encoding: 'utf8' });
+    this.canExplain = why.status === 0;
     this.canPrepare = help.stdout.includes('prepare');
   }
 
@@ -91,7 +101,8 @@ class Racer {
   hook(event, more = {}) {
     const said = {
       session_id: 's1',
-      prompt_id: 'turn 1',
+      prompt_id: `turn ${this.turn}`,
+      prompt: 'Make the greeting friendly',
       cwd: this.dir,
       hook_event_name: event,
       ...more,
@@ -141,10 +152,17 @@ function steps(round, racers) {
     time('after nothing', racer, racer.hook('PostToolUse', step));
   }
   for (const racer of racers) {
+    racer.turn += values.requests ? 1 : 0;
     time('user message', racer, racer.hook('UserPromptSubmit'));
   }
   for (const racer of racers) {
     time('agent steps', racer, racer.run('agent', 'steps'));
+  }
+  if (racers.every((racer) => racer.canExplain) && values.requests) {
+    const name = nameOf((round * 37 + version) % files);
+    for (const racer of racers) {
+      time('why, one line', racer, racer.run('why', `${name}:1`));
+    }
   }
   for (const racer of racers) {
     time('undo last', racer, racer.run('agent', 'undo', 'last'));

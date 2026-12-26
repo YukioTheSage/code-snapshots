@@ -1,12 +1,13 @@
 //! Steps of AI agents.
 
+use super::requests::{NAMED, files_of, run_forget, run_requests};
 use crate::cli::agents::setup::{install, uninstall};
 use crate::cli::agents::{AGENTS, Agent, HOOK_COMMAND, find, hook, names};
 use crate::cli::call::{Call, Reply, split_list};
 use crate::cli::command::{Command, Opt};
 use crate::cli::show;
 use crate::engine::steps::{self, OnConflict, Undone};
-use crate::engine::{Access, Snapshot, Store};
+use crate::engine::{Access, Snapshot, Store, requests};
 use crate::json::Object;
 use crate::path::is_under;
 use anyhow::{Context, Result, bail};
@@ -42,7 +43,7 @@ pub static COMMANDS: &[Command] = &[
     Command::new(
         "agent undo",
         "<step>",
-        "Undo one step by its ID, or the \"last\" one, and keep all other changes",
+        "Undo a step or a request by its ID, or the \"last\" step, and keep all other changes",
         run_undo,
     )
     .options(&[
@@ -56,6 +57,28 @@ pub static COMMANDS: &[Command] = &[
             "Leave files alone where the step cannot be told from later edits",
         ),
     ]),
+    Command::new(
+        "agent requests",
+        "",
+        "List what you asked agents for, their answers and what changed",
+        run_requests,
+    )
+    .options(&[
+        Opt::value("limit", "number", "Show at most this many, newest kept")
+            .short("l")
+            .default("20"),
+        Opt::value(
+            "file",
+            "file",
+            "Only requests for which this file or folder changed",
+        ),
+    ]),
+    Command::new(
+        "agent forget",
+        "<request>",
+        "Delete a saved request by its ID, or \"all\" of them, and keep the snapshots",
+        run_forget,
+    ),
     Command::new(
         "agent hook",
         "<agent>",
@@ -171,25 +194,16 @@ fn run_steps(call: &Call) -> Result<Reply> {
         {
             continue;
         }
-        shown.push(describe(snapshot, files, undone.contains(&snapshot.id[..])));
+        let is_undone = undone.contains(&snapshot.id[..]);
+        shown.push(describe(&store, snapshot, files, is_undone));
     }
     shown.reverse();
     Ok(Reply::new().with("total", shown.len()).with("steps", shown))
 }
 
-fn files_of(store: &Store, snapshot: &Snapshot) -> Result<BTreeSet<String>> {
-    let mut files = BTreeSet::new();
-    if let Some(step) = &snapshot.step {
-        files.extend(store.flatten(&step.before)?.into_keys());
-        files.extend(store.flatten(&step.after)?.into_keys());
-    }
-    Ok(files)
-}
-
-fn describe(snapshot: &Snapshot, files: BTreeSet<String>, is_undone: bool) -> Value {
-    /// A step can change thousands, which nobody wants to read in a list.
-    const NAMED: usize = 20;
+fn describe(store: &Store, snapshot: &Snapshot, files: BTreeSet<String>, is_undone: bool) -> Value {
     let step = snapshot.step.clone().unwrap_or_default();
+    let request = requests::id_of(&step);
     let mut shown = Object::new();
     let mut add = |name: &str, value: Value| shown.insert(name.into(), value);
     add("id", snapshot.id.as_str().into());
@@ -201,6 +215,12 @@ fn describe(snapshot: &Snapshot, files: BTreeSet<String>, is_undone: bool) -> Va
         add("turn", step.turn.into());
     }
     add("tool", step.tool.into());
+    if let Some(id) = request {
+        add("requestId", id.as_str().into());
+        if let Some(request) = requests::load(store, &id) {
+            add("request", request.request.into());
+        }
+    }
     add("fileCount", files.len().into());
     add("files", files.into_iter().take(NAMED).collect());
     if step.overlaps {

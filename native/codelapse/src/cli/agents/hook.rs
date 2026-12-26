@@ -14,6 +14,7 @@ use crate::engine::{Access, Store};
 use crate::fs;
 use crate::json;
 use crate::path::{base_name, from_system, inside, is_full, join, parent};
+use crate::secrets::hide;
 use crate::util::{hex, random_hex};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
@@ -158,6 +159,10 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
         }
         ("stop" | "subagentstop" | "interrupt", None) => {
             steps::end_all(&mut store, &config, session, worker)?;
+            let answer = json::text(&said, "last_assistant_message");
+            if config.save_requests && event == "stop" && !answer.trim().is_empty() {
+                steps::answered(&store, session, turn, &to_keep(answer))?;
+            }
         }
         (_, None) => {
             let id = match turn {
@@ -168,13 +173,36 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
                 id,
                 ..Asked::default()
             };
+            let request = json::text(&said, "prompt");
             if config.agent_alerts {
-                asked.request = in_short(json::text(&said, "prompt"));
+                asked.request = in_short(&hide(start_of(request)).0);
+            }
+            if config.save_requests && !request.trim().is_empty() {
+                asked.whole = Some((agent.name.into(), to_keep(request)));
             }
             steps::begin_turn(&mut store, &config, session, asked)?;
         }
     }
     Ok(None)
+}
+
+/// Enough of a message for all that is kept of it. A log that was pasted can have
+/// megabytes, and the agent waits.
+fn start_of(message: &str) -> &str {
+    const ENOUGH: usize = 20_000;
+    let end = message.char_indices().nth(ENOUGH);
+    end.map_or(message, |(end, _)| &message[..end])
+}
+
+/// A message without passwords and keys, as far as they are found, and not all of a very
+/// long one: that is mostly a log or a file that was pasted.
+fn to_keep(message: &str) -> String {
+    const MOST: usize = 4000;
+    let (text, _) = hide(start_of(message.trim()));
+    match text.char_indices().nth(MOST) {
+        Some((end, _)) => format!("{}...", &text[..end]),
+        None => text,
+    }
 }
 
 /// A request in one line, cut short, for others who want to know what it is about.

@@ -106,6 +106,22 @@ impl<'a> LineDiff<'a> {
         self.edits.iter().filter(|edit| **edit == kind).count()
     }
 
+    /// For each line of the new text, which one it was in the old text. Nothing for the
+    /// lines that were added.
+    pub fn origins(&self) -> Vec<Option<usize>> {
+        let mut origins = Vec::with_capacity(self.new.len());
+        let mut old = 0;
+        for edit in &self.edits {
+            match edit {
+                Edit::Same => origins.push(Some(old)),
+                Edit::Insert => origins.push(None),
+                Edit::Delete => {}
+            }
+            old += usize::from(*edit != Edit::Insert);
+        }
+        origins
+    }
+
     /// The changes, with this many unchanged lines around them.
     pub fn hunks(&self, around: usize) -> Vec<Hunk> {
         let mut hunks = Vec::new();

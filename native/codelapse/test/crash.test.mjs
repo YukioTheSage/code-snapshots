@@ -12,6 +12,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
+import { Agent } from './agent.mjs';
 import { windows, workspace } from './engine.mjs';
 
 const bin =
@@ -654,3 +655,33 @@ check(
     verify(w);
   },
 );
+
+check('a step that is stopped leaves no half of a request', (w) => {
+  w.followAgents();
+  w.config({ saveAgentRequests: true, maxSnapshots: 3 });
+  const a = new Agent(w);
+  const stopAt = (n, event, fields) => {
+    const env = { CODELAPSE_CRASH_AT: String(n) };
+    return a.tell(event, fields, env);
+  };
+  // Each step also makes the limit delete an older one, which notes its lines.
+  for (let n = 1; n < 40; n++) {
+    a.turn = `turn ${n}`;
+    a.tell('UserPromptSubmit', { prompt: `Change ${n}` });
+    a.edit('a.txt', `first ${n}\n`);
+    const input = { file_path: w.path('b.txt') };
+    const step = { tool_name: 'Edit', tool_input: input, tool_use_id: `x${n}` };
+    a.tell('PreToolUse', step);
+    w.write('b.txt', `second ${n}\n`);
+    stopAt(n, 'PostToolUse', step);
+    stopAt(n, 'Stop', { last_assistant_message: `Done ${n}` });
+    assert.equal(w.read('b.txt'), `second ${n}\n`);
+    const { requests } = w.ok('agent', 'requests', '--limit', '100');
+    assert.ok(requests.some((one) => one.request === `Change ${n}`));
+    const { parts } = w.ok('why', 'a.txt:1');
+    const { request } = requests.find((one) => one.id === parts[0].requestId);
+    assert.equal(request, `Change ${n}`);
+    const saved = fs.readdirSync(w.path('.snapshots/store/requests'));
+    assert.equal(saved.length, requests.length);
+  }
+});

@@ -1,5 +1,6 @@
 //! Commands that are one word.
 
+use super::requests::run_why;
 use crate::cli::api::{run_api, run_batch};
 use crate::cli::call::{Call, Reply};
 use crate::cli::command::{Command, Opt};
@@ -15,6 +16,12 @@ pub static COMMANDS: &[Command] = &[
         "",
         "Show the workspace and its snapshots",
         run_status,
+    ),
+    Command::new(
+        "why",
+        "<file:line>",
+        "Say which agent wrote a line, and what the user asked for",
+        run_why,
     ),
     Command::new(
         "api",

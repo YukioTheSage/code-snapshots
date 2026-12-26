@@ -49,6 +49,7 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `api.test.mjs`       | `api`, `batch`, `serve` and `watch`                               |
 | `worktree.test.mjs`  | Worktrees, against what git makes, also when stopped midway       |
 | `agent.test.mjs`     | Steps of AI agents, their hooks, and undoing one step             |
+| `why.test.mjs`       | Saved requests, and who wrote a line, in random histories         |
 | `copy.test.mjs`      | Copies of a project, and bringing changes together                |
 | `spare.test.mjs`     | Copies made in advance, against others, also when stopped midway  |
 | `extension.test.mjs` | What is passed on to the extension, with a stand-in for it        |
@@ -62,7 +63,7 @@ read are skipped for root.
 
 `bench/race.mjs` races one or more builds of the program against git; how to run it is at its top.
 `bench/worktree.mjs` races worktrees and copies against git.
-`bench/agents.mjs` times the hooks of agents, undoing a step, and copies.
+`bench/agents.mjs` times the hooks of agents, undoing a step, and copies. With `--requests`, also `why`.
 `bench/commands.mjs` times everything else a program answers, with a long history.
 
 ## Layout
@@ -184,6 +185,16 @@ one comes back. If it was edited since, the two changes are put together line by
 the same or neighbouring lines are a conflict. The files are written like a restore, with a
 backup and the journal, and the undo is saved as a step.
 
+**Requests** (`engine/requests.rs`, `engine/why.rs`, `secrets.rs`). With `saveAgentRequests`, the
+message of the user waits in `store/agents` until a step for it changes files, and then gets a
+file in `store/requests`. Its ID is a hash of the session and the message, so that every step
+leads to it. Before a step is deleted, its request notes a hash of each line that it wrote.
+
+`why` follows each line back from snapshot to snapshot, for as long as it was in the one before.
+After a restore or an undo, it goes on where the files came from. If the snapshots between two
+are gone, the notes of the requests say who wrote a line. A test makes random histories in which
+each line names its writer. `CODELAPSE_HISTORIES=120` makes more of them than usual.
+
 **Copies for agents** (`engine/copies.rs`, `engine/bring.rs`). A copy is a folder with a
 store of its own. The packs of the project's store are hard links there, so that only the
 files are written. It is made under a hidden name and renamed when it is complete. Nobody
@@ -283,6 +294,7 @@ names and removes nothing.
   stop the program.
 - The hooks in Cursor itself, and of any agent on Windows and macOS. Claude Code 2.1.358,
   Codex 0.180.0 and Copilot CLI 1.0.129 were run on Linux, with a stand-in for the model.
+- Saving requests with Copilot CLI and Cursor.
 - Copies, and notes between agents in them, on Windows and macOS, and this version of the notes
   with real models. An early trial with hand-made notes and Claude Sonnet is what they are based on.
 - macOS. The code passes the compiler's checks for it, but has not run there.

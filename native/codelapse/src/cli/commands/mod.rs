@@ -13,6 +13,7 @@ pub mod filter;
 pub mod find;
 mod git;
 mod hooks;
+mod requests;
 mod rules;
 mod search;
 pub mod snapshots;

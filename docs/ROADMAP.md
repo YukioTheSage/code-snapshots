@@ -23,6 +23,9 @@ CodeLapse should stay simple: easy to start with, quick, next to Git and not in 
 - Compare any two snapshots in VS Code. The command line can.
 - Compare a snapshot with a commit in VS Code. The command line can.
 - Show the steps of agents in VS Code, and undo them there.
+- Show the request behind a line in VS Code. `codelapse why` does it in a terminal.
+- Keep the requests from a copy when it is merged.
+- Hand a task over to another agent, with what was asked, tried and undone.
 - Keep the filter of the list when a project is opened again.
 - Take a snapshot when you switch to another Git branch.
 - Take a snapshot when many lines have changed.

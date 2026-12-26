@@ -13,6 +13,7 @@ mod fs;
 mod git;
 mod json;
 mod path;
+mod secrets;
 mod settings;
 mod util;
 mod worktree;

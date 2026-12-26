@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { Agent } from './agent.mjs';
 import { program, windows, workspace } from './engine.mjs';
 
 const TEN = Array.from({ length: 10 }, (_, i) => `line ${i}\n`).join('');
@@ -17,74 +18,6 @@ const check = (name, body, options = {}) =>
     a.w.followAgents();
     return body(a, t);
   });
-
-/** Plays the part of an agent's program. */
-class Agent {
-  constructor(w, name = 'claude', session = 's1') {
-    this.w = w;
-    this.name = name;
-    this.session = session;
-    this.turn = 'turn 1';
-    this.count = 0;
-  }
-
-  /** Another one in the same folder. */
-  other(session) {
-    return new Agent(this.w, this.name, session);
-  }
-
-  tell(event, fields = {}, env = {}) {
-    const [file, ...first] = this.w.engine.command;
-    const said = {
-      session_id: this.session,
-      cwd: this.w.dir,
-      hook_event_name: event,
-      ...(this.turn && { prompt_id: this.turn }),
-      ...fields,
-    };
-    const result = spawnSync(file, [...first, 'agent', 'hook', this.name], {
-      ...this.w.options(env),
-      input: JSON.stringify(said),
-    });
-    assert.equal(result.status, env.CODELAPSE_CRASH_AT ? result.status : 0);
-    return result.stdout + result.stderr;
-  }
-
-  before(tool, input, id = `${this.session}-${++this.count}`) {
-    const fields = { tool_name: tool, tool_input: input, tool_use_id: id };
-    assert.equal(this.tell('PreToolUse', fields), '');
-    return () => assert.equal(this.tell('PostToolUse', fields), '');
-  }
-
-  /** A command. */
-  run(body, input = { command: 'make all' }) {
-    const after = this.before('Bash', input);
-    body(this.w);
-    after();
-    return this.last();
-  }
-
-  /** An edit of one file. */
-  edit(file, content, during = () => {}) {
-    const after = this.before('Edit', { file_path: this.w.path(file) });
-    this.w.write(file, content);
-    during();
-    after();
-    return this.last();
-  }
-
-  steps(...more) {
-    return this.w.ok('agent', 'steps', ...more).steps;
-  }
-
-  last() {
-    return this.steps().at(-1);
-  }
-
-  undo(id, ...more) {
-    return this.w.ok('agent', 'undo', id, ...more);
-  }
-}
 
 // ---- What counts as a step ----
 
@@ -124,6 +57,17 @@ check('an edit does not count what others did meanwhile', (a) => {
   a.undo(step.id);
   assert.equal(w.read('a.txt'), 'one\n');
   assert.equal(w.read('mine.txt'), 'x\n');
+});
+
+check('a step after a restore does not count what was there before', (a) => {
+  const { w } = a;
+  w.write('a.txt', 'one\n');
+  const first = w.create();
+  a.run(() => w.remove('a.txt'));
+  w.restore(first);
+  const step = a.edit('a.txt', 'one\ntwo\n');
+  a.undo(step.id);
+  assert.equal(w.read('a.txt'), 'one\n');
 });
 
 check('steps at the same time are told apart by the files they name', (a) => {
