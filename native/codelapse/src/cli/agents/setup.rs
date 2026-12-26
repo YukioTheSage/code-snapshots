@@ -128,7 +128,11 @@ fn entry(agent: &Agent, event: &str) -> Value {
             let hook = json!({ "type": "command", "command": command, "timeout": patience });
             let mut group = Object::new();
             if event.contains("ToolUse") && !agent.tools.is_empty() {
-                group.insert("matcher".into(), agent.tools.into());
+                let tools = match event {
+                    "PostToolUse" => format!("{}|{}", agent.tools, agent.reads),
+                    _ => agent.tools.to_owned(),
+                };
+                group.insert("matcher".into(), tools.into());
             }
             group.insert("hooks".into(), json!([hook]));
             group.into()

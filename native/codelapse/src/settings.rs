@@ -60,6 +60,7 @@ pub static SETTINGS: &[Setting] = &[
     setting("maxFileBytes", Kind::Number, "104857600", 0),
     setting("autoSnapshot", Kind::Group, r#"{"rules":[]}"#, 0),
     setting(RULES, Kind::List, "[]", 0),
+    setting("agentAlerts", Kind::Flag, "true", 0),
     setting("git", Kind::Group, r#"{"addCommitInfo":true}"#, 0),
     setting("git.addCommitInfo", Kind::Flag, "true", 0),
     setting(
@@ -297,6 +298,7 @@ pub fn to_config(workspace: &str, settings: &Value, timeout: Duration) -> Result
         max_store_bytes: number("maxSnapshotStoreBytes") as u64,
         max_file_bytes: number("maxFileBytes"),
         add_commit_info: get_path(settings, "git.addCommitInfo") == Some(&Value::Bool(true)),
+        agent_alerts: get_path(settings, "agentAlerts") == Some(&Value::Bool(true)),
         timeout,
     })
 }

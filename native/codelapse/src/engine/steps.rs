@@ -20,7 +20,7 @@ use super::tree::FileMap;
 use super::{Config, Snapshot, Store, TreeEntry};
 use crate::diff::{as_text, merge};
 use crate::fs::{self, Mode, Prepared, Sync};
-use crate::path::is_under;
+use crate::path::{is_under, join};
 use crate::util::now_ms;
 use anyhow::{Context, Result, bail};
 use hashbrown::HashSet;
@@ -70,6 +70,16 @@ struct Turn {
     session: String,
     id: String,
     at: i64,
+    /// What the user asked for, cut short. Only the last request of a session is kept.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    request: String,
+    /// The agent has given its answer.
+    #[serde(skip_serializing_if = "is_false")]
+    is_over: bool,
+}
+
+fn is_false(value: &bool) -> bool {
+    !value
 }
 
 /// What is under way. Without it only the borders between steps are less
@@ -84,7 +94,11 @@ struct Running {
 
 impl Running {
     fn load(store: &Store) -> Running {
-        let data = fs::read(&store.path(RUNNING)).unwrap_or_default();
+        Running::load_from(&store.path(""))
+    }
+
+    fn load_from(store_dir: &str) -> Running {
+        let data = fs::read(&join(store_dir, RUNNING)).unwrap_or_default();
         let mut running: Running = serde_json::from_slice(&data).unwrap_or_default();
         let oldest = now_ms() - LONGEST;
         running.steps.retain(|step| step.at > oldest);
@@ -150,9 +164,16 @@ fn details(description: String) -> Details {
     }
 }
 
+/// A message of the user.
+#[derive(Default)]
+pub struct Asked {
+    pub id: String,
+    pub request: String,
+}
+
 /// The user has sent a message. Steps that did not end were stopped, and what
 /// changed since then can be the user's. Helpers go on in the background.
-pub fn begin_turn(store: &mut Store, config: &Config, session: &str, id: &str) -> Result<()> {
+pub fn begin_turn(store: &mut Store, config: &Config, session: &str, asked: Asked) -> Result<()> {
     let mut running = Running::load(store);
     let used = needed(store, &running.steps).len();
     let is_over = |work: &Work| work.session == session && work.worker.is_empty();
@@ -160,8 +181,10 @@ pub fn begin_turn(store: &mut Store, config: &Config, session: &str, id: &str) -
     running.turns.retain(|turn| turn.session != session);
     running.turns.push(Turn {
         session: session.to_owned(),
-        id: id.to_owned(),
+        id: asked.id,
         at: now_ms(),
+        request: asked.request,
+        is_over: false,
     });
     running.save(store)?;
     release(store, used, &running);
@@ -240,6 +263,12 @@ pub fn end_all(store: &mut Store, config: &Config, session: &str, worker: &str) 
     while let Some(at) = running.steps.iter().position(is_its) {
         let started = running.steps.remove(at);
         finish(store, config, started, &running)?;
+        running.save(store)?;
+    }
+    let mut turns = running.turns.iter_mut();
+    let turn = turns.find(|turn| turn.session == session && !turn.is_over);
+    if let Some(turn) = turn.filter(|_| worker.is_empty()) {
+        turn.is_over = true;
         running.save(store)?;
     }
     Ok(())
@@ -356,6 +385,26 @@ fn changed_by(
 }
 
 // ---- Looking back ----
+
+/// What an agent in a folder was asked last.
+#[derive(Clone, Default, Debug)]
+pub struct Task {
+    pub request: String,
+    /// It has not given its answer yet.
+    pub is_at_work: bool,
+}
+
+/// What the agents in a folder do or did last, by its store. The file is replaced as a
+/// whole, so this needs no lock.
+pub fn last_task(store_dir: &str) -> Option<Task> {
+    let running = Running::load_from(store_dir);
+    let turns = running.turns.into_iter();
+    let last = turns.max_by_key(|turn| (!turn.is_over, turn.at))?;
+    Some(Task {
+        request: last.request,
+        is_at_work: !last.is_over,
+    })
+}
 
 /// What agents are doing at this moment, for people.
 pub fn under_way(store: &Store) -> Vec<String> {
