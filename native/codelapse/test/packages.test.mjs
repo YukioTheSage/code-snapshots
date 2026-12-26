@@ -517,7 +517,31 @@ check('anything that npm goes by counts', (w) => {
   assert.equal(w.wt('add', '../same').packages.upToDate, true);
   // A package that somebody deleted by hand.
   w.remove('node_modules/b');
-  assert.equal(w.wt('add', '../deleted').packages.upToDate, false);
+  const { packages: found, warnings } = w.wt('add', '../deleted');
+  assert.equal(found.upToDate, false);
+  assert.match(warnings[0], /some packages were missing in it already/);
+});
+
+check('what a lock file has left over from a part that is gone is not missed', (w) => {
+  // As in a real one: npm lists it as installed too, and does not install it.
+  const old = one('5.0.0', { extraneous: true });
+  for (const file of ['package-lock.json', 'node_modules/.package-lock.json']) {
+    const data = JSON.parse(w.read(file));
+    data.packages['gone/node_modules/x'] = old;
+    w.write(file, JSON.stringify(data));
+  }
+  w.commit();
+  w.ok('setup', 'npm ci');
+  for (const { name, add } of ways(w)) {
+    const { packages, setup, warnings } = add();
+    assert.equal(packages.upToDate, true, name);
+    assert.deepEqual([setup.installed, warnings], ['none', undefined]);
+  }
+  // Nor if npm has stopped listing it.
+  const list = JSON.parse(w.read('node_modules/.package-lock.json'));
+  delete list.packages['gone/node_modules/x'];
+  w.write('node_modules/.package-lock.json', JSON.stringify(list));
+  assert.equal(w.wt('add', '../next').packages.upToDate, true);
 });
 
 // ---- Installing at the same time ----

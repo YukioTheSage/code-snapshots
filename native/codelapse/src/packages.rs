@@ -218,8 +218,7 @@ impl Packages {
                             None => fs::exists(&join(top, &path)),
                         }
                     };
-                    let all = list["packages"].as_object().into_iter().flatten();
-                    let has_all = all.map(|(path, _)| path).all(|path| is_there(path));
+                    let has_all = listed(&list).all(|path| is_there(path));
                     packages.all.push(Installation {
                         unfinished: why_unfinished(top, &folder, by, &extras, &list),
                         has_all,
@@ -370,6 +369,8 @@ pub struct Given {
     pub copied: Vec<String>,
     /// npm's list of what is installed at the top of the old folder.
     npm: Option<Value>,
+    /// Installations of which some packages were missing in the old folder already.
+    incomplete: Vec<String>,
     pub warnings: Vec<String>,
 }
 
@@ -435,6 +436,9 @@ pub fn give(top: &str, packages: Packages, target: &Target) -> Result<Given> {
                 };
                 if one.folder.is_empty() && one.by == Manager::Npm {
                     given.npm = Some(one.list);
+                }
+                if !one.has_all {
+                    given.incomplete.push(one.folder.clone());
                 }
                 given.copied.extend(paths);
                 given.installed.push((one.folder, one.by, fit));
@@ -636,12 +640,22 @@ fn read_npm_lock(folder: &str) -> Value {
 /// in the old folder, in which it was installed.
 pub fn is_npm_same(old: &str, new: &str) -> Option<bool> {
     let list = read_json(&join(new, FOLDER), NPM_LIST);
-    let paths: Vec<&String> = list["packages"].as_object()?.keys().collect();
+    list["packages"].as_object()?;
+    let paths: Vec<&String> = listed(&list).collect();
     let has_all = paths
         .par_iter()
         .with_min_len(64)
         .all(|path| fs::exists(&join(new, path)));
     is_npm_same_as(old, new, &list, has_all)
+}
+
+/// What npm says is installed. Lock files can hold packages that nothing asks for any
+/// more, from a part of the project that is gone. npm lists those as well, but does not
+/// install them.
+fn listed(list: &Value) -> impl Iterator<Item = &String> {
+    let all = list["packages"].as_object().into_iter().flatten();
+    let needed = all.filter(|(_, one)| one["extraneous"] != true);
+    needed.map(|(path, _)| path)
 }
 
 fn is_npm_same_as(old: &str, new: &str, list: &Value, has_all: bool) -> Option<bool> {
@@ -657,7 +671,9 @@ fn is_npm_same_as(old: &str, new: &str, list: &Value, has_all: bool) -> Option<b
     };
     let missing: Vec<_> = wanted
         .iter()
-        .filter(|(path, _)| !path.is_empty() && !installed.contains_key(*path))
+        .filter(|(path, one)| {
+            !path.is_empty() && one["extraneous"] != true && !installed.contains_key(*path)
+        })
         .collect();
     // npm goes on without an optional package that cannot be installed.
     let is_left_out = || {
@@ -865,8 +881,12 @@ impl Given {
             };
             format!("Run \"{line}\"{place}")
         });
+        let why = match self.incomplete.contains(folder) {
+            true => "some packages were missing in it already",
+            false => "the new folder asks for other packages",
+        };
         let mut text = format!(
-            "{path} was copied, but the new folder asks for other packages. {what} there, which installs only the difference."
+            "{path} was copied, but {why}. {what} there, which installs only the difference."
         );
         if let (false, Some(line)) = (has_command, by.install()) {
             text += &format!(" To let that happen by itself: codelapse setup \"{line}\"");
