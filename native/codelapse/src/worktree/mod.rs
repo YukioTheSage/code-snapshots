@@ -169,7 +169,7 @@ impl Repo {
 }
 
 /// A full path without links and dots, the way this program writes paths.
-fn real_path(path: &str) -> Result<String> {
+pub fn real_path(path: &str) -> Result<String> {
     let real = std::fs::canonicalize(path).with_context(|| format!("Cannot find {path}"))?;
     let real = from_system(real.to_str().context("The path is not text")?);
     Ok(match real.strip_prefix("//?/UNC/") {
@@ -179,7 +179,7 @@ fn real_path(path: &str) -> Result<String> {
 }
 
 /// The same for a path whose last parts may not exist.
-fn real_or_gone(path: &str) -> Result<String> {
+pub fn real_or_gone(path: &str) -> Result<String> {
     match real_path(path) {
         Err(_) if !parent(path).is_empty() && !matches!(base_name(path), "." | "..") => {
             Ok(join(&real_or_gone(parent(path))?, base_name(path)))
@@ -262,7 +262,7 @@ pub fn add(repo: &Repo, wish: &Wish) -> Result<Added> {
         } else {
             commit
         };
-        let extras = look_at_all(repo, &include, &path)?;
+        let extras = look_at_all(&repo.top, &include, &path)?;
         let used = match &spare {
             Some(spare) if spare.has_rules(&settings.rules(repo)) => {
                 spare.move_to(repo, &path, &admin, &extras)?
@@ -293,7 +293,7 @@ pub fn add(repo: &Repo, wish: &Wish) -> Result<Added> {
             .iter()
             .filter(|extra| !has.contains(&extra.path))
             .collect();
-        let mut warnings = copy_extras(repo, &path, &missing)?;
+        let mut warnings = copy_extras(&repo.top, &path, &missing)?;
         for extra in &extras {
             files::move_links(&repo.top, &path, &extra.links)?;
         }
@@ -684,7 +684,7 @@ fn has_tracked(repo: &Repo, path: &str) -> Result<bool> {
 }
 
 /// Nothing is copied twice, so what is inside another one is left out.
-fn add_include(include: &mut Vec<String>, path: &str) {
+pub fn add_include(include: &mut Vec<String>, path: &str) {
     if !include.iter().any(|other| is_under(path, other)) {
         include.retain(|other| !is_under(other, path));
         include.push(path.to_owned());
@@ -720,22 +720,22 @@ fn add_listed(repo: &Repo, include: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
-fn look_at_all(repo: &Repo, include: &[String], except: &str) -> Result<Vec<Extra>> {
+pub fn look_at_all(top: &str, include: &[String], except: &str) -> Result<Vec<Extra>> {
     start_threads();
     let found = include
         .iter()
-        .map(|path| files::look(&repo.top, path, except))
+        .map(|path| files::look(top, path, except))
         .collect::<Result<Vec<_>>>()?;
     Ok(found.into_iter().flatten().collect())
 }
 
 /// Returns warnings about what could not be copied.
-fn copy_extras(repo: &Repo, to: &str, extras: &[&Extra]) -> Result<Vec<String>> {
+pub fn copy_extras(top: &str, to: &str, extras: &[&Extra]) -> Result<Vec<String>> {
     if extras.is_empty() {
         return Ok(Vec::new());
     }
     let folders: Vec<&Folder> = extras.iter().map(|extra| &extra.what).collect();
-    let copied = files::copy(&repo.top, to, &folders)?;
+    let copied = files::copy(top, to, &folders)?;
     let failed: Vec<String> = copied
         .failed
         .iter()
@@ -748,7 +748,7 @@ fn copy_extras(repo: &Repo, to: &str, extras: &[&Extra]) -> Result<Vec<String>> 
     })
 }
 
-fn python_warning(extras: &[Extra]) -> Option<String> {
+pub fn python_warning(extras: &[Extra]) -> Option<String> {
     let paths: Vec<String> = extras
         .iter()
         .filter(|extra| extra.has_python)
@@ -756,7 +756,7 @@ fn python_warning(extras: &[Extra]) -> Option<String> {
         .collect();
     (!paths.is_empty()).then(|| {
         format!(
-            "{} holds a Python environment, which still uses the folder it was made in. Make it again in the new worktree.",
+            "{} holds a Python environment, which still uses the folder it was made in. Make it again in the new one.",
             paths.join(", ")
         )
     })
@@ -1008,7 +1008,7 @@ fn move_away(repo: &Repo, path: &str, worktree: &Worktree) -> Result<()> {
     let _lock = repo.lock_worktrees()?;
     // Not with the trash yet, which others empty at any time.
     let gone = join(&repo.home, &format!("removed-{}", random_hex::<8>()));
-    match spare::rename_folder(path, &gone) {
+    match fs::rename_folder(path, &gone) {
         Ok(()) => {}
         Err(fs::Error::CrossDevice) => {
             unlock_unfinished(path, worktree)?;
@@ -1041,7 +1041,7 @@ fn unlock_unfinished(path: &str, worktree: &Worktree) -> Result<()> {
 }
 
 /// Whether there is nothing at path that a new worktree would be in the way of.
-fn is_free(path: &str) -> bool {
+pub fn is_free(path: &str) -> bool {
     match fs::lstat(path) {
         Err(_) => true,
         Ok(stat) => {

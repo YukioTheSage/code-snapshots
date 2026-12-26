@@ -6,6 +6,7 @@ mod analyze;
 mod batch;
 mod chunk;
 mod config;
+mod copy;
 mod diagnostics;
 mod files;
 pub mod filter;
@@ -50,6 +51,12 @@ pub static GROUPS: &[Group] = &[
         "wt",
         "Git worktrees that are ready at once",
         worktree::COMMANDS,
+    ),
+    group(
+        "copy",
+        "",
+        "Copies of the project in which agents work at the same time, merged when done",
+        copy::COMMANDS,
     ),
     group(
         "agent",

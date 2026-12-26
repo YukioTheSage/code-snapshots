@@ -121,6 +121,8 @@ The dry run answers with the files in `changes.added`, `changes.modified` and
 | Find code in all snapshots, also deleted code | `codelapse search query "<question>" --limit 5` |
 | List the saved steps of agents | `codelapse agent steps --limit 10` or `--file <path>` |
 | Undo one step and keep later edits | `codelapse agent undo <id>` |
+| Make a copy of the project for another agent | `codelapse copy add <name>` |
+| Bring the work in a copy into the project | `codelapse copy merge <name>` |
 | Commit a snapshot, if the user asked for a commit | `codelapse git commit <id> -m "<message>"` |
 | Check that nothing is damaged | `codelapse store verify` |
 
@@ -138,15 +140,47 @@ The dry run answers with the files in `changes.added`, `changes.modified` and
 ### Several agents at once
 
 Agents that share a folder also share its snapshots, and a full restore by one undoes
-the work of the others. Give each its own folder:
+the work of the others. Give each its own copy of the project:
 
 ```sh
-codelapse worktree add ../app-login feature/login  # then work in "path"
-codelapse worktree remove ../app-login             # when all is committed
+codelapse copy add login      # then let the agent work in "path"
+codelapse copy list           # "changedInSeveral" names files that several copies changed
+codelapse copy merge login    # when its work is done and tested
+codelapse copy remove login
 ```
 
-`remove` refuses if work would be lost. Do not add `--force`; tell the user what it
-says. The branch stays.
+**You work in a copy.** Change files only there. The answer of `codelapse copy list` has
+`"current": true` for it. When you are done:
+
+1. Run `codelapse copy update`. It brings the work of others into your copy.
+2. If the answer has `conflicts`, do what `settle` says for each file. Keep the intent of
+   both versions. If you cannot, ask the user.
+3. Run the tests.
+4. Run `codelapse copy merge`. If it fails with `conflicts`, begin again with step 1.
+
+**You give out the work.** Give each agent files that no other one changes, where you can.
+Merge one copy after the other, and run the tests in the project after each merge. To take
+a merge back, run `codelapse agent undo <snapshot.id>`.
+
+- `remove` refuses if work would be lost. Do not add `--force`; tell the user what it says.
+- A copy has no `.git`. Commit in the project after a merge, if the user wants a commit.
+- Ignored files are not copied or merged. `copy add <name> --include node_modules` copies
+  them. Ask the user before you include secrets such as `.env`.
+- If each agent needs a branch of its own, use `codelapse worktree add ../app-login
+  feature/login` instead, and `codelapse worktree remove ../app-login` when all is committed.
+
+This is a prompt for an agent in a copy:
+
+```markdown
+You work in a copy of the project, made by CodeLapse. Other agents work in other copies.
+
+- Change files only in this folder.
+- When the task is done, run `codelapse copy update`. If the answer has `conflicts`, settle
+  each as `settle` says and keep the intent of both versions. Ask me if you cannot.
+- Run the tests, then `codelapse copy merge`. If it fails with `conflicts`, begin again with
+  `codelapse copy update`.
+- Do not use `--force`, and do not remove the copy. Tell me what you changed.
+```
 
 ### Many calls
 

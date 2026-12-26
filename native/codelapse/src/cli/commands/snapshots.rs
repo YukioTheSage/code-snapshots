@@ -8,7 +8,6 @@ use crate::engine::compare::{Comparison, changes, compare};
 use crate::engine::find::{Filter, find};
 use crate::engine::restore::{Preview, preview, restore};
 use crate::engine::save::{self, Details};
-use crate::engine::snapshot::Current;
 use crate::engine::{Access, Snapshot, Store};
 use crate::json::{Object, add_content};
 use crate::path;
@@ -365,7 +364,7 @@ fn run_navigate(call: &Call) -> Result<Reply> {
     let reply = Reply::new()
         .with("navigation", show::whole_snapshot(&store, target)?)
         .with("message", format!("Navigated to {direction} snapshot"));
-    let target = Current::from(target);
+    let target = store.current().moved_to(target);
     store.set_current(target)?;
     Ok(reply)
 }

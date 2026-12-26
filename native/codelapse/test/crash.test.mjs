@@ -455,3 +455,126 @@ check('an undo of a step stopped at any moment is undone or complete', (w) => {
     assert.ok(undone > 5, `${at.name} never came at the right moment`);
   }
 });
+
+/** A project with a copy, in both of which there is something to bring over. */
+function withCopy(w, number, ready = () => {}) {
+  const inside = (dir) =>
+    Object.assign(Object.create(Object.getPrototypeOf(w)), w, { dir });
+  const project = inside(w.path(`p${number}/app`));
+  const text = (changes) =>
+    Array.from({ length: 12 }, (_, i) => `${changes[i] ?? i}\n`).join('');
+  project.write('package.json', '{}\n');
+  for (let i = 0; i < 3; i++) {
+    project.write(`both${i}`, text({}));
+    project.write(`gone/g${i}`, `gone ${i}`);
+  }
+  ready(project);
+  const copy = inside(w.path(`p${number}/app-copies/one`));
+  const change = () => {
+    for (let i = 0; i < 3; i++) {
+      project.write(`both${i}`, text({ 9: 'project' }));
+      project.write(`from-project/n${i}`, `${i}`);
+      copy.write(`both${i}`, text({ 2: 'copy' }));
+      copy.write(`from-copy/n${i}`, `${i}`);
+      copy.remove(`gone/g${i}`);
+    }
+  };
+  return { project, copy, change, text };
+}
+
+const settled = ({ project, copy }) =>
+  [project, copy].forEach((one) => {
+    one.ok('store', 'verify');
+    assert.deepEqual(fs.readdirSync(one.path('.snapshots/store/tmp')), []);
+    assert.ok(!one.exists('.snapshots/store/restore.journal'));
+  });
+
+for (const at of [crashAt, failAt]) {
+  check(`a merge or update of a copy survives ${at.name}`, (w) => {
+    const ends = { merge: false, update: false };
+    for (let n = 1; !(ends.merge && ends.update); n++) {
+      assert.ok(n < 300);
+      for (const what of ['merge', 'update'].filter((what) => !ends[what])) {
+        const set = withCopy(w, `${what}${n}`);
+        const { project, copy, change, text } = set;
+        project.ok('copy', 'add', 'one');
+        change();
+        const { code } = at(project, n, 'copy', what, 'one');
+        ends[what] = code === 0;
+        // Never half of it, once any command has run.
+        const target = what === 'merge' ? project : copy;
+        target.ok('status');
+        const done = [0, 1, 2].map((i) => target.read(`both${i}`));
+        assert.equal(new Set(done).size, 1, `${what} ${n}`);
+        // Doing the rest gives the same as if nothing had happened.
+        project.ok('copy', 'merge', 'one');
+        project.ok('copy', 'update', 'one');
+        assert.deepEqual(copy.files(), project.files(), `${what} ${n}`);
+        assert.equal(copy.read('both1'), text({ 2: 'copy', 9: 'project' }));
+        assert.ok(!project.exists('gone/g1') && copy.exists('from-project/n2'));
+        settled(set);
+        project.ok('copy', 'remove', 'one');
+      }
+    }
+  });
+}
+
+check('two versions never pass for a finished file after a stop', (w) => {
+  for (let n = 1, code = 99; code !== 0; n++) {
+    assert.ok(n < 300);
+    const { project, copy, text } = withCopy(w, n);
+    project.ok('copy', 'add', 'one');
+    project.write('both0', text({ 2: 'project' }));
+    copy.write('both0', text({ 2: 'copy' }));
+    ({ code } = crashAt(project, n, 'copy', 'update', 'one'));
+    const merged = project.run(['copy', 'merge', 'one']);
+    assert.equal(merged.code, 1);
+    assert.equal(merged.out.conflicts[0].path, 'both0');
+    assert.equal(project.read('both0'), text({ 2: 'project' }));
+    if (copy.read('both0') === text({ 2: 'copy' })) {
+      project.ok('copy', 'update', 'one');
+    }
+    copy.write('both0', text({ 2: 'chosen' }));
+    // A stop before it was written down can make it ask once more.
+    if (project.run(['copy', 'merge', 'one']).code !== 0) {
+      project.ok('copy', 'update', 'one');
+      copy.write('both0', text({ 2: 'chosen' }));
+      project.ok('copy', 'merge', 'one');
+    }
+    assert.equal(project.read('both0'), text({ 2: 'chosen' }));
+  }
+});
+
+check('making and removing a copy can be stopped at any moment', (w) => {
+  const ends = { add: false, remove: false };
+  for (let n = 1; !(ends.add && ends.remove); n++) {
+    assert.ok(n < 400);
+    for (const what of ['add', 'remove'].filter((what) => !ends[what])) {
+      const set = withCopy(w, `${what}${n}`);
+      const { project, copy } = set;
+      const wanted = project.files();
+      if (what === 'remove') {
+        project.ok('copy', 'add', 'one');
+      }
+      const { code } = crashAt(project, n, 'copy', what, 'one');
+      ends[what] = code === 0;
+      const { copies } = project.ok('copy', 'list');
+      const beside = fs.existsSync(path.dirname(copy.dir))
+        ? fs.readdirSync(path.dirname(copy.dir))
+        : [];
+      // It is there as a whole, or there is nothing left of it.
+      assert.deepEqual(
+        beside,
+        copies.map(({ name }) => name),
+        `${what} ${n}`,
+      );
+      if (copies.length === 0) {
+        project.ok('copy', 'add', 'one');
+      }
+      assert.deepEqual(copy.files(), wanted);
+      settled(set);
+      project.ok('copy', 'remove', 'one');
+      assert.deepEqual(project.files(), wanted);
+    }
+  }
+});

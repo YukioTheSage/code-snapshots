@@ -4,6 +4,7 @@
 use super::apply::{remove_folder_tree, sync};
 use super::journal::{Change, FileState, Journal};
 use super::plan::look_at;
+use crate::engine::snapshot::Current;
 use crate::engine::{Hash, Kind, NO_HASH, Store};
 use crate::fs::{self, StatKind, Sync};
 use crate::git::{git, read_head};
@@ -72,7 +73,7 @@ pub fn undo(store: &mut Store, journal: &Journal) -> Result<()> {
     }
     sync(store, journal)?;
     if *store.current() != journal.previous {
-        if journal.previous.id.is_empty() {
+        if journal.previous == Current::default() {
             store.clear_current();
         } else {
             store.set_current(journal.previous.clone())?;

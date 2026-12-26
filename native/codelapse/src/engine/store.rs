@@ -10,13 +10,16 @@
 //! records              copy of all records in one file, only ever a speed-up
 //! manifest             file states seen by the last save, only ever a speed-up
 //! agents               what AI agents are doing now, see steps
+//! copies               the copies of this project, see copies
+//! copy-of              in a copy: the project it was made from
 //! restore.journal      present only while a restore is under way
 //! imported             old snapshots that need not be looked at again
 //! tmp/                 unfinished work, emptied by the next writer
 //! ```
 
 use super::cleanup::{Cleaned, InUse};
-use super::objects::Objects;
+use super::copies::CopyOf;
+use super::objects::{Hash, Objects};
 use super::records::{self, Known};
 use super::snapshot::{Current, Snapshot};
 use super::{Config, legacy, restore};
@@ -57,6 +60,10 @@ pub struct Store {
     pub cleaned: Cleaned,
     /// Read when a limit is kept, unless it is known already.
     pub in_use: Option<InUse>,
+    /// Folders that the cleanup must keep, though nothing refers to them yet.
+    pub also_needed: Vec<Hash>,
+    /// Set if the workspace is a copy of a project.
+    pub copy_of: Option<CopyOf>,
     /// Last, so that it is given back after everything else is closed.
     lock: Option<Lock>,
 }
@@ -76,13 +83,15 @@ impl Store {
         let mut store = Store {
             workspace: workspace.to_owned(),
             objects: Objects::new(&dir),
-            dir,
             case_insensitive: false,
             snapshots: Vec::new(),
             damaged_records: Vec::new(),
             current: Current::default(),
             cleaned: Cleaned::default(),
             in_use: None,
+            also_needed: Vec::new(),
+            copy_of: CopyOf::read(&dir),
+            dir,
             lock: None,
         };
         let has_old = !legacy::find_new(&store).is_empty();
@@ -147,6 +156,13 @@ impl Store {
 
     pub fn tmp_dir(&self) -> String {
         self.path("tmp")
+    }
+
+    /// The project itself, also when the workspace is a copy of it.
+    pub fn project(&self) -> &str {
+        let of = self.copy_of.as_ref().map(|of| &of.project[..]);
+        of.filter(|project| fs::exists(project))
+            .unwrap_or(&self.workspace)
     }
 
     fn has_journal(&self) -> bool {

@@ -1,7 +1,7 @@
 //! Saves the workspace as a snapshot.
 
 use super::scan::{Options, Scan, scan};
-use super::snapshot::{Current, Step};
+use super::snapshot::Step;
 use super::{Config, Snapshot, Store};
 use crate::git;
 use crate::util::{drop_later, now_ms, random_hex, warn};
@@ -95,6 +95,31 @@ pub fn back_up(
     Ok(finish(store, config, snapshot, scan, protect)?.id)
 }
 
+/// The workspace as it is now. A snapshot is made only when the newest ones do not
+/// hold all of this. What could not be saved is always as of now.
+pub fn state(store: &mut Store, config: &Config, details: Details) -> Result<Snapshot> {
+    let (now, scan) = prepare(store, config, details, &[])?;
+    let last = store.last_full_snapshot();
+    if let Some(last) = last.filter(|last| last.root == now.root) {
+        let now = Snapshot {
+            id: last.id.clone(),
+            sequence: last.sequence,
+            ..now
+        };
+        make_none(store, scan);
+        return Ok(now);
+    }
+    finish(store, config, now, scan, "")
+}
+
+/// The workspace as a snapshot would have it. What it holds is in the store until
+/// the store is told to discard it, and no snapshot is made.
+pub fn look(store: &Store, config: &Config) -> Result<Snapshot> {
+    let (snapshot, scan) = prepare(store, config, Details::default(), &[])?;
+    drop_later(scan);
+    Ok(snapshot)
+}
+
 fn make_none(store: &mut Store, scan: Scan) {
     store.objects.discard();
     scan.save_manifest(store);
@@ -167,7 +192,7 @@ fn finish(
     store.save_record(snapshot.clone())?;
 
     // The snapshot is safe from here on, so what follows can only warn.
-    if let Err(err) = store.set_current_soon(Current::from(&snapshot)) {
+    if let Err(err) = store.set_current_soon(store.current().moved_to(&snapshot)) {
         warn(format!("Warning: {err:#}"));
     }
     scan.save_manifest(store);

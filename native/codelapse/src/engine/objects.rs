@@ -372,6 +372,20 @@ impl Objects {
         Ok(())
     }
 
+    /// Takes over all packs of another store, for one that is empty. They are never
+    /// changed, so both can have the same file, and it takes no more room.
+    pub fn take_all_of(&mut self, other: &Objects) -> Result<()> {
+        for pack in &other.packs {
+            let to = join(&self.dir, base_name(&pack.path));
+            // Not every drive can give a file two names.
+            std::fs::hard_link(&pack.path, &to)
+                .or_else(|_| std::fs::copy(&pack.path, &to).map(drop))
+                .with_context(|| format!("Cannot copy {}", pack.path))?;
+        }
+        fs::sync_dir(&self.dir)?;
+        self.load()
+    }
+
     pub fn damaged(&self) -> &[String] {
         &self.damaged
     }

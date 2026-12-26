@@ -65,6 +65,8 @@ pub fn changes(store: &Store, snapshot: &Snapshot) -> Result<Comparison> {
 /// step by step, and what was the new folder is then the old one.
 struct Trees<'a> {
     store: &'a Store,
+    /// Where to look for what is not in the first.
+    other: Option<&'a Store>,
     now: HashMap<Hash, Rc<Vec<TreeEntry>>>,
     before: HashMap<Hash, Rc<Vec<TreeEntry>>>,
 }
@@ -73,6 +75,7 @@ impl<'a> Trees<'a> {
     fn new(store: &'a Store) -> Trees<'a> {
         Trees {
             store,
+            other: None,
             now: HashMap::new(),
             before: HashMap::new(),
         }
@@ -87,7 +90,10 @@ impl<'a> Trees<'a> {
         }
         let tree = match self.before.remove(&hash) {
             Some(known) => known,
-            None => Rc::new(self.store.read_tree(&hash)?),
+            None => {
+                let other = self.other.filter(|_| !self.store.objects.has(&hash));
+                Rc::new(other.unwrap_or(self.store).read_tree(&hash)?)
+            }
         };
         self.now.insert(hash, tree.clone());
         Ok(tree)
@@ -149,8 +155,21 @@ pub type Differing = (String, Option<TreeEntry>, Option<TreeEntry>);
 
 /// Every file that differs between two folders.
 pub fn differing(store: &Store, old: Hash, new: Hash) -> Result<Vec<Differing>> {
+    differing_across(store, None, old, new)
+}
+
+/// The same when some folders are in another store.
+pub fn differing_across(
+    store: &Store,
+    other: Option<&Store>,
+    old: Hash,
+    new: Hash,
+) -> Result<Vec<Differing>> {
     let mut found = Vec::new();
-    let mut trees = Trees::new(store);
+    let mut trees = Trees {
+        other,
+        ..Trees::new(store)
+    };
     each_difference(
         &mut trees,
         (old, new),

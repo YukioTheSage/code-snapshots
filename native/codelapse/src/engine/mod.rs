@@ -6,11 +6,14 @@
 //! goes the other way.
 
 pub mod absent;
+pub mod bring;
+pub mod change;
 pub mod check;
 pub mod cleanup;
 pub mod commit;
 pub mod compare;
 pub mod compare_commit;
+pub mod copies;
 pub mod find;
 pub mod history;
 pub mod ignore;
