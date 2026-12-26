@@ -101,20 +101,23 @@ impl Skipped {
 pub struct Current {
     pub id: String,
     pub sequence: i64,
-    /// When all of the workspace went back to an older snapshot, oldest first.
+    /// When the workspace went back to an older snapshot, oldest first.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub jumps: Vec<Jump>,
 }
 
 /// The workspace went back to a snapshot. What was saved after that one is not
 /// part of what came later.
-#[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Debug)]
+#[derive(Serialize, Deserialize, Clone, Default, PartialEq, Debug)]
 #[serde(default)]
 pub struct Jump {
     /// The first snapshot after it has this sequence, or a higher one.
     pub at: i64,
     /// The sequence of the snapshot it went to.
     pub to: i64,
+    /// Only these files and folders went back. None means all.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 impl Current {
@@ -130,12 +133,19 @@ impl Current {
     /// Goes to a snapshot by changing the files. next is the sequence that the next
     /// snapshot gets.
     pub fn restored_to(&self, snapshot: &Snapshot, next: i64) -> Current {
+        self.moved_to(snapshot).went_back(snapshot, next, &[])
+    }
+
+    /// Only these files went to the snapshot, or all if none are named. The workspace
+    /// as a whole stays where it was.
+    pub fn went_back(&self, snapshot: &Snapshot, next: i64, files: &[String]) -> Current {
         const MOST: usize = 100;
-        let mut current = self.moved_to(snapshot);
+        let mut current = self.clone();
         if snapshot.sequence + 1 < next {
             current.jumps.push(Jump {
                 at: next,
                 to: snapshot.sequence,
+                files: files.to_vec(),
             });
         }
         let old = current.jumps.len().saturating_sub(MOST);
@@ -146,8 +156,27 @@ impl Current {
     /// Whether the workspace, as it is now, came out of the snapshot with this
     /// sequence.
     pub fn builds_on(&self, sequence: i64) -> bool {
+        self.came_from(sequence, |jump| jump.files.is_empty())
+    }
+
+    /// The same for one file, which can have gone back alone. That counts only if it
+    /// was after the snapshot since.
+    pub fn file_builds_on(&self, path: &str, sequence: i64, since: i64) -> bool {
+        self.came_from(sequence, |jump| {
+            let mut files = jump.files.iter();
+            jump.files.is_empty() || jump.at > since && files.any(|file| is_under(path, file))
+        })
+    }
+
+    /// Whether single files went back after the snapshot since.
+    pub fn has_files_back(&self, since: i64) -> bool {
+        let mut jumps = self.jumps.iter();
+        jumps.any(|jump| !jump.files.is_empty() && jump.at > since)
+    }
+
+    fn came_from(&self, sequence: i64, counts: impl Fn(&Jump) -> bool) -> bool {
         let mut end = i64::MAX;
-        for jump in self.jumps.iter().rev() {
+        for jump in self.jumps.iter().rev().filter(|jump| counts(jump)) {
             if jump.at > end {
                 // It happened on a way that was left.
                 continue;
@@ -233,5 +262,12 @@ mod tests {
         // Going to the newest one leaves nothing.
         let same = current.restored_to(&at(5), 6);
         assert_eq!(same.jumps.len(), 2);
+        // One folder goes back alone.
+        let current = same.went_back(&at(3), 7, &["src".into()]);
+        assert_eq!(known(&current), known(&same));
+        assert!(!current.file_builds_on("src/a", 6, 6));
+        assert!(current.file_builds_on("src/a", 3, 6));
+        assert!(current.file_builds_on("src/a", 6, 7));
+        assert!(current.file_builds_on("b", 6, 6));
     }
 }

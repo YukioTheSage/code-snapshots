@@ -5,7 +5,7 @@ use crate::cli::call::{Call, Reply, Session};
 use crate::cli::command::{Command, Opt};
 use crate::cli::show;
 use crate::engine::bring::{Clash, Kept};
-use crate::engine::copies::{Brought, Outcome, Project, Seen, carry, check_name};
+use crate::engine::copies::{self, Brought, Outcome, Project, Seen, carry, check_name};
 use crate::engine::{Config, Store};
 use crate::fs;
 use crate::git::find_repository;
@@ -84,7 +84,10 @@ fn config_of(call: &Call, folder: &str) -> Result<Config> {
 }
 
 fn open(call: &Call) -> Result<Project> {
-    Project::open(call.workspace(), &|folder| config_of(call, folder))
+    let config_of = |folder: &str| config_of(call, folder);
+    let found = copies::find(&call.session.folder, &config_of);
+    let folder = found.as_deref().unwrap_or(call.workspace());
+    Project::open(folder, &config_of)
 }
 
 /// The copy that was named, or else the one the command was run in.
@@ -160,8 +163,8 @@ fn place(call: &Call, top: &str, name: &str) -> Result<String> {
     }
     let above = worktree::real_or_gone(parent(path))?;
     let place = join(&above, base_name(path));
-    let is_inside = is_under(&place, top)
-        || worktree::real_path(top).is_ok_and(|top| is_under(&place, &top));
+    let is_inside =
+        is_under(&place, top) || worktree::real_path(top).is_ok_and(|top| is_under(&place, &top));
     if is_inside {
         bail!("A copy cannot be inside the project. Name a folder somewhere else with --path");
     }
@@ -265,12 +268,19 @@ fn run_merge(call: &Call) -> Result<Reply> {
         Outcome::Unsettled => fail_unsettled(&mut reply, name),
         Outcome::Refused => {
             reply.fail();
-            reply.set(
-                "error",
+            let outside = brought.clashes.iter().filter(|clash| clash.is_outside);
+            let outside: Vec<_> = outside.map(|clash| clash.path.clone()).collect();
+            let error = if outside.is_empty() {
                 format!(
                     "Nothing was changed. The project and the copy both changed the files in conflicts. Get both versions into the copy with: codelapse copy update {name}. Settle them there, and merge again"
-                ),
-            );
+                )
+            } else {
+                format!(
+                    "Nothing was changed. In the project, something that snapshots leave out is in the place of {}. Move it away there, or use another name in the copy, and merge again",
+                    crate::util::name_some(&outside)
+                )
+            };
+            reply.set("error", error);
         }
         Outcome::Done if !for_show => {
             let count = count(&brought);

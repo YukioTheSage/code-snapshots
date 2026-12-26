@@ -284,6 +284,12 @@ pub fn remove_tree(path: &str) -> Result<()> {
     }
 }
 
+/// Whether two paths lead to one folder, maybe by way of a link.
+pub fn is_same_folder(a: &str, b: &str) -> bool {
+    let real = |path| std::fs::canonicalize(path).ok();
+    a == b || real(a).is_some_and(|a| real(b) == Some(a))
+}
+
 /// Moves a folder. One that nobody may write to cannot be moved to another
 /// place either, so that is changed.
 pub fn rename_folder(from: &str, to: &str) -> Result<()> {

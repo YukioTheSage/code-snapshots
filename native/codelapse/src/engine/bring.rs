@@ -25,6 +25,8 @@ pub struct Clash {
     pub path: String,
     pub reason: String,
     pub kept: Option<Kept>,
+    /// The cause is a file that is in no snapshot, so an update does not bring it.
+    pub is_outside: bool,
 }
 
 /// Where the versions of both sides are.
@@ -73,12 +75,16 @@ pub struct Wish<'a> {
     pub state: &'a Snapshot,
     /// The files that both had last.
     pub base: Hash,
+    /// The files where things are brought to, as they are now.
+    pub files: Hash,
     /// Into a copy, where both versions are kept if there is a clash. In the
     /// project nothing is written then.
     pub into_copy: bool,
 }
 
 pub struct Plan<'a> {
+    /// The files that the other side changed.
+    paths: Vec<String>,
     pub files: Files<'a>,
     /// Files that were changed on both sides, and are put together.
     pub merged: BTreeSet<String>,
@@ -119,6 +125,7 @@ pub fn plan<'a>(wish: &Wish<'a>) -> Result<Plan<'a>> {
     }
 
     let mut plan = Plan {
+        paths: Vec::new(),
         files: Files::new(wish.to, Some(wish.from)),
         merged: BTreeSet::new(),
         clashes: Vec::new(),
@@ -144,10 +151,17 @@ pub fn plan<'a>(wish: &Wish<'a>) -> Result<Plan<'a>> {
         }
     } else {
         for (path, reason) in beside {
-            plan.clash(path, reason, None);
+            let is_outside = plan.is_outside(wish, &path);
+            plan.clashes.push(Clash {
+                path,
+                reason,
+                kept: None,
+                is_outside,
+            });
         }
     }
     plan.clashes.sort_by(|a, b| a.path.cmp(&b.path));
+    plan.paths = paths;
     Ok(plan)
 }
 
@@ -157,6 +171,7 @@ impl Plan<'_> {
             path: path.into(),
             reason: reason.into(),
             kept,
+            is_outside: false,
         });
     }
 
@@ -305,6 +320,29 @@ impl Plan<'_> {
         Ok(())
     }
 
+    /// Whether what is in the way of a file is in no snapshot.
+    fn is_outside(&self, wish: &Wish, path: &str) -> bool {
+        let ends = path.match_indices('/').map(|(end, _)| end);
+        let mut all = ends.map(|end| &path[..end]).chain([path]);
+        let in_the_way = all.find(|path| {
+            let stat = fs::lstat(&join(&wish.to.workspace, path));
+            stat.is_ok_and(|stat| !stat.is_dir())
+        });
+        if let Some(file) = in_the_way {
+            return wish.to.find_file(&wish.files, file).is_none();
+        }
+        // Files that are to go are not in the way.
+        let is_kept = |path: String| !matches!(self.files.wanted.get(&path), Some(None));
+        let mut has_kept = false;
+        if let Some(folder) = wish.to.find_entry(&wish.files, path) {
+            let looked = wish.to.each_file(&folder.hash, path, &mut |path, _| {
+                has_kept |= is_kept(path);
+            });
+            has_kept |= looked.is_err();
+        }
+        !has_kept
+    }
+
     fn has_others_inside(&self, workspace: &str, folder: &str) -> bool {
         let full = join(workspace, folder);
         if !fs::lstat(&full).is_ok_and(|stat| stat.is_dir()) {
@@ -354,6 +392,13 @@ impl Plan<'_> {
             }
         }
         bail!("Nothing was changed. There is no free name for the other version of {path}")
+    }
+
+    /// The files that already were as wanted.
+    pub fn same(&self) -> Vec<String> {
+        let paths = self.paths.iter();
+        let same = paths.filter(|path| self.files.is_as_wanted(path));
+        same.cloned().collect()
     }
 
     /// What somebody has to settle in the copy.

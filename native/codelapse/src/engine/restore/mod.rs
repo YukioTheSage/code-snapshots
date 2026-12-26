@@ -81,10 +81,16 @@ pub fn restore(
     // one of a selective snapshot it is at none, and after one of some files
     // it is as much at the last one as before.
     let current = if !files.is_empty() {
-        store.current().clone()
+        store
+            .current()
+            .went_back(target, store.next_sequence(), files)
     } else if target.is_selective {
+        let files = &target.selected_files;
+        let current = store
+            .current()
+            .went_back(target, store.next_sequence(), files);
         Current {
-            jumps: store.current().jumps.clone(),
+            jumps: current.jumps,
             ..Current::default()
         }
     } else {

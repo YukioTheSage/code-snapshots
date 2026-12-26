@@ -536,6 +536,67 @@ check('a project that was moved finds its copies', (w) => {
   fails(twin, /is a copy of/, 'copy', 'remove', 'one', '--force');
 });
 
+check('a duplicate of a copy is not taken for the copy', (w) => {
+  const a = copy(w, 'one');
+  const twin = at(w, `${a.dir}-twin`);
+  fs.cpSync(a.dir, twin.dir, { recursive: true });
+  twin.write('new.txt', 'n\n');
+  fails(twin, /does not know it/, 'copy', 'merge');
+  assert.ok(!w.exists('new.txt'));
+});
+
+check('it works from a folder inside that looks like a project', (w) => {
+  w.write('packages/x/package.json', '{}\n');
+  const a = copy(w, 'one');
+  a.write('packages/x/new.txt', 'n\n');
+  const inside = at(a, a.path('packages/x'));
+  assert.equal(inside.ok('copy', 'merge').copy, 'one');
+  assert.ok(!inside.exists('.snapshots'));
+  assert.ok(w.exists('packages/x/new.txt'));
+  assert.equal(list(at(w, w.path('packages/x'))).copies.length, 1);
+});
+
+check('what a copy takes back of an update is taken back in the project', (w) => {
+  const a = copy(w, 'one');
+  w.write('new.txt', 'n\n');
+  const old = w.read('a.txt');
+  w.write('a.txt', 'changed\n');
+  a.ok('copy', 'update');
+  a.remove('new.txt');
+  a.write('a.txt', old);
+  assert.equal(list(w).copies[0].changedCount, 2);
+  merge(w, 'one');
+  assert.ok(!w.exists('new.txt'));
+  assert.equal(w.read('a.txt'), old);
+});
+
+check('an empty folder is not in the way, but one with ignored files is', (w) => {
+  w.write('.gitignore', '*.env\n');
+  const a = copy(w, 'one');
+  fs.mkdirSync(w.path('plan/empty'), { recursive: true });
+  a.write('plan', 'text\n');
+  merge(w, 'one');
+  assert.equal(w.read('plan'), 'text\n');
+  w.write('notes/x.env', 'mine\n');
+  a.write('notes', 'text\n');
+  fails(w, /snapshots leave out.*notes\. Move it away/, 'copy', 'merge', 'one');
+  assert.equal(w.read('notes/x.env'), 'mine\n');
+  fs.renameSync(w.path('notes'), w.path('other'));
+  merge(w, 'one');
+  assert.equal(w.read('notes'), 'text\n');
+});
+
+check('an empty project can have copies', (w) => {
+  for (const file of ['package.json', 'a.txt', 'src']) {
+    w.remove(file);
+  }
+  fs.mkdirSync(w.path('.git'));
+  const a = copy(w, 'one', '--path', '../one');
+  a.write('first.txt', '1\n');
+  merge(w, 'one');
+  assert.equal(w.read('first.txt'), '1\n');
+});
+
 // ---- Together ----
 
 check('many copies can be made and merged at once', async (w) => {

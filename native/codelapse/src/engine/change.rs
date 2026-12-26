@@ -92,7 +92,7 @@ impl<'a> Files<'a> {
             let has_known = known
                 .keys()
                 .any(|other| other != path && is_under(other, path));
-            return if has_known {
+            return if has_known || is_empty(&join(&self.store.workspace, path)) {
                 Ok(self.remember(path, None))
             } else {
                 Err(InTheWay::Folder)
@@ -105,6 +105,12 @@ impl<'a> Files<'a> {
     pub fn is_new(&self, path: &str) -> bool {
         let is_there = self.found.get(path).is_some_and(Option::is_some);
         !is_there && matches!(self.wanted.get(path), Some(Some(_)))
+    }
+
+    pub fn is_as_wanted(&self, path: &str) -> bool {
+        let found = self.found.get(path).copied().flatten().map(state_of);
+        let wanted = self.wanted.get(path);
+        wanted.is_some_and(|wanted| is_same(found.as_ref(), wanted.as_ref()))
     }
 
     fn remember(&mut self, path: &str, found: Option<Found>) -> State {
@@ -175,6 +181,16 @@ impl<'a> Files<'a> {
             Ok(())
         })
     }
+}
+
+/// Whether there is nothing in a folder but empty folders. No snapshot knows of those.
+fn is_empty(folder: &str) -> bool {
+    fs::list(folder).is_ok_and(|entries| {
+        entries.into_iter().all(|entry| {
+            let is_folder = entry.stat.is_ok_and(|stat| stat.is_dir());
+            is_folder && entry.name.is_ok_and(|name| is_empty(&join(folder, &name)))
+        })
+    })
 }
 
 fn state_of(found: Found) -> TreeEntry {

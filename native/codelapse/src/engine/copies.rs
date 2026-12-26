@@ -5,30 +5,31 @@
 //!
 //! The project keeps the list of its copies. For each it knows the files that both
 //! had last, which is what later changes on either side are measured from. Every
-//! merge and update moves that on. If one of them is taken back, by an undo or by
-//! restoring an older snapshot, the files from before it count again. Without this
-//! the next merge would take the work of others for something the copy removed.
+//! merge and update moves that on. If what one of them brought is taken back, by an
+//! undo or by restoring an older snapshot, it is taken out of these files too. Without
+//! this the next merge would take the work of others for something the copy removed.
 //!
 //! A copy and its project name each other, and both must agree before anything is
 //! read or deleted: either can come from a stranger, in a cloned repository.
 //! Whoever needs both stores locks that of the project first.
 
 use super::bring::{self, Clash, Unsettled, Wish};
-use super::change::{Writing, write};
+use super::change::{State, Writing, is_same, write};
 use super::compare::{Differing, differing_across};
 use super::objects::NO_HASH;
 use super::restore::restore;
 use super::save::{self, Details};
 use super::snapshot::{Step, as_hex};
 use super::tree::{FileMap, encode};
-use super::{Access, Config, Hash, Kind, Skipped, Snapshot, Store, steps};
+use super::{Access, Config, Hash, Kind, Skipped, Snapshot, Store, TreeEntry, steps};
+use crate::diff::{as_text, merge};
 use crate::fs::{self, Mode, Sync};
 use crate::path::{base_name, is_full, is_under, join, parent};
+use crate::settings::DEFAULT_LOCATION;
 use crate::util::{crash_point, now_ms, random_hex, warn};
 use anyhow::{Context, Result, bail};
-use hashbrown::HashSet;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 const LIST: &str = "copies";
 const COPY_OF: &str = "copy-of";
@@ -111,10 +112,9 @@ struct Point {
     before: Hash,
     #[serde(with = "as_hex", skip_serializing_if = "is_no_hash")]
     after: Hash,
-    /// Files that got two versions. Whatever became of them since was chosen, even
-    /// if they are as before now.
+    /// Files that already had what was to be brought.
     #[serde(skip_serializing_if = "Vec::is_empty")]
-    clashes: Vec<String>,
+    same: Vec<String>,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -146,6 +146,26 @@ fn load(store: &Store) -> Result<List> {
         bail!("{path} is damaged");
     }
     Ok(list)
+}
+
+/// The nearest folder, from this one up, that is a copy or has copies. A folder in a
+/// project can look like a project itself.
+pub fn find(folder: &str, config_of: ConfigOf) -> Option<String> {
+    const LEVELS: usize = 20;
+    let above = std::iter::successors(Some(folder), |folder| Some(parent(folder)));
+    let mut above = above.take(LEVELS).take_while(|folder| !folder.is_empty());
+    let found = above.find(|folder| {
+        let has = |location: &str| {
+            let store = join(&join(folder, location), "store");
+            [LIST, COPY_OF]
+                .iter()
+                .any(|name| fs::exists(&join(&store, name)))
+        };
+        has(DEFAULT_LOCATION)
+            || fs::exists(&join(folder, ".vscode/codelapse.json"))
+                && config_of(folder).is_ok_and(|config| has(&config.location))
+    });
+    found.map(str::to_owned)
 }
 
 /// The folders in the project's store that its copies need.
@@ -300,6 +320,12 @@ impl Project {
                     of.project
                 );
             };
+            if !fs::is_same_folder(&here.path, folder) {
+                bail!(
+                    "This folder was made by copying {}, so the project does not know it. Make a new one with: codelapse copy add",
+                    here.path
+                );
+            }
             project.here = Some(here.name.clone());
         }
         Ok(project)
@@ -575,6 +601,10 @@ impl Project {
             from,
             state,
             base,
+            files: match into {
+                Side::Project => of_project.root,
+                Side::Copy => of_copy.root,
+            },
             into_copy: into == Side::Copy,
         })?;
         let changes = plan.files.changes();
@@ -584,6 +614,7 @@ impl Project {
         brought.merged = changes.those_in(&plan.merged);
         brought.skipped = state.skipped.clone();
         let unsettled = plan.unsettled();
+        let same = plan.same();
         let is_refused = plan.is_blocked || into == Side::Project && !plan.clashes.is_empty();
         brought.clashes = plan.clashes;
         if is_refused {
@@ -626,7 +657,7 @@ impl Project {
         let mut point = Point {
             base: next,
             into,
-            clashes: brought.clashes.iter().map(|one| one.path.clone()).collect(),
+            same,
             ..Point::default()
         };
         if !changes.is_empty() {
@@ -797,74 +828,130 @@ struct Since<'a> {
 }
 
 impl Since<'_> {
-    /// The files that both sides had last. Points that one side has left are dropped.
-    /// The listing is in the project's store, but maybe not for good yet.
-    fn last_common(&self, points: &mut Vec<Point>) -> Result<Hash> {
-        let undone = [steps::undone(self.project), steps::undone(self.copy)];
-        let is_undone = |point: &Point| {
-            let undone = &undone[usize::from(point.into == Side::Copy)];
-            undone.contains(&point.step[..])
-        };
-        let stands = |point: &Point| {
-            !is_undone(point)
-                && self.project.current().builds_on(point.project_at)
-                && self.copy.current().builds_on(point.copy_at)
-        };
-        while points.len() > 1 && points.last().is_some_and(|last| !stands(last)) {
-            points.pop();
+    fn store_of(&self, side: Side) -> (&Store, Hash) {
+        match side {
+            Side::Project => (self.project, self.project_root),
+            Side::Copy => (self.copy, self.copy_root),
         }
+    }
+
+    /// The files that both sides had last, as a listing in the project's store, which
+    /// may not be there for good yet. Points that count no more are dropped.
+    ///
+    /// If what a merge or an update brought is gone again, it was not deleted by the
+    /// other side. So it is taken out of these files as well.
+    fn last_common(&self, points: &mut Vec<Point>) -> Result<Hash> {
         let Some(last) = points.last() else {
             bail!("It is not known where this copy began");
         };
         let base = last.base;
+        let undone = [Side::Project, Side::Copy].map(|side| steps::undone(self.store_of(side).0));
+        let at = |point: &Point, side| match side {
+            Side::Project => point.project_at,
+            Side::Copy => point.copy_at,
+        };
+        let is_gone = |point: &Point| {
+            let current = self.store_of(point.into).0.current();
+            undone[usize::from(point.into == Side::Copy)].contains(&point.step[..])
+                || !current.builds_on(at(point, point.into))
+        };
+        // The last point knows already what happened to single files before it.
+        let is_file_gone = |point: &Point, path: &str| {
+            let current = self.store_of(point.into).0.current();
+            let since = at(last, point.into);
+            !current.file_builds_on(path, at(point, point.into), since)
+        };
 
-        // Single files can have been taken back as well. The point before counts then.
-        let mut settled = HashSet::new();
-        let mut older = BTreeMap::new();
-        let mut now: [Option<FileMap>; 2] = [None, None];
+        let mut files: Option<FileMap> = None;
+        let mut first_gone = None;
         for i in (1..points.len()).rev() {
             let point = &points[i];
-            if point.before == NO_HASH || point.after == NO_HASH {
+            let is_gone = is_gone(point);
+            let current = self.store_of(point.into).0.current();
+            if is_gone {
+                first_gone = Some(i);
+            } else if !current.has_files_back(at(last, point.into)) {
                 continue;
             }
-            let before = self.project.flatten(&point.before)?;
-            let after = self.project.flatten(&point.after)?;
-            let (store, root) = match point.into {
-                Side::Project => (self.project, self.project_root),
-                Side::Copy => (self.copy, self.copy_root),
+            let read = |listing| match listing {
+                NO_HASH => Ok(FileMap::new()),
+                listing => self.project.flatten(&listing),
             };
-            let now = &mut now[usize::from(point.into == Side::Copy)];
-            if now.is_none() {
-                *now = Some(store.flatten(&root)?);
-            }
-            let now = now.as_ref().expect("it was just read");
-            let is_undone = is_undone(point);
-            for path in before.keys().chain(after.keys()) {
-                if settled.contains(path) {
-                    continue;
-                }
-                let is_as_before = super::change::is_same(now.get(path), before.get(path))
-                    && !point.clashes.contains(path);
-                if is_undone || is_as_before {
-                    let entry = self.project.find_file(&points[i - 1].base, path);
-                    older.insert(path.clone(), entry);
-                } else {
-                    settled.insert(path.clone());
-                }
-            }
-        }
-        if older.is_empty() {
-            return Ok(base);
-        }
-        let mut files = self.project.flatten(&base)?;
-        for (path, entry) in older {
-            match entry {
-                Some(entry) => files.insert(path, entry),
-                None => files.remove(&path),
+            let (before, after) = (read(point.before)?, read(point.after)?);
+            let mut common = match files.take() {
+                Some(files) => files,
+                None => self.project.flatten(&base)?,
             };
+            let older = |path: &str| self.project.find_file(&points[i - 1].base, path);
+            let changed: BTreeSet<&String> = before.keys().chain(after.keys()).collect();
+            let counts = |path: &str| is_gone || is_file_gone(point, path);
+            for path in changed.into_iter().filter(|path| counts(path)) {
+                let with = common.get(path).cloned();
+                let state = self.without(with, after.get(path), before.get(path), older(path))?;
+                set(&mut common, path, state);
+            }
+            // The side had these by itself, and what happened to them is not known.
+            for path in point.same.iter().filter(|path| counts(path)) {
+                set(&mut common, path, older(path));
+            }
+            files = Some(common);
         }
-        Ok(self.project.put_files(&files))
+        if let Some(first) = first_gone {
+            points.truncate(first);
+        }
+        Ok(match files {
+            Some(files) => self.project.put_files(&files),
+            None => base,
+        })
     }
+
+    /// A file without a change that was once made to it, or else as it was at an older
+    /// point, which is as right but knows less.
+    fn without(
+        &self,
+        file: State,
+        after: Option<&TreeEntry>,
+        before: Option<&TreeEntry>,
+        older: State,
+    ) -> Result<State> {
+        if is_same(file.as_ref(), after) {
+            return Ok(before.cloned());
+        }
+        if is_same(file.as_ref(), before) {
+            return Ok(file);
+        }
+        let (Some(mut file), Some(after), Some(before)) = (file, after, before) else {
+            return Ok(older);
+        };
+        if ![file.kind, after.kind, before.kind]
+            .iter()
+            .all(|kind| kind.is_regular())
+        {
+            return Ok(older);
+        }
+        let read = |entry: &TreeEntry| self.project.objects.get(&entry.hash);
+        let (now, new, old) = (read(&file)?, read(after)?, read(before)?);
+        let (Some(now), Some(new), Some(old)) = (as_text(&now), as_text(&new), as_text(&old))
+        else {
+            return Ok(older);
+        };
+        let Some(text) = merge(new, now, old) else {
+            return Ok(older);
+        };
+        if file.kind == after.kind {
+            file.kind = before.kind;
+        }
+        file.size = text.len() as i64;
+        file.hash = self.project.objects.put(text.as_bytes());
+        Ok(Some(file))
+    }
+}
+
+fn set(files: &mut FileMap, path: &str, state: State) {
+    match state {
+        Some(state) => files.insert(path.to_owned(), state),
+        None => files.remove(path),
+    };
 }
 
 fn paths(differing: Vec<Differing>) -> Vec<String> {
@@ -880,6 +967,7 @@ fn still_open(open: &Unsettled) -> Clash {
         } else {
             bring::Kept::Beside(open.beside.clone())
         }),
+        is_outside: false,
     }
 }
 
