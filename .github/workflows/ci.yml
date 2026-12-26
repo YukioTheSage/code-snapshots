@@ -15,65 +15,6 @@ permissions:
   contents: read
 
 jobs:
-  # `codelapse-core` is declared as a semver range (`^0.9.6`) in the root package
-  # and in cli/, so `npm ci` installs the published core from the registry and
-  # nothing links this checkout's shared/ directory any more. Consequence worth
-  # knowing: the extension and cli jobs below now run against a release rather
-  # than against shared/src. The `shared` job is therefore the only place a
-  # change under shared/src is built and tested before it is published, and a
-  # change there that never gets published will not be exercised by the other
-  # two jobs -- they will keep testing the last release.
-  #
-  # These were `file:` links until 0.9.6. npm does not rewrite a `file:`
-  # specifier when it packs, so the published manifest points at a directory
-  # that does not exist beside it and no consumer can install the package. Do
-  # not reintroduce one: src/__tests__/publishedCoreDependency.test.ts guards it.
-  shared:
-    runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: shared
-    steps:
-      - uses: actions/checkout@v3
-      - name: Use Node.js
-        uses: actions/setup-node@v3
-        with:
-          node-version: '20'
-      # The Test step below runs shared/jest.config.js, but shared/ declares
-      # neither jest nor ts-jest: they live in the root package. Locally that
-      # works because npm puts every ancestor node_modules/.bin on PATH -- in CI
-      # that ancestor has to exist, so install the root toolchain here as well as
-      # shared's own dependencies. Without this the Test step fails with "jest:
-      # not found" (exit 127) rather than running the suites, and a `not found`
-      # exit is exactly what a `| tee` would swallow if one were added here.
-      - name: Install root toolchain
-        run: npm ci
-        # A step-level `working-directory` replaces this job's
-        # `defaults.run.working-directory: shared`, but an absolute path says so
-        # unambiguously: `${{ github.workspace }}` resolves against the
-        # checkout, so this installs the repository root's tools, not shared's.
-        working-directory: ${{ github.workspace }}
-      - name: Install dependencies
-        run: npm ci
-      - name: Type-check
-        run: npx tsc --noEmit
-      - name: Build
-        run: npm run build
-      - name: Test
-        # Added with the remediation: all three jest configs root at their own
-        # `src`, so the extension and cli jobs never reached shared/'s 13 suites
-        # and three of this branch's five regression tests were documents rather
-        # than gates. `npx` finds jest through the root toolchain installed
-        # above, because shared/ has none of its own.
-        # --runInBand: the forked-worker pool fails with EPERM in restricted
-        # environments. --ci: fail on a missing snapshot instead of writing one,
-        # matching the extension and cli test steps.
-        run: npx jest --runInBand --ci
-      # No lint or format:check step here, deliberately. shared/ has neither
-      # script, and 8 of its files do not currently satisfy prettier. Add both
-      # once those are formatted, rather than gating on a check that would fail
-      # on arrival.
-
   extension:
     runs-on: ubuntu-latest
     steps:
@@ -84,12 +25,6 @@ jobs:
           node-version: '20'
       - name: Install dependencies
         run: npm ci
-      - name: Report which core the steps below load
-        # Informational, not a gate: Compile and Test below fail loudly if the
-        # install is missing. Printing the resolved entry point makes "which core
-        # did this run test?" answerable from the log alone -- it must be the
-        # registry copy under node_modules, never this checkout's shared/.
-        run: node -e "console.log('codelapse-core ->', require.resolve('codelapse-core'))"
       - name: Lint
         # `set -o pipefail` is load-bearing. The default shell for `run:` is
         # `bash -e {0}`, which has no pipefail, so this pipeline's status was
@@ -124,64 +59,48 @@ jobs:
         # manifest: a malformed `contributes` block, a command with no
         # registration or a missing icon fails here rather than at publish
         # time. This runs `vscode:prepublish`, so it re-runs the type-check and
-        # the production esbuild on top of the Compile step above.
+        # the production esbuild on top of the Compile step above. The program
+        # is not in this one; native-release.yml makes the real packages.
+        env:
+          CODELAPSE_PACK: none
         run: npx vsce package --no-dependencies --out /tmp/codelapse.vsix
 
   cli:
+    # The program in native/codelapse and the npm package that starts it.
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: cli
+    env:
+      RUST_VERSION: '1.97.0'
     steps:
       - uses: actions/checkout@v3
       - name: Use Node.js
         uses: actions/setup-node@v3
         with:
-          node-version: '20'
-      # The Lint and Format check steps below run cli/package.json's scripts,
-      # but cli/ declares neither eslint nor prettier: they live in the root
-      # package. Locally `npm run lint` finds them only because npm puts every
-      # ancestor node_modules/.bin on PATH -- in CI that ancestor has to exist,
-      # so install the root toolchain here as well as cli's dependencies.
-      # Without this, both steps fail with "eslint: not found" / "prettier: not
-      # found" (exit 127) instead of reporting findings, and a `not found` exit
-      # is precisely what the `| tee` in the Lint step used to swallow.
-      - name: Install root toolchain
-        run: npm ci
-        # A step-level `working-directory` replaces this job's
-        # `defaults.run.working-directory: cli`, but an absolute path says so
-        # unambiguously: `${{ github.workspace }}` resolves against the
-        # checkout, so this installs the repository root's tools, not cli's.
-        working-directory: ${{ github.workspace }}
-      - name: Install dependencies
-        run: npm ci
-      - name: Report which core the steps below load
-        # Informational, not a gate: Compile and Test below fail loudly if the
-        # install is missing. Printing the resolved entry point makes "which core
-        # did this run test?" answerable from the log alone -- it must be the
-        # registry copy under node_modules, never this checkout's shared/.
-        run: node -e "console.log('codelapse-core ->', require.resolve('codelapse-core'))"
-      - name: Lint
-        # Added alongside the formatting fix: cli/ had 43 eslint errors that no
-        # gate ever caught, because this job only type-checked, tested and built.
-        # `set -o pipefail` is load-bearing here for the same reason as in the
-        # extension job: without it the step's status is `tee`'s, always 0, so
-        # errors could not fail the job. Errors now fail the step; warnings are
-        # only counted, in the summary line below.
+          node-version: '22'
+      - name: Install Rust
         run: |
-          set -o pipefail
-          npm run lint 2>&1 | tee /tmp/lint-cli.txt
-          echo "### CLI lint warnings: $(grep -c ' warning ' /tmp/lint-cli.txt || true)" >> "$GITHUB_STEP_SUMMARY"
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST_VERSION"
       - name: Format check
-        run: npm run format:check
-      - name: Type-check sources
-        run: npm run check-types
-      - name: Type-check tests
-        # cli/tsconfig.json excludes **/*.test.ts so tests are not emitted to
-        # dist/. That exclusion is why four suites could fail to compile while
-        # `tsc --noEmit` still exited 0. This step checks them.
-        run: npm run check-types:test
-      - name: Test
-        run: npm run test:ci
+        working-directory: native/codelapse
+        run: cargo fmt --check
+      - name: Lint
+        working-directory: native/codelapse
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Unit tests
+        working-directory: native/codelapse
+        run: cargo test --locked
       - name: Build
-        run: npm run build
+        working-directory: native/codelapse
+        run: |
+          cargo build --locked --release
+          cargo build --locked --features crash-test --target-dir target/crash
+      - name: Test
+        working-directory: native/codelapse
+        run: CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
+      - name: Test the npm package
+        working-directory: cli
+        run: npm test
+      - name: Command guides are up to date
+        run: |
+          node cli/docs.mjs native/codelapse/target/release/codelapse
+          git diff --exit-code cli/HELP.md cli/API.md

@@ -1,0 +1,3 @@
+# The program must start on a Windows without the Visual C++ files.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

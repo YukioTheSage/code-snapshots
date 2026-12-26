@@ -5,7 +5,7 @@ This guide is for project maintainers and covers release processes, community ma
 ## 🚀 Release Process
 
 The canonical process is [Releasing CodeLapse](../docs/RELEASING.md). It covers
-the separate `codelapse-core`, `codelapse-cli`, and extension versions, their
+the separate `codelapse-cli` and extension versions, their
 publish order, validation gates, packaging checks, tags, and verification.
 
 Before starting a release, update the changelog and relevant user docs, run

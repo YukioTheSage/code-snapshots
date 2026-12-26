@@ -1,0 +1,465 @@
+//! Windows. Files are opened through std, with the flags this program needs;
+//! what std has no function for is called directly.
+
+use super::{DirEntry, Error, Mode, Overwrite, Result, Stat, StatKind, Sync, write_all};
+use compact_str::CompactString;
+use std::fs::{File, OpenOptions};
+use std::io::Read;
+use std::os::windows::ffi::OsStrExt;
+use std::os::windows::fs::{FileExt, OpenOptionsExt};
+use std::os::windows::io::AsRawHandle;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+use windows_sys::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
+use windows_sys::Win32::Foundation as win;
+use windows_sys::Win32::Storage::FileSystem::*;
+use windows_sys::Win32::System::IO::IO_STATUS_BLOCK;
+
+impl From<std::io::Error> for Error {
+    fn from(err: std::io::Error) -> Error {
+        match err.raw_os_error().unwrap_or(0) as u32 {
+            win::ERROR_FILE_NOT_FOUND
+            | win::ERROR_PATH_NOT_FOUND
+            | win::ERROR_INVALID_NAME
+            | win::ERROR_DIRECTORY => Error::NotFound,
+            win::ERROR_ACCESS_DENIED | win::ERROR_WRITE_PROTECT => Error::Denied,
+            win::ERROR_ALREADY_EXISTS | win::ERROR_FILE_EXISTS => Error::Exists,
+            win::ERROR_DIR_NOT_EMPTY => Error::NotEmpty,
+            win::ERROR_NOT_SAME_DEVICE => Error::CrossDevice,
+            win::ERROR_SHARING_VIOLATION | win::ERROR_LOCK_VIOLATION => Error::Busy,
+            _ => Error::Other,
+        }
+    }
+}
+
+fn last_error() -> Error {
+    std::io::Error::last_os_error().into()
+}
+
+/// The \\?\ prefix lifts the 260 character limit and keeps names such as "aux"
+/// or "file." exactly as they are. It needs backslashes and full paths.
+fn system_path(path: &str) -> PathBuf {
+    let path = path.replace('/', "\\");
+    match path.strip_prefix(r"\\") {
+        Some(share) => format!(r"\\?\UNC\{share}").into(),
+        None => format!(r"\\?\{path}").into(),
+    }
+}
+
+fn wide(path: &Path) -> Vec<u16> {
+    path.as_os_str().encode_wide().chain([0]).collect()
+}
+
+fn unix_nanoseconds(ticks: i64) -> i64 {
+    (ticks - 116_444_736_000_000_000) * 100
+}
+
+fn unix_time(time: win::FILETIME) -> i64 {
+    unix_nanoseconds((i64::from(time.dwHighDateTime) << 32) | i64::from(time.dwLowDateTime))
+}
+
+/// Links and junctions name another place. Other reparse points, such as
+/// OneDrive files, are ordinary files with extra data.
+fn kind_of(attributes: u32, reparse_tag: u32) -> StatKind {
+    const NAMES_ANOTHER_PLACE: u32 = 0x2000_0000;
+    if attributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 && reparse_tag & NAMES_ANOTHER_PLACE != 0 {
+        StatKind::Link
+    } else if attributes & FILE_ATTRIBUTE_DIRECTORY != 0 {
+        StatKind::Dir
+    } else {
+        StatKind::File
+    }
+}
+
+/// Structures the system fills in, for which all zeros is a valid value.
+///
+/// # Safety
+/// Only for structures made of nothing but numbers.
+unsafe trait Info: Default {
+    const CLASS: FILE_INFO_BY_HANDLE_CLASS;
+}
+
+// SAFETY: they hold numbers only.
+unsafe impl Info for FILE_BASIC_INFO {
+    const CLASS: FILE_INFO_BY_HANDLE_CLASS = FileBasicInfo;
+}
+
+// SAFETY: they hold numbers only.
+unsafe impl Info for FILE_ATTRIBUTE_TAG_INFO {
+    const CLASS: FILE_INFO_BY_HANDLE_CLASS = FileAttributeTagInfo;
+}
+
+fn ask<T: Info>(file: &File) -> Result<T> {
+    let mut info = T::default();
+    // SAFETY: the handle is open, and the system writes at most the given size
+    // into info, which outlives the call.
+    let ok = unsafe {
+        GetFileInformationByHandleEx(
+            file.as_raw_handle(),
+            T::CLASS,
+            (&raw mut info).cast(),
+            size_of::<T>() as u32,
+        )
+    };
+    if ok == 0 { Err(last_error()) } else { Ok(info) }
+}
+
+fn ask_basics(file: &File) -> Result<BY_HANDLE_FILE_INFORMATION> {
+    let mut info = BY_HANDLE_FILE_INFORMATION::default();
+    // SAFETY: the handle is open and info outlives the call.
+    let ok = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut info) };
+    if ok == 0 { Err(last_error()) } else { Ok(info) }
+}
+
+/// Everything but the kind and the time of the last change.
+fn basic_stat(info: &BY_HANDLE_FILE_INFORMATION) -> Stat {
+    Stat {
+        size: (i64::from(info.nFileSizeHigh) << 32) | i64::from(info.nFileSizeLow),
+        mtime: unix_time(info.ftLastWriteTime),
+        inode: (u64::from(info.nFileIndexHigh) << 32) | u64::from(info.nFileIndexLow),
+        ..Stat::default()
+    }
+}
+
+fn stat_file(file: &File) -> Result<Stat> {
+    let info = ask_basics(file)?;
+    let basic: FILE_BASIC_INFO = ask(file)?;
+    let tag: FILE_ATTRIBUTE_TAG_INFO = ask(file)?;
+    Ok(Stat {
+        kind: kind_of(tag.FileAttributes, tag.ReparseTag),
+        ctime: unix_nanoseconds(basic.ChangeTime),
+        ..basic_stat(&info)
+    })
+}
+
+fn open_and_stat(path: &str, flags: u32) -> Result<Stat> {
+    let file = OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | flags)
+        .open(system_path(path))?;
+    stat_file(&file)
+}
+
+/// Windows has no limit that a store could reach.
+pub fn allow_many_open_files() {}
+
+/// Looks at the path itself, not at what a link points to.
+pub fn lstat(path: &str) -> Result<Stat> {
+    open_and_stat(path, FILE_FLAG_OPEN_REPARSE_POINT)
+}
+
+/// Follows links.
+pub fn stat(path: &str) -> Result<Stat> {
+    open_and_stat(path, 0)
+}
+
+pub fn list(path: &str) -> Result<Vec<DirEntry>> {
+    const NAME_AT: usize = std::mem::offset_of!(FILE_ID_BOTH_DIR_INFO, FileName);
+    let dir = OpenOptions::new()
+        .access_mode(FILE_LIST_DIRECTORY)
+        .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+        .open(system_path(path))?;
+    let mut entries = Vec::new();
+    let mut buffer = vec![0u64; 8 * 1024];
+    let size = size_of_val(&buffer[..]);
+    loop {
+        // SAFETY: the handle is open, and the system writes at most size bytes
+        // into the buffer.
+        let ok = unsafe {
+            GetFileInformationByHandleEx(
+                dir.as_raw_handle(),
+                FileIdBothDirectoryInfo,
+                buffer.as_mut_ptr().cast(),
+                size as u32,
+            )
+        };
+        if ok == 0 {
+            let err = std::io::Error::last_os_error();
+            return if err.raw_os_error() == Some(win::ERROR_NO_MORE_FILES as i32) {
+                Ok(entries)
+            } else {
+                Err(err.into())
+            };
+        }
+        let bytes: &[u8] = bytemuck::cast_slice(&buffer);
+        let mut at = 0;
+        loop {
+            let item = &bytes[at..];
+            assert!(item.len() >= size_of::<FILE_ID_BOTH_DIR_INFO>());
+            // SAFETY: the length was just checked, the place does not have to
+            // be aligned, and any bytes are valid for a structure of numbers.
+            let info: FILE_ID_BOTH_DIR_INFO = unsafe {
+                item.as_ptr()
+                    .cast::<FILE_ID_BOTH_DIR_INFO>()
+                    .read_unaligned()
+            };
+            let name = item[NAME_AT..][..info.FileNameLength as usize]
+                .chunks_exact(2)
+                .map(|unit| u16::from_le_bytes([unit[0], unit[1]]));
+            let mut text = CompactString::default();
+            let mut valid = true;
+            for c in char::decode_utf16(name) {
+                valid &= c.is_ok();
+                text.push(c.unwrap_or(char::REPLACEMENT_CHARACTER));
+            }
+            if text != "." && text != ".." {
+                entries.push(DirEntry {
+                    name: if valid { Ok(text) } else { Err(text.into()) },
+                    stat: Ok(Stat {
+                        // It holds the tag when the entry is a reparse point.
+                        kind: kind_of(info.FileAttributes, info.EaSize),
+                        size: info.EndOfFile,
+                        mtime: unix_nanoseconds(info.LastWriteTime),
+                        ctime: unix_nanoseconds(info.ChangeTime),
+                        inode: info.FileId as u64,
+                        ..Stat::default()
+                    }),
+                });
+            }
+            if info.NextEntryOffset == 0 {
+                break;
+            }
+            at += info.NextEntryOffset as usize;
+        }
+    }
+}
+
+/// Reads a file into `data`, which can be used again for the next one. Returns
+/// the state of the file as it was once everything had been read.
+pub fn read_into(path: &str, data: &mut Vec<u8>) -> Result<Stat> {
+    let mut file = OpenOptions::new()
+        .read(true)
+        .custom_flags(FILE_FLAG_SEQUENTIAL_SCAN)
+        .open(system_path(path))?;
+    // One more than there should be, to see where it ends.
+    data.resize(basic_stat(&ask_basics(&file)?).size as usize + 1, 0);
+    let mut done = 0;
+    loop {
+        if done == data.len() {
+            data.resize(done * 2, 0);
+        }
+        match file.read(&mut data[done..]) {
+            Ok(0) => break,
+            Ok(n) => done += n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+    data.truncate(done);
+    stat_file(&file)
+}
+
+/// Virus scanners and editors often hold a file open for a moment, so what was
+/// refused is tried again for about half a second.
+fn retry<T>(mut action: impl FnMut() -> Result<T>) -> Result<T> {
+    for delay in [5, 15, 40, 100, 300] {
+        match action() {
+            Err(Error::Denied | Error::Busy) => std::thread::sleep(Duration::from_millis(delay)),
+            other => return other,
+        }
+    }
+    action()
+}
+
+/// Creates a file, or replaces all that is in it.
+pub fn write(path: &str, data: &[u8], _mode: Mode, sync: Sync) -> Result<()> {
+    let file = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .share_mode(0)
+        .open(system_path(path))?;
+    finish(&file, data, sync)
+}
+
+/// Creates a file that must not exist yet. A file that was just deleted can
+/// hold on to its name for a moment, so that is tried again.
+pub fn create(path: &str, data: &[u8], _mode: Mode, sync: Sync) -> Result<()> {
+    let path = system_path(path);
+    let file = retry(|| {
+        let mut options = OpenOptions::new();
+        options.write(true).create_new(true).share_mode(0);
+        Ok(options.open(&path)?)
+    })?;
+    finish(&file, data, sync)
+}
+
+/// Writes over a file that exists, which is much faster than replacing it. Not
+/// possible when it has a second name that must keep the old content, is a
+/// link, or is in use. Nobody else can write to the file meanwhile. Opening a
+/// file is slow here, so using one open file for everything also saves time.
+pub fn overwrite(path: &str, data: &[u8], expected: &Stat, sync: Sync) -> Result<Overwrite> {
+    let Ok(file) = OpenOptions::new()
+        .access_mode(win::GENERIC_WRITE | FILE_READ_ATTRIBUTES)
+        .share_mode(FILE_SHARE_READ)
+        .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(system_path(path))
+    else {
+        return Ok(Overwrite::NotPossible);
+    };
+    let Ok(info) = ask_basics(&file) else {
+        return Ok(Overwrite::NotPossible);
+    };
+    if info.nNumberOfLinks != 1 || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Ok(Overwrite::NotPossible);
+    }
+    let found = Stat {
+        kind: StatKind::File,
+        ..basic_stat(&info)
+    };
+    if !found.same_state(expected) {
+        return Ok(Overwrite::Changed);
+    }
+    write_all(&file, data)?;
+    if data.len() as i64 != found.size {
+        file.set_len(data.len() as u64)?;
+    }
+    finish(&file, &[], sync)?;
+    Ok(Overwrite::Done)
+}
+
+fn finish(file: &File, data: &[u8], sync: Sync) -> Result<()> {
+    write_all(file, data)?;
+    match sync {
+        Sync::None => return Ok(()),
+        Sync::Batch if send_to_drive(file) => return Ok(()),
+        _ => {}
+    }
+    Ok(file.sync_all()?)
+}
+
+/// Making the drive empty its own memory is the slow part of a flush, and doing
+/// it once covers everything sent to it before. Drives that are not NTFS may
+/// refuse this kind of flush.
+fn send_to_drive(file: &File) -> bool {
+    const FLUSH_FLAGS_NO_SYNC: u32 = 2;
+    let mut status = IO_STATUS_BLOCK::default();
+    // SAFETY: the handle is open, there are no parameters, and status outlives
+    // the call, which waits because the file was opened for waiting calls.
+    let result = unsafe {
+        NtFlushBuffersFileEx(
+            file.as_raw_handle(),
+            FLUSH_FLAGS_NO_SYNC,
+            std::ptr::null(),
+            0,
+            &mut status,
+        )
+    };
+    result == win::STATUS_SUCCESS
+}
+
+/// Makes a batch permanent. dir is any folder on the same drive. Flushing one
+/// new file empties the memory of the drive, and with it writes out the NTFS
+/// journal, which has every folder change made so far.
+pub fn finish_batch(dir: &str) -> Result<()> {
+    let path = super::temporary_name(dir);
+    write(&path, b"x", Mode::File, Sync::Full)?;
+    remove(&path)
+}
+
+/// Links are listed as skipped on Windows: creating one needs special rights.
+pub fn read_link(_path: &str) -> Result<Vec<u8>> {
+    Err(Error::Denied)
+}
+
+pub fn make_link(_path: &str, _target: &[u8]) -> Result<()> {
+    Err(Error::Denied)
+}
+
+fn clear_read_only(path: &Path) {
+    if let Ok(found) = std::fs::symlink_metadata(path) {
+        let mut permissions = found.permissions();
+        if permissions.readonly() {
+            #[allow(clippy::permissions_set_readonly_false)] // There is no "everyone" here.
+            permissions.set_readonly(false);
+            let _ = std::fs::set_permissions(path, permissions);
+        }
+    }
+}
+
+/// With Sync::Full the new name is permanent once this returns.
+pub fn rename(from: &str, to: &str, sync: Sync) -> Result<()> {
+    let target = system_path(to);
+    let (from, to) = (wide(&system_path(from)), wide(&target));
+    let through = match sync {
+        Sync::Full => MOVEFILE_WRITE_THROUGH,
+        Sync::None | Sync::Batch => 0,
+    };
+    retry(|| {
+        // std does not write the new name through to the drive.
+        // SAFETY: both are texts that end in a zero and outlive the call.
+        let ok = unsafe {
+            MoveFileExW(
+                from.as_ptr(),
+                to.as_ptr(),
+                MOVEFILE_REPLACE_EXISTING | through,
+            )
+        };
+        if ok != 0 {
+            return Ok(());
+        }
+        let err = last_error();
+        if matches!(err, Error::Denied | Error::Busy) {
+            clear_read_only(&target);
+        }
+        Err(err)
+    })
+}
+
+pub fn remove(path: &str) -> Result<()> {
+    let path = system_path(path);
+    retry(|| {
+        std::fs::remove_file(&path).map_err(|err| {
+            let err = Error::from(err);
+            if matches!(err, Error::Denied | Error::Busy) {
+                clear_read_only(&path);
+            }
+            err
+        })
+    })
+}
+
+pub fn remove_dir(path: &str) -> Result<()> {
+    Ok(std::fs::remove_dir(system_path(path))?)
+}
+
+pub fn mkdir(path: &str) -> Result<()> {
+    Ok(std::fs::create_dir(system_path(path))?)
+}
+
+/// NTFS keeps folder changes in its own journal, and renames here are written
+/// through.
+pub fn sync_dir(_path: &str) -> Result<()> {
+    Ok(())
+}
+
+/// Each file has to be synced on its own.
+pub const CAN_SYNC_DRIVE: bool = false;
+
+pub fn sync_drive(_path: &str) -> Result<()> {
+    Err(Error::Other)
+}
+
+pub fn read_exactly_at(file: &File, mut into: &mut [u8], mut offset: u64) -> std::io::Result<()> {
+    while !into.is_empty() {
+        let n = file.seek_read(into, offset)?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        into = &mut into[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}
+
+pub fn write_all_at(file: &File, mut data: &[u8], mut offset: u64) -> std::io::Result<()> {
+    while !data.is_empty() {
+        let n = file.seek_write(data, offset)?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        data = &data[n..];
+        offset += n as u64;
+    }
+    Ok(())
+}

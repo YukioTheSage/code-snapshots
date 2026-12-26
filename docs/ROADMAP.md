@@ -18,7 +18,7 @@ CodeLapse has evolved into a comprehensive snapshot management system with the f
 
 - [x] One-key snapshot creation (`Ctrl+Alt+S`)
 - [x] Snapshot navigation (forward/backward: `Ctrl+Alt+N`/`Ctrl+Alt+B`)
-- [x] Time-based grouping in "My Snapshots" & "Auto Snapshots" Explorer views
+- [x] One list of all snapshots, grouped by day
 - [x] Status bar indicator (time since last snapshot, current index)
 
 #### Working with Snapshots:

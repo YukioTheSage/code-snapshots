@@ -4,8 +4,6 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
-import * as diff from 'diff';
-import { ConfigManager, MAX_JSON_PAYLOAD_BYTES } from 'codelapse-core';
 import { toRatio } from './qualityScale';
 import { resolveSetting } from '../configSource';
 import { TerminalApiService } from './terminalApiService';
@@ -20,7 +18,12 @@ import {
 import { EnhancedCodeChunk } from '../types/enhancedChunking';
 import { log, subscribeToLogEntries } from '../logger';
 import { getWorkspaceId } from './workspaceIdentity';
-import type { Snapshot } from '../snapshotManager';
+import type {
+  Snapshot,
+  SnapshotFiles,
+  SnapshotWithFiles,
+} from '../snapshotManager';
+import { MAX_JSON_PAYLOAD_BYTES } from '../security/limits';
 import type {
   API as GitAPI,
   GitExtension,
@@ -189,6 +192,8 @@ export async function withTimeout<T>(
  * Service that enables CLI tools to communicate with the VSCode extension
  */
 export class CliConnectorService implements vscode.Disposable {
+  /** The connection file this window wrote, while it exists. */
+  private connectionFile: string | undefined;
   private server?: net.Server;
   private connections: Set<net.Socket> = new Set();
   private authenticatedSockets: Set<net.Socket> = new Set();
@@ -699,174 +704,34 @@ export class CliConnectorService implements vscode.Disposable {
   }
 
   /**
-   * Resolve a caller-supplied config path while keeping it inside the
-   * workspace, matching the CLI's export/import containment rule.
-   */
-  private resolveConfigFilePath(workspaceRoot: string, input: unknown): string {
-    if (typeof input !== 'string' || input.trim().length === 0) {
-      throw new Error('A config file path is required.');
-    }
-
-    const resolved = path.resolve(workspaceRoot, input);
-    const relative = path.relative(workspaceRoot, resolved);
-    if (
-      relative === '..' ||
-      relative.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(relative)
-    ) {
-      throw new Error(
-        `Path traversal blocked: "${input}" is outside the workspace root (${workspaceRoot})`,
-      );
-    }
-    return resolved;
-  }
-
-  private flattenConfigEntries(
-    value: Record<string, unknown>,
-    prefix = '',
-  ): Array<{ keyPath: string; value: unknown }> {
-    const entries: Array<{ keyPath: string; value: unknown }> = [];
-    for (const [key, child] of Object.entries(value)) {
-      const keyPath = prefix ? `${prefix}.${key}` : key;
-      if (
-        typeof child === 'object' &&
-        child !== null &&
-        !Array.isArray(child)
-      ) {
-        entries.push(
-          ...this.flattenConfigEntries(
-            child as Record<string, unknown>,
-            keyPath,
-          ),
-        );
-      } else {
-        entries.push({ keyPath, value: child });
-      }
-    }
-    return entries;
-  }
-
-  /**
-   * Config commands over IPC for the CLI. All seven share one ConfigManager so
-   * `setConfig` cannot write a file the following `getConfig` does not read.
+   * Config commands for the CLI. The program answers them from the shared file;
+   * what is set in VS Code wins over that, so it is said here.
    */
   private async handleConfigRequest(method: string, data: any): Promise<any> {
-    const workspaceRoot = this.getConfigWorkspaceRoot();
-    const manager = new ConfigManager(workspaceRoot);
-
-    switch (method) {
-      case 'getConfig': {
-        if (typeof data?.key === 'string' && data.key.length > 0) {
-          const fallback = manager.getNested(data.key);
-          const resolved = resolveSetting(data.key, fallback);
-          return {
-            config: resolved.value,
-            value: resolved.value,
-            source: resolved.source,
-          };
-        }
-        return { config: manager.getConfig() };
-      }
-
-      case 'setConfig': {
-        const key = this.requireNonEmptyString(data?.key, 'key');
-        await manager.setNested(key, data?.value);
-        const persisted = manager.getNested(key);
-        const resolved = resolveSetting(key, persisted);
-        const warning =
-          resolved.source === 'settings'
-            ? `Stored in .vscode/codelapse.json, but the VS Code setting "vscode-snapshots.${key}" is explicitly set to ${JSON.stringify(
-                resolved.value,
-              )} and overrides it.`
-            : undefined;
-        return warning ? { value: persisted, warning } : { value: persisted };
-      }
-
-      case 'resetConfig': {
-        const key =
-          typeof data?.key === 'string' && data.key.length > 0
-            ? data.key
-            : undefined;
-        if (key) {
-          await manager.resetNested(key);
-          return { resetValues: manager.getNested(key) };
-        }
-        await manager.reset();
-        return { resetValues: manager.getConfig() };
-      }
-
-      case 'getConfigSchema':
-        return {
-          schema: manager.getConfigSchema(),
-          availableKeys: manager.getAvailableKeyPaths(),
-        };
-
-      case 'validateConfig': {
-        const validation = manager.validate();
-        return {
-          isValid: validation.valid,
-          errors: validation.errors,
-          warnings: [],
-        };
-      }
-
-      case 'exportConfig': {
-        const filePath = this.resolveConfigFilePath(
-          workspaceRoot,
-          data?.filePath,
-        );
-        await fs.promises.writeFile(filePath, manager.exportConfig(), 'utf8');
-        return { filePath };
-      }
-
-      case 'importConfig': {
-        const filePath = this.resolveConfigFilePath(
-          workspaceRoot,
-          data?.filePath,
-        );
-        const serialized = await fs.promises.readFile(filePath, 'utf8');
-        const parsed = JSON.parse(serialized) as unknown;
-        if (
-          typeof parsed !== 'object' ||
-          parsed === null ||
-          Array.isArray(parsed)
-        ) {
-          throw new Error('Imported configuration must be a JSON object');
-        }
-
-        if (data?.merge === true) {
-          const entries = this.flattenConfigEntries(
-            parsed as Record<string, unknown>,
-          );
-          if (entries.length === 0) {
-            return { importedKeys: [] };
-          }
-
-          const availableKeys = new Set(manager.getAvailableKeyPaths());
-          for (const entry of entries) {
-            if (!availableKeys.has(entry.keyPath)) {
-              throw new Error(
-                `Invalid configuration key path "${entry.keyPath}" in import file`,
-              );
-            }
-          }
-
-          const importedKeys: string[] = [];
-          for (const entry of entries) {
-            await manager.setNested(entry.keyPath, entry.value);
-            importedKeys.push(entry.keyPath);
-          }
-          return { importedKeys };
-        }
-
-        await manager.importConfig(serialized);
-        return { importedKeys: Object.keys(parsed) };
-      }
-
-      default:
-        throw new Error(`Unknown config method: ${method}`);
+    this.getConfigWorkspaceRoot();
+    const result = await this.terminalApiService.askProgram<any>(method, data);
+    const key = data?.key;
+    if (typeof key !== 'string' || key.length === 0) {
+      return result;
     }
+    if (method === 'getConfig') {
+      const { value, source } = resolveSetting(key, result.config);
+      return { ...result, config: value, value, source };
+    }
+    if (method === 'setConfig') {
+      const { value, source } = resolveSetting(key, undefined);
+      if (source === 'settings') {
+        return {
+          ...result,
+          warning: `Stored in .vscode/codelapse.json, but the VS Code setting "vscode-snapshots.${key}" is explicitly set to ${JSON.stringify(
+            value,
+          )} and overrides it.`,
+        };
+      }
+    }
+    return result;
   }
+
   /**
    * Get connection status for CLI
    */
@@ -893,8 +758,7 @@ export class CliConnectorService implements vscode.Disposable {
   // Git integration
   //
   // Everything below runs against the built-in VS Code Git extension API rather
-  // than shelling out to git: the synchronous `execFileSync` calls of
-  // `codelapse-core`'s GitIntegration would block the extension host.
+  // than shelling out to git.
   // ---------------------------------------------------------------------------
 
   /**
@@ -1278,120 +1142,25 @@ export class CliConnectorService implements vscode.Disposable {
   }
 
   /**
-   * Handle `compareSnapshotWithGitCommit`: compare the snapshot's file contents
-   * with the tree of a commit.
-   *
-   * The Git API exposes no tree listing, so the comparison walks the paths the
-   * snapshot records. Files that exist in the commit but are absent from the
-   * snapshot entirely cannot be seen; files that were deleted at snapshot time
-   * are recorded explicitly by the snapshot service (as `deleted`), so those
-   * are still reported.
+   * Handle `compareSnapshotWithGitCommit`. The program compares, because the
+   * Git extension would start git once for every file.
    */
   private async handleCompareSnapshotWithGitCommit(
     data: any,
   ): Promise<GitComparisonResult> {
-    const snapshotId = this.requireNonEmptyString(
-      data?.snapshotId,
-      'snapshotId',
-    );
-    const commitHash = this.requireCommitHash(data?.commitHash);
-    const includeFileList = data?.includeFileList === true;
-
-    const repository = await this.getGitRepository();
-    const workspaceRoot = this.getWorkspaceFolder().uri.fsPath;
-    const snapshot = await this.terminalApiService.getSnapshot(snapshotId);
-
-    if (!snapshot) {
-      throw new Error(`Snapshot ${snapshotId} not found.`);
-    }
-
-    const differences: GitFileDifference[] = [];
-    const fileChanges = {
-      added: [] as string[],
-      modified: [] as string[],
-      deleted: [] as string[],
-    };
-
-    const record = (
-      file: string,
-      changeType: GitFileChangeType,
-      counts?: { linesAdded: number; linesRemoved: number },
-    ): void => {
-      differences.push(
-        includeFileList && counts
-          ? { file, changeType, ...counts }
-          : { file, changeType },
+    const { differences, fileChanges } =
+      await this.terminalApiService.askProgram<GitComparisonResult>(
+        'compareSnapshotWithGitCommit',
+        {
+          snapshotId: this.requireNonEmptyString(
+            data?.snapshotId,
+            'snapshotId',
+          ),
+          commitHash: this.requireCommitHash(data?.commitHash),
+          includeFileList: data?.includeFileList === true,
+        },
       );
-      fileChanges[changeType].push(file);
-    };
-
-    for (const [snapshotPath, fileData] of Object.entries(snapshot.files)) {
-      const repositoryPath = this.toRepositoryPath(
-        repository,
-        workspaceRoot,
-        snapshotPath,
-      );
-      if (!repositoryPath) {
-        continue;
-      }
-
-      // `show` rejects when the path is not in that commit's tree, which is how
-      // a file is recognised as added or deleted. A ref that matches the hash
-      // format but does not resolve in the repository fails the same way, so
-      // such a ref reads as "every snapshot file was added" — the CLI's
-      // standalone mode, which shells out to `git show`, behaves identically.
-      const committed = await this.readCommittedFile(
-        repository,
-        commitHash,
-        repositoryPath,
-      );
-
-      if (fileData.deleted) {
-        if (committed !== null) {
-          record(repositoryPath, 'deleted', {
-            linesAdded: 0,
-            linesRemoved: this.countLines(committed),
-          });
-        }
-        continue;
-      }
-
-      if (fileData.isBinary) {
-        // Binary content is not comparable through the text-based Git API, so
-        // only the file's presence can be compared.
-        if (committed === null) {
-          record(repositoryPath, 'added');
-        }
-        continue;
-      }
-
-      const content = await this.terminalApiService.getSnapshotFileContent(
-        snapshotId,
-        snapshotPath,
-      );
-      if (content === null) {
-        // The file cannot be reconstructed from the snapshot (for example an
-        // unresolved diff), so there is nothing to compare it against.
-        continue;
-      }
-
-      if (committed === null) {
-        record(repositoryPath, 'added', {
-          linesAdded: this.countLines(content),
-          linesRemoved: 0,
-        });
-      } else if (content !== committed) {
-        record(
-          repositoryPath,
-          'modified',
-          this.countChangedLines(committed, content),
-        );
-      }
-    }
-
-    differences.sort((a, b) => a.file.localeCompare(b.file));
-
-    return includeFileList ? { differences, fileChanges } : { differences };
+    return fileChanges ? { differences, fileChanges } : { differences };
   }
 
   /**
@@ -1405,7 +1174,7 @@ export class CliConnectorService implements vscode.Disposable {
   private resolveSnapshotPaths(
     repository: GitRepository,
     workspaceRoot: string,
-    files: Snapshot['files'],
+    files: SnapshotFiles,
     includeUntracked: boolean,
   ): string[] {
     const untracked = includeUntracked
@@ -1495,60 +1264,6 @@ export class CliConnectorService implements vscode.Disposable {
   }
 
   /**
-   * Read a file from a commit's tree, or null when that commit does not contain
-   * the path (`git show <commit>:<path>` fails).
-   */
-  private async readCommittedFile(
-    repository: GitRepository,
-    commitHash: string,
-    repositoryPath: string,
-  ): Promise<string | null> {
-    try {
-      return await repository.show(commitHash, repositoryPath);
-    } catch {
-      return null;
-    }
-  }
-
-  /**
-   * Count the lines of a file, ignoring a trailing newline.
-   */
-  private countLines(content: string): number {
-    if (content.length === 0) {
-      return 0;
-    }
-
-    const lines = content.split(/\r\n|\r|\n/);
-    if (lines[lines.length - 1] === '') {
-      lines.pop();
-    }
-
-    return lines.length;
-  }
-
-  /**
-   * Count the lines a change adds and removes.
-   */
-  private countChangedLines(
-    previous: string,
-    current: string,
-  ): { linesAdded: number; linesRemoved: number } {
-    let linesAdded = 0;
-    let linesRemoved = 0;
-
-    for (const change of diff.diffLines(previous, current)) {
-      const count = change.count ?? this.countLines(change.value);
-      if (change.added) {
-        linesAdded += count;
-      } else if (change.removed) {
-        linesRemoved += count;
-      }
-    }
-
-    return { linesAdded, linesRemoved };
-  }
-
-  /**
    * Validate a required string field of an IPC payload.
    */
   private requireNonEmptyString(value: unknown, field: string): string {
@@ -1621,9 +1336,25 @@ export class CliConnectorService implements vscode.Disposable {
           mode: 0o600,
         },
       );
+      this.connectionFile = connectionFile;
       log(`Created connection file: ${connectionFile}`);
     } catch (error) {
       log(`Failed to create connection file: ${error}`);
+    }
+  }
+
+  /** Deletes the connection file, unless another window has replaced it. */
+  private removeConnectionFile(): void {
+    const file = this.connectionFile;
+    if (!file) return;
+    this.connectionFile = undefined;
+    try {
+      const { authToken } = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (authToken === this.authToken) fs.unlinkSync(file);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        log(`Failed to clean up connection file: ${error}`);
+      }
     }
   }
 
@@ -1862,7 +1593,7 @@ export class CliConnectorService implements vscode.Disposable {
 
     for (const candidate of Object.keys(snapshot.files)) {
       const file = snapshot.files[candidate];
-      if (file.deleted || file.isBinary) {
+      if (file.deleted) {
         continue;
       }
       try {
@@ -2218,10 +1949,7 @@ export class CliConnectorService implements vscode.Disposable {
             filePath.includes(pattern),
           );
         }
-        return (
-          !snapshot.files[filePath].deleted &&
-          !snapshot.files[filePath].isBinary
-        );
+        return !snapshot.files[filePath].deleted;
       });
 
       const results = [];
@@ -2294,7 +2022,7 @@ export class CliConnectorService implements vscode.Disposable {
       }
 
       const filePaths: string[] = [];
-      let snapshot: Snapshot | null = null;
+      let snapshot: SnapshotWithFiles | null = null;
       if (filePath) {
         filePaths.push(filePath);
       } else {
@@ -2305,7 +2033,7 @@ export class CliConnectorService implements vscode.Disposable {
         filePaths.push(
           ...Object.keys(snapshot.files).filter((candidate) => {
             const file = snapshot!.files[candidate];
-            return !file.deleted && !file.isBinary;
+            return !file.deleted;
           }),
         );
       }
@@ -3720,6 +3448,9 @@ export class CliConnectorService implements vscode.Disposable {
    * Clean up resources
    */
   dispose(): void {
+    // First, because the file holds a token and the editor may be closing:
+    // nothing that fails further down may leave it behind.
+    this.removeConnectionFile();
     log('Disposing CLI connector service...');
 
     this.logUnsubscribe?.();
@@ -3746,23 +3477,6 @@ export class CliConnectorService implements vscode.Disposable {
       }
     } catch (error) {
       log(`Failed to clean up socket file: ${error}`);
-    }
-
-    // Clean up connection file
-    try {
-      const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri.fsPath;
-      if (workspaceRoot) {
-        const connectionFile = path.join(
-          workspaceRoot,
-          '.vscode',
-          'codelapse-connection.json',
-        );
-        if (fs.existsSync(connectionFile)) {
-          fs.unlinkSync(connectionFile);
-        }
-      }
-    } catch (error) {
-      log(`Failed to clean up connection file: ${error}`);
     }
 
     log('CLI connector service disposed');

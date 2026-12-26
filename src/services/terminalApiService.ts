@@ -1,8 +1,11 @@
 import * as vscode from 'vscode';
-import { AutoSnapshotRule, ConfigManager } from 'codelapse-core';
-import { minimatch } from 'minimatch';
-import * as path from 'path';
-import { SnapshotManager, Snapshot } from '../snapshotManager';
+import {
+  SnapshotManager,
+  Snapshot,
+  SnapshotWithFiles,
+  toSnapshotPath,
+} from '../snapshotManager';
+import type { AutoSnapshotRule } from '../config';
 import { resolveSetting } from '../configSource';
 import { DiagnosticsService } from './diagnosticsService';
 import { SemanticSearchService } from './semanticSearchService';
@@ -91,7 +94,9 @@ export class TerminalApiService implements TerminalApiInterface {
         snapshot.id,
       );
       const statistics = {
-        filesProcessed: Object.keys(snapshot.files).length,
+        filesProcessed: Object.values(
+          await this.snapshotManager.getSnapshotFiles(snapshot.id),
+        ).filter((file) => !file.deleted).length,
         filesChanged: changes.modified,
         filesAdded: changes.added,
         filesDeleted: changes.deleted,
@@ -242,13 +247,11 @@ export class TerminalApiService implements TerminalApiInterface {
     }
 
     if (filter?.files && filter.files.length > 0) {
-      filtered = filtered.filter((snapshot) =>
-        filter.files!.some(
-          (filePath) =>
-            snapshot.files[filePath] !== undefined &&
-            snapshot.files[filePath].deleted !== true,
-        ),
-      );
+      const { snapshots: found } = await this.snapshotManager.ask<{
+        snapshots: Snapshot[];
+      }>('filterSnapshots', { files: filter.files });
+      const ids = new Set(found.map(({ id }) => id));
+      filtered = filtered.filter(({ id }) => ids.has(id));
     }
 
     if (filter?.gitBranch) {
@@ -337,96 +340,56 @@ export class TerminalApiService implements TerminalApiInterface {
   }
 
   /**
-   * Read the shared file rules. `getAutoSnapshotRules` layers an explicitly-set
-   * VS Code value over this; mutations write the file both surfaces can read.
+   * The rules in effect: the ones set in VS Code, or else the ones in the shared
+   * file. The methods below change the shared file, which the command line reads
+   * too.
    */
-  private readSharedAutoSnapshotRules(): AutoSnapshotRule[] {
-    const workspaceRoot = this.snapshotManager.getWorkspaceRoot();
-    if (!workspaceRoot) {
-      throw new Error(
-        'No workspace folder open; auto-snapshot rules require a workspace.',
-      );
-    }
-    const rules = new ConfigManager(workspaceRoot).getNested(
-      'autoSnapshot.rules',
-    );
-    return Array.isArray(rules) ? rules : [];
-  }
-
-  private async writeSharedAutoSnapshotRules(
-    rules: AutoSnapshotRule[],
-  ): Promise<void> {
-    const workspaceRoot = this.snapshotManager.getWorkspaceRoot();
-    if (!workspaceRoot) {
-      throw new Error(
-        'No workspace folder open; auto-snapshot rules require a workspace.',
-      );
-    }
-    await new ConfigManager(workspaceRoot).setNested(
-      'autoSnapshot.rules',
-      rules,
-    );
-  }
-
   async getAutoSnapshotRules(): Promise<AutoSnapshotRule[]> {
-    return resolveSetting<AutoSnapshotRule[]>(
-      'autoSnapshot.rules',
-      this.readSharedAutoSnapshotRules(),
-    ).value;
+    const { rules } = await this.snapshotManager.ask<{
+      rules: AutoSnapshotRule[];
+    }>('getAutoSnapshotRules');
+    return resolveSetting('autoSnapshot.rules', rules).value;
   }
 
   async addAutoSnapshotRule(rule: AutoSnapshotRule): Promise<AutoSnapshotRule> {
-    const rules = this.readSharedAutoSnapshotRules();
-    if (rules.some((existing) => existing.pattern === rule.pattern)) {
-      throw new Error(`A rule for "${rule.pattern}" already exists.`);
-    }
-
-    const added: AutoSnapshotRule = {
-      pattern: rule.pattern,
-      intervalMinutes: rule.intervalMinutes,
-      ...(rule.enabled === undefined ? {} : { enabled: rule.enabled }),
-    };
-    await this.writeSharedAutoSnapshotRules([...rules, added]);
-    return added;
+    return await this.changeRule('addAutoSnapshotRule', { rule });
   }
 
   async updateAutoSnapshotRule(
     pattern: string,
     updates: Partial<AutoSnapshotRule>,
   ): Promise<AutoSnapshotRule> {
-    const rules = this.readSharedAutoSnapshotRules();
-    const index = rules.findIndex((existing) => existing.pattern === pattern);
-    if (index === -1) {
-      throw new Error(`No rule matches "${pattern}".`);
-    }
-
-    const updated = { ...rules[index], ...updates };
-    rules[index] = updated;
-    await this.writeSharedAutoSnapshotRules(rules);
-    return updated;
+    return await this.changeRule('updateAutoSnapshotRule', {
+      ruleId: pattern,
+      updates,
+    });
   }
 
   async removeAutoSnapshotRule(pattern: string): Promise<void> {
-    const remaining = this.readSharedAutoSnapshotRules().filter(
-      (rule) => rule.pattern !== pattern,
-    );
-    await this.writeSharedAutoSnapshotRules(remaining);
+    await this.snapshotManager.ask('removeAutoSnapshotRule', {
+      ruleId: pattern,
+    });
   }
 
   async toggleAutoSnapshotRule(
     pattern: string,
     enabled?: boolean,
   ): Promise<AutoSnapshotRule> {
-    const rules = this.readSharedAutoSnapshotRules();
-    const existing = rules.find((rule) => rule.pattern === pattern);
-    if (!existing) {
-      throw new Error(`No rule matches "${pattern}".`);
-    }
-    const nextEnabled =
-      typeof enabled === 'boolean' ? enabled : existing.enabled === false;
-    return await this.updateAutoSnapshotRule(pattern, {
-      enabled: nextEnabled,
+    return await this.changeRule('toggleAutoSnapshotRule', {
+      ruleId: pattern,
+      enabled,
     });
+  }
+
+  private async changeRule(
+    method: string,
+    data: object,
+  ): Promise<AutoSnapshotRule> {
+    const { rule } = await this.snapshotManager.ask<{ rule: AutoSnapshotRule }>(
+      method,
+      data,
+    );
+    return rule;
   }
 
   async testAutoSnapshotRule(options: {
@@ -434,14 +397,9 @@ export class TerminalApiService implements TerminalApiInterface {
     samplePaths?: string[];
     testPath?: string;
   }): Promise<{ matched: string[]; matches: string[] }> {
-    const candidates =
-      options.samplePaths ??
-      (options.testPath === undefined ? [] : [options.testPath]);
-    const matched = candidates.filter((candidate) =>
-      minimatch(candidate, options.pattern, { dot: true }),
-    );
-    return { matched, matches: matched };
+    return await this.snapshotManager.ask('testAutoSnapshotRule', options);
   }
+
   private createDiagnosticsService(): DiagnosticsService {
     let extensionVersion = process.env.npm_package_version || '0.0.0';
     try {
@@ -452,11 +410,7 @@ export class TerminalApiService implements TerminalApiInterface {
       // The package version is only display metadata; diagnostics still work.
     }
 
-    return new DiagnosticsService(
-      this.snapshotManager,
-      this.snapshotManager.getWorkspaceRoot() ?? '',
-      extensionVersion,
-    );
+    return new DiagnosticsService(this.snapshotManager, extensionVersion);
   }
 
   async runDiagnostics(): Promise<
@@ -472,7 +426,7 @@ export class TerminalApiService implements TerminalApiInterface {
   async getSystemInfo(): Promise<
     ReturnType<DiagnosticsService['getSystemInfo']>
   > {
-    return this.createDiagnosticsService().getSystemInfo();
+    return await this.createDiagnosticsService().getSystemInfo();
   }
 
   async getPerformanceMetrics(): Promise<
@@ -498,9 +452,15 @@ export class TerminalApiService implements TerminalApiInterface {
   /**
    * Get a specific snapshot by ID
    */
-  async getSnapshot(id: string): Promise<Snapshot | null> {
+  async getSnapshot(id: string): Promise<SnapshotWithFiles | null> {
     try {
-      return this.snapshotManager.getSnapshotById(id) || null;
+      const snapshot = this.snapshotManager.getSnapshotById(id);
+      return snapshot
+        ? {
+            ...snapshot,
+            files: await this.snapshotManager.getSnapshotFiles(id),
+          }
+        : null;
     } catch (error) {
       log(`TerminalApiService: Error getting snapshot ${id}: ${error}`);
       return null;
@@ -539,19 +499,24 @@ export class TerminalApiService implements TerminalApiInterface {
       // Runs before the optional backup below: a backup exists to protect the
       // restore, so a restore that is refused must not leave one behind.
       const workspaceRoot = this.snapshotManager.getWorkspaceRoot();
-      const affectedPaths = new Set<string>(
-        options.selectedFiles ?? Object.keys(snapshot.files),
+      const unsaved = vscode.window.visibleTextEditors.filter(
+        (editor) => editor.document.isDirty,
       );
       const conflicts: string[] = [];
-      if (workspaceRoot) {
-        for (const editor of vscode.window.visibleTextEditors) {
-          if (!editor.document.isDirty) {
-            continue;
-          }
+      if (workspaceRoot && unsaved.length > 0) {
+        const { changes } = await this.snapshotManager.ask<{
+          changes: { added: string[]; modified: string[]; deleted: string[] };
+        }>('previewRestore', { id, selectedFiles: options.selectedFiles });
+        const affectedPaths = new Set<string>([
+          ...changes.added,
+          ...changes.modified,
+          ...changes.deleted,
+        ]);
+        for (const editor of unsaved) {
           // Same workspace-relative derivation as the command's guard: the
           // snapshot keys and `selectedFiles` are relative to the workspace
           // root, so an absolute path would never match.
-          const relativePath = path.relative(
+          const relativePath = toSnapshotPath(
             workspaceRoot,
             editor.document.uri.fsPath,
           );
@@ -592,48 +557,24 @@ export class TerminalApiService implements TerminalApiInterface {
         };
       }
 
-      // Create backup snapshot if requested. After the guard, so a refusal
-      // leaves no backup behind: no restore, no backup.
-      let backupSnapshotId: string | undefined;
-      if (options.createBackupSnapshot) {
-        const backupResponse = await this.takeSnapshot({
-          description: `Backup before restoring ${snapshot.description}`,
-          tags: ['backup', 'auto'],
-          silent: true,
-        });
-        if (backupResponse.success && backupResponse.snapshot) {
-          backupSnapshotId = backupResponse.snapshot.id;
-        }
-      }
+      const restore = await this.snapshotManager.applySnapshotRestore(id, {
+        backup: options.createBackupSnapshot === true,
+        ...(options.selectedFiles
+          ? { selectedFiles: options.selectedFiles }
+          : {}),
+      });
+      const response: RestoreResponse = {
+        success: true,
+        filesRestored: restore.restored,
+        filesSkipped: restore.skipped.length,
+        conflicts,
+        ...(restore.backupId ? { backupSnapshotId: restore.backupId } : {}),
+      };
 
-      // Perform the restore
-      const restore = await this.snapshotManager.applySnapshotRestore(id);
-      const success = restore.success;
-
-      if (!success) {
-        return {
-          success: false,
-          filesRestored: 0,
-          filesSkipped: 0,
-          error: 'Failed to restore snapshot',
-          conflicts,
-        };
-      }
-
-      // Report files the snapshot could not reconstruct, rather than claiming a
-      // clean restore. This keeps `success` honest: the operation did run.
-      const incomplete =
-        restore.skipped.length > 0 || restore.refusedDeletions.length > 0;
-
-      if (incomplete) {
-        return {
-          success: true,
-          filesRestored: restore.restored.length,
-          filesSkipped: restore.skipped.length,
-          incomplete: true,
-          refusedDeletions: restore.refusedDeletions.length,
-          conflicts,
-        };
+      // Say which files were left as they were, rather than claiming a clean
+      // restore.
+      if (restore.skipped.length > 0) {
+        return { ...response, incomplete: true, skipped: restore.skipped };
       }
 
       // Show notification unless silent
@@ -643,13 +584,7 @@ export class TerminalApiService implements TerminalApiInterface {
         );
       }
 
-      return {
-        success: true,
-        backupSnapshotId,
-        filesRestored: Object.keys(snapshot.files).length,
-        filesSkipped: 0,
-        conflicts,
-      };
+      return response;
     } catch (error) {
       const errorMessage =
         error instanceof Error ? error.message : String(error);
@@ -718,22 +653,22 @@ export class TerminalApiService implements TerminalApiInterface {
     }
   }
 
+  /** Asks the program something this service has no method for. */
+  async askProgram<T = unknown>(method: string, data?: object): Promise<T> {
+    return await this.snapshotManager.ask<T>(method, data);
+  }
+
   /**
-   * Get file content from a specific snapshot
+   * The text of a file in a snapshot, or null when it is not there or not text
    */
   async getSnapshotFileContent(
     snapshotId: string,
     filePath: string,
   ): Promise<string | null> {
-    try {
-      return await this.snapshotManager.getSnapshotFileContentPublic(
-        snapshotId,
-        filePath,
-      );
-    } catch (error) {
-      log(`TerminalApiService: Error getting file content: ${error}`);
-      return null;
-    }
+    return await this.snapshotManager.getSnapshotFileContentPublic(
+      snapshotId,
+      filePath,
+    );
   }
 
   /**
@@ -741,34 +676,16 @@ export class TerminalApiService implements TerminalApiInterface {
    */
   async getSnapshotChanges(snapshotId: string): Promise<ChangesSummary> {
     try {
-      const snapshot = this.snapshotManager.getSnapshotById(snapshotId);
-      if (!snapshot) {
-        throw new Error(`Snapshot ${snapshotId} not found`);
-      }
-
-      const added: string[] = [];
-      const modified: string[] = [];
-      const deleted: string[] = [];
-      const binary: string[] = [];
-
-      Object.entries(snapshot.files).forEach(([filePath, fileData]) => {
-        if (fileData.deleted) {
-          deleted.push(filePath);
-        } else if (fileData.isBinary) {
-          binary.push(filePath);
-        } else if (fileData.diff) {
-          modified.push(filePath);
-        } else if (fileData.content && !fileData.baseSnapshotId) {
-          added.push(filePath);
-        }
-      });
-
+      const { added, modified, deleted } = await this.snapshotManager.ask<{
+        added: string[];
+        modified: string[];
+        deleted: string[];
+      }>('getSnapshotChanges', { id: snapshotId });
       return {
         snapshotId,
         added,
         modified,
         deleted,
-        binary,
         totalChanges: added.length + modified.length + deleted.length,
       };
     } catch (error) {
@@ -778,7 +695,6 @@ export class TerminalApiService implements TerminalApiInterface {
         added: [],
         modified: [],
         deleted: [],
-        binary: [],
         totalChanges: 0,
       };
     }
@@ -792,62 +708,35 @@ export class TerminalApiService implements TerminalApiInterface {
     snapshotId2: string,
   ): Promise<ComparisonResult> {
     try {
-      const snapshot1 = this.snapshotManager.getSnapshotById(snapshotId1);
-      const snapshot2 = this.snapshotManager.getSnapshotById(snapshotId2);
-
-      if (!snapshot1 || !snapshot2) {
-        throw new Error('One or both snapshots not found');
-      }
-
-      const files1 = new Set(Object.keys(snapshot1.files));
-      const files2 = new Set(Object.keys(snapshot2.files));
-
-      const addedFiles = Array.from(files2).filter((f) => !files1.has(f));
-      const removedFiles = Array.from(files1).filter((f) => !files2.has(f));
-      const commonFiles = Array.from(files1).filter((f) => files2.has(f));
-
-      const modifiedFiles: string[] = [];
-      const identicalFiles: string[] = [];
+      const [{ addedFiles, deletedFiles, modifiedFiles, diffs }, before] =
+        await Promise.all([
+          this.snapshotManager.ask<{
+            addedFiles: string[];
+            deletedFiles: string[];
+            modifiedFiles: string[];
+            diffs: Record<string, string>;
+          }>('compareSnapshots', { snapshotId1, snapshotId2 }),
+          this.snapshotManager.getSnapshotFiles(snapshotId1),
+        ]);
       const filesDiff: ComparisonResult['filesDiff'] = {};
-
-      for (const filePath of commonFiles) {
-        const content1 = await this.getSnapshotFileContent(
-          snapshotId1,
-          filePath,
-        );
-        const content2 = await this.getSnapshotFileContent(
-          snapshotId2,
-          filePath,
-        );
-
-        if (content1 !== content2) {
-          modifiedFiles.push(filePath);
-          filesDiff[filePath] = {
-            changeType: 'modified',
-            // Could add line count diff here
-          };
-        } else {
-          identicalFiles.push(filePath);
-        }
+      for (const filePath of modifiedFiles) {
+        filesDiff[filePath] = { changeType: 'modified', diff: diffs[filePath] };
       }
-
-      // Add removed files to diff
-      removedFiles.forEach((filePath) => {
+      for (const filePath of deletedFiles) {
         filesDiff[filePath] = { changeType: 'removed' };
-      });
-
-      // Add added files to diff
-      addedFiles.forEach((filePath) => {
+      }
+      for (const filePath of addedFiles) {
         filesDiff[filePath] = { changeType: 'added' };
-      });
-
+      }
       return {
         snapshotId1,
         snapshotId2,
         addedFiles,
-        removedFiles,
+        removedFiles: deletedFiles,
         modifiedFiles,
-        identicalFiles,
+        identicalFiles: Object.keys(before).filter(
+          (filePath) => !before[filePath].deleted && !filesDiff[filePath],
+        ),
         filesDiff,
       };
     } catch (error) {

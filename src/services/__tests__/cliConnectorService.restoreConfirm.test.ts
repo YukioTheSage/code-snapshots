@@ -149,9 +149,11 @@ describe('CliConnectorService - restoreSnapshot options plumbing', () => {
 
 describe('TerminalApiService.restoreSnapshot - unsaved-changes guard', () => {
   interface GuardHarnessOptions {
-    snapshotFiles?: Record<string, { content?: string }>;
+    /** What the restore would change. */
+    affected?: string[];
     dirtyEditors?: Array<{ relPath: string; isDirty?: boolean }>;
     activeEditor?: { relPath: string; isDirty: boolean };
+    backupId?: string;
   }
 
   function setVisibleEditors(
@@ -171,25 +173,27 @@ describe('TerminalApiService.restoreSnapshot - unsaved-changes guard', () => {
     const snapshot = {
       id: 'snap-1',
       description: 'Before refactor',
-      files: options.snapshotFiles ?? {
-        'a.ts': { content: 'a\n' },
-        [path.join('src', 'b.ts')]: { content: 'b\n' },
-      },
     };
 
     const applySnapshotRestore = jest.fn().mockResolvedValue({
-      success: true,
-      restored: ['a.ts'],
+      restored: 2,
+      deleted: 0,
       skipped: [],
-      refusedDeletions: [],
-      deleted: [],
       divergentBuffers: [],
+      selective: false,
+      ...(options.backupId ? { backupId: options.backupId } : {}),
     });
-
-    const takeSnapshot = jest.fn().mockResolvedValue({
-      created: true,
-      snapshot: { id: 'backup-1', description: 'backup', files: {} },
-    });
+    const ask = jest.fn(
+      async (_method: string, data: { selectedFiles?: string[] }) => ({
+        changes: {
+          added: [],
+          modified: (options.affected ?? ['a.ts', 'src/b.ts']).filter(
+            (file) => data.selectedFiles?.includes(file) ?? true,
+          ),
+          deleted: [],
+        },
+      }),
+    );
 
     const manager = {
       getSnapshotById: jest.fn().mockReturnValue(snapshot),
@@ -199,7 +203,7 @@ describe('TerminalApiService.restoreSnapshot - unsaved-changes guard', () => {
         modified: 0,
         deleted: 0,
       }),
-      takeSnapshot,
+      ask,
       applySnapshotRestore,
     };
 
@@ -217,7 +221,7 @@ describe('TerminalApiService.restoreSnapshot - unsaved-changes guard', () => {
         }
       : undefined;
 
-    return { api, applySnapshotRestore, takeSnapshot };
+    return { api, applySnapshotRestore };
   }
 
   beforeEach(() => {
@@ -249,10 +253,7 @@ describe('TerminalApiService.restoreSnapshot - unsaved-changes guard', () => {
 
   it('reports every affected dirty editor, not only the active one', async () => {
     const { api, applySnapshotRestore } = buildHarness({
-      dirtyEditors: [
-        { relPath: 'a.ts' },
-        { relPath: path.join('src', 'b.ts') },
-      ],
+      dirtyEditors: [{ relPath: 'a.ts' }, { relPath: 'src/b.ts' }],
       // The active editor is clean; the scan must not stop at it.
       activeEditor: { relPath: 'a.ts', isDirty: false },
     });
@@ -262,12 +263,12 @@ describe('TerminalApiService.restoreSnapshot - unsaved-changes guard', () => {
     });
 
     expect(applySnapshotRestore).not.toHaveBeenCalled();
-    expect(response.conflicts).toEqual(['a.ts', path.join('src', 'b.ts')]);
+    expect(response.conflicts).toEqual(['a.ts', 'src/b.ts']);
   });
 
   it('restores when the dirty editor is not part of the restore', async () => {
     const { api, applySnapshotRestore } = buildHarness({
-      snapshotFiles: { 'a.ts': { content: 'a\n' } },
+      affected: ['a.ts'],
       dirtyEditors: [{ relPath: path.join('docs', 'notes.md') }],
     });
 
@@ -275,7 +276,9 @@ describe('TerminalApiService.restoreSnapshot - unsaved-changes guard', () => {
       skipConfirm: false,
     });
 
-    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1');
+    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1', {
+      backup: false,
+    });
     expect(response.success).toBe(true);
     expect(response.conflicts).toEqual([]);
   });
@@ -285,10 +288,11 @@ describe('TerminalApiService.restoreSnapshot - unsaved-changes guard', () => {
 
     const response = await api.restoreSnapshot('snap-1');
 
-    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1');
+    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1', {
+      backup: false,
+    });
     expect(response).toEqual({
       success: true,
-      backupSnapshotId: undefined,
       filesRestored: 2,
       filesSkipped: 0,
       conflicts: [],
@@ -302,14 +306,16 @@ describe('TerminalApiService.restoreSnapshot - unsaved-changes guard', () => {
 
     const response = await api.restoreSnapshot('snap-1', { skipConfirm: true });
 
-    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1');
+    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1', {
+      backup: false,
+    });
     expect(response.success).toBe(true);
     expect(response.conflicts).toEqual(['a.ts']);
     expect(vscode.window.showWarningMessage).not.toHaveBeenCalled();
   });
 
   it('scopes the guard to selectedFiles when the restore is selective', async () => {
-    const dirtyEditors = [{ relPath: path.join('src', 'b.ts') }];
+    const dirtyEditors = [{ relPath: 'src/b.ts' }];
 
     const untouched = buildHarness({ dirtyEditors });
     const untouchedResponse = await untouched.api.restoreSnapshot('snap-1', {
@@ -317,18 +323,21 @@ describe('TerminalApiService.restoreSnapshot - unsaved-changes guard', () => {
       skipConfirm: false,
     });
 
-    expect(untouched.applySnapshotRestore).toHaveBeenCalledWith('snap-1');
+    expect(untouched.applySnapshotRestore).toHaveBeenCalledWith('snap-1', {
+      backup: false,
+      selectedFiles: ['a.ts'],
+    });
     expect(untouchedResponse.success).toBe(true);
 
     const touched = buildHarness({ dirtyEditors });
     const touchedResponse = await touched.api.restoreSnapshot('snap-1', {
-      selectedFiles: [path.join('src', 'b.ts')],
+      selectedFiles: ['src/b.ts'],
       skipConfirm: false,
     });
 
     expect(touched.applySnapshotRestore).not.toHaveBeenCalled();
     expect(touchedResponse.success).toBe(false);
-    expect(touchedResponse.conflicts).toEqual([path.join('src', 'b.ts')]);
+    expect(touchedResponse.conflicts).toEqual(['src/b.ts']);
   });
 
   it('keeps the success notification unless the caller asked for silence', async () => {
@@ -353,13 +362,15 @@ describe('TerminalApiService.restoreSnapshot - unsaved-changes guard', () => {
 
     const response = await api.restoreSnapshot('snap-1', { silent: true });
 
-    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1');
+    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1', {
+      backup: false,
+    });
     expect(response.success).toBe(true);
     expect(response.conflicts).toEqual(['a.ts']);
   });
 
   it('does not leave a stray backup snapshot behind when it refuses', async () => {
-    const { api, applySnapshotRestore, takeSnapshot } = buildHarness({
+    const { api, applySnapshotRestore } = buildHarness({
       dirtyEditors: [{ relPath: 'a.ts' }],
     });
 
@@ -368,15 +379,15 @@ describe('TerminalApiService.restoreSnapshot - unsaved-changes guard', () => {
       skipConfirm: false,
     });
 
-    expect(takeSnapshot).not.toHaveBeenCalled();
     expect(applySnapshotRestore).not.toHaveBeenCalled();
     expect(response.success).toBe(false);
     expect(response.error).toContain('-y/--yes');
   });
 
   it('still takes the requested backup when the restore proceeds', async () => {
-    const { api, applySnapshotRestore, takeSnapshot } = buildHarness({
+    const { api, applySnapshotRestore } = buildHarness({
       dirtyEditors: [{ relPath: 'a.ts' }],
+      backupId: 'backup-1',
     });
 
     const response = await api.restoreSnapshot('snap-1', {
@@ -384,8 +395,9 @@ describe('TerminalApiService.restoreSnapshot - unsaved-changes guard', () => {
       skipConfirm: true,
     });
 
-    expect(takeSnapshot).toHaveBeenCalled();
-    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1');
+    expect(applySnapshotRestore).toHaveBeenCalledWith('snap-1', {
+      backup: true,
+    });
     expect(response.success).toBe(true);
     expect(response.backupSnapshotId).toBe('backup-1');
   });

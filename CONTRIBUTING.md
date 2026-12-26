@@ -6,16 +6,13 @@ Thank you for your interest in contributing to CodeLapse! We welcome contributio
 
 1. **Fork the repository** on GitHub
 2. **Clone your fork** locally: `git clone https://github.com/YOUR_USERNAME/code-snapshots.git`
-3. **Install dependencies**:
+3. **Install dependencies and build the program**:
 
    ```bash
    npm ci
-   cd shared && npm ci && cd ..
-   cd cli && npm ci && cd ..
+   cargo build --release --manifest-path native/codelapse/Cargo.toml
    ```
 
-   The extension and CLI install the published `codelapse-core` version declared
-   in their manifests. The `shared/` source tree is built and tested separately.
 4. **Open in VS Code** and press `F5` to launch the Extension Development Host
 5. **Make your changes** and test them - see [Testing your changes](#testing-your-changes)
 6. **Submit a pull request** with a clear description
@@ -24,7 +21,8 @@ Thank you for your interest in contributing to CodeLapse! We welcome contributio
 
 ### Prerequisites
 
-- **Node.js** 18.15.0 or higher (CI runs Node 20; the CLI declares `engines.node >= 18.15.0`)
+- **Node.js** 22 or higher (the npm package itself runs on 18.15.0)
+- **[Rust](https://rustup.rs)** 1.95 or higher and a C compiler
 - **VS Code** 1.85.0 or higher (the extension declares `engines.vscode ^1.85.0`)
 - **npm** 9 or higher
 - **Git**
@@ -39,16 +37,8 @@ cd code-snapshots
 # Install the extension dependencies
 npm ci
 
-# Install the shared package dependencies for its own build and tests
-cd shared
-npm ci
-npm run build
-cd ..
-
-# Install the CLI dependencies
-cd cli
-npm ci
-cd ..
+# Build the program that the extension and the command line run
+cargo build --release --manifest-path native/codelapse/Cargo.toml
 ```
 
 ### Building and testing
@@ -81,11 +71,20 @@ Extension unit tests:
 npx jest --runInBand --forceExit
 ```
 
-CLI tests:
+The program and the package that npm installs:
 
 ```bash
-cd cli && npm run test:ci && cd ..
+cd native/codelapse
+cargo fmt --check && cargo clippy --all-targets -- -D warnings && cargo test
+cargo build --release
+node --test test/*.test.mjs
+cd ../../cli && npm test
 ```
+
+[native/codelapse/README.md](native/codelapse/README.md) also explains the crash
+tests. After changing a command, run
+`node cli/docs.mjs native/codelapse/target/release/codelapse` to renew its help
+pages.
 
 Lint budget - the warning ceiling may only fall, never rise:
 
@@ -97,15 +96,12 @@ Formatting (TypeScript only; markdown is not checked):
 
 ```bash
 npm run format:check
-cd cli && npm run format:check && cd ..
 ```
 
 **Extension testing:** open the project in VS Code and press F5 to launch the
 Extension Development Host, then exercise your change in the new window.
 
-**CLI testing:** `cd cli && npm run build`, then run the binary with
-`node dist/cli.js --help`. The entry point is `dist/cli.js`; there is no
-`dist/index.js`.
+**CLI testing:** run `native/codelapse/target/release/codelapse` in any project folder.
 
 ## 🎯 How to Contribute
 
@@ -119,7 +115,7 @@ Before creating bug reports, please check the [existing issues](https://github.c
 - Expected vs actual behavior
 - VS Code version and operating system
 - Extension version
-- Relevant logs (use `Snapshots: Show Extension Logs`)
+- Relevant logs (use `CodeLapse: Show Logs`)
 
 ### Suggesting features
 
@@ -181,9 +177,9 @@ We love feature suggestions! Please:
 ```text
 src/
 ├── extension.ts          # Main extension entry point
-├── commands.ts          # Command implementations
-├── snapshotManager.ts   # Core snapshot logic
-├── snapshotStorage.ts   # File system operations
+├── commands/            # The commands, by what they are for
+├── engine.ts           # Runs the program in native/codelapse
+├── snapshotManager.ts   # Snapshots, asked of the program
 ├── services/           # Business logic services
 ├── ui/                # User interface components
 ├── types/             # TypeScript type definitions
@@ -192,22 +188,18 @@ src/
 
 ### Key components
 
-- **SnapshotManager**: Core logic for creating and managing snapshots
-- **SnapshotStorage**: Handles file system operations and data persistence
+- **engine.ts**: Starts the program and asks it things
+- **SnapshotManager**: Snapshots as the extension sees them; the program does the work
 - **UI Components**: Tree views, webviews, and user interactions
 - **Commands**: VS Code command implementations
 - **Services**: Semantic search, Git integration, auto-snapshot rules
 
-### CLI structure
+### The program and the command line
 
 ```text
-cli/
-├── src/
-│   ├── cli.ts               # CLI entry point
-│   ├── commands/            # CLI command implementations
-│   ├── standaloneHandler.ts # Standalone mode (no VS Code extension)
-│   └── types/               # Shared CLI type definitions
-└── dist/                    # Compiled JavaScript
+native/codelapse/  # The engine and all commands, in Rust. Has its own README
+cli/               # The npm package codelapse-cli: starts the program, and the guides
+native/vsix/       # Makes the extension's packages, with the program inside
 ```
 
 ## 🔒 Security Considerations

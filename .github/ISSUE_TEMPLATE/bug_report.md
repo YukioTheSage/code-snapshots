@@ -62,13 +62,13 @@ If applicable, add screenshots to help explain your problem.
 
 **Extension Logs:**
 ```
-// Run "Snapshots: Show Extension Logs" command and paste relevant logs here
+// Run "CodeLapse: Show Logs" command and paste relevant logs here
 // Please remove any sensitive information like file paths or content
 ```
 
 **Diagnostic Information:**
 ```
-// Run "Snapshots: Run Diagnostics" command and paste the output here
+// Run "CodeLapse: Check Snapshots for Damage" command and paste the output here
 ```
 
 ## 🔍 Additional Context

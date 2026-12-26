@@ -300,7 +300,7 @@ Use consistent formatting for settings:
 ```markdown
 | Setting | Description | Default | Example |
 |---------|-------------|---------|---------|
-| `vscode-snapshots.maxSnapshots` | Maximum snapshots to keep | `50` | `100` |
+| `vscode-snapshots.maxSnapshots` | Maximum snapshots to keep | `1000` | `200` |
 | `vscode-snapshots.autoSnapshotInterval` | Auto-snapshot interval (minutes) | `0` | `30` |
 ```
 
@@ -347,7 +347,7 @@ Format shortcuts consistently:
 ```markdown
 - Windows/Linux: `Ctrl+Alt+S`
 - Mac: `Cmd+Alt+S`
-- Alternative: `Ctrl+Shift+P` → "Snapshots: Take Snapshot"
+- Alternative: `Ctrl+Shift+P` → "CodeLapse: Take Snapshot..."
 ```
 
 ## Visual Elements

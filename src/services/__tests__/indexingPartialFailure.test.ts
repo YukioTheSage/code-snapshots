@@ -18,25 +18,25 @@ function stubProgress(): void {
 
 function buildService() {
   const workspaceState = { get: jest.fn(() => []), update: jest.fn() };
-  const files: Record<string, { deleted: boolean; isBinary: boolean }> = {
-    'src/a.ts': { deleted: false, isBinary: false },
-    'src/b.ts': { deleted: false, isBinary: false },
-    // The storage layer answers null for its own error states -- resolution
-    // depth or a cycle, a missing base, a failed patch, an unexpected state --
-    // so this file is unreadable, not empty.
-    'src/c.ts': { deleted: false, isBinary: false },
+  const files = {
+    'src/a.ts': { status: 'added' },
+    'src/b.ts': { status: 'added' },
+    // Null means that it is not text, so there is nothing to index.
+    'src/c.png': { status: 'added' },
+    'src/gone.ts': { status: 'deleted', deleted: true },
   };
-  const snapshot = { id: 'snap-1', timestamp: 1, description: 's', files };
+  const snapshot = { id: 'snap-1', timestamp: 1, description: 's' };
 
   const snapshotManager = {
     getSnapshots: () => [{ id: 'snap-1', timestamp: 1 }],
     getSnapshotById: (id: string) => (id === 'snap-1' ? snapshot : undefined),
+    getSnapshotFiles: jest.fn().mockResolvedValue(files),
     getSnapshotFileContentPublic: jest.fn(
       async (_id: string, filePath: string): Promise<string | null> => {
         if (filePath === 'src/b.ts') {
           throw new Error('snapshot file unreadable');
         }
-        if (filePath === 'src/c.ts') {
+        if (filePath === 'src/c.png') {
           return null;
         }
         return 'export const a = 1;';
@@ -100,9 +100,7 @@ describe('indexing a snapshot where one file fails', () => {
     expect(upsertVectors).not.toHaveBeenCalled();
     expect(outcome.failed).toHaveLength(1);
     expect(outcome.failed[0].error).toContain('src/b.ts');
-    // A null answer from the storage layer is "could not reconstruct", not
-    // "nothing to index": it must fail the snapshot like the throw does.
-    expect(outcome.failed[0].error).toContain('src/c.ts');
+    expect(outcome.failed[0].error).toContain('1 of 3 file(s)');
     expect(
       (
         service as unknown as { indexedSnapshots: Set<string> }

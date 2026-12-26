@@ -1,8 +1,18 @@
-import { Pinecone, Index, RecordMetadata } from '@pinecone-database/pinecone';
+import type {
+  Pinecone,
+  Index,
+  RecordMetadata,
+} from '@pinecone-database/pinecone';
 import { log, logVerbose } from '../logger';
 import { CredentialsManager } from './credentialsManager';
 import { CodeChunk } from './codeChunker';
 import { isInteractiveUiDisabled } from '../headless';
+
+/** The library is loaded when it is needed, because that takes a while. */
+async function connect(apiKey: string): Promise<Pinecone> {
+  const { Pinecone } = await import('@pinecone-database/pinecone');
+  return new Pinecone({ apiKey });
+}
 
 interface VectorRecord {
   id: string;
@@ -122,7 +132,7 @@ export class VectorDatabaseService {
           apiKey = newKey;
         }
 
-        this.pineconeClient = new Pinecone({ apiKey });
+        this.pineconeClient = await connect(apiKey);
 
         const indexList = await this.pineconeClient.listIndexes();
         const indexNames = indexList.indexes?.map((index) => index.name) || [];
@@ -401,7 +411,7 @@ export class VectorDatabaseService {
       return 'no-credentials';
     }
 
-    const client = new Pinecone({ apiKey });
+    const client = await connect(apiKey);
     const indexList = await client.listIndexes();
     const indexNames = indexList.indexes?.map((index) => index.name) || [];
     if (!indexNames.includes(this.INDEX_NAME)) {

@@ -82,11 +82,21 @@ export class MarkdownString {
 }
 
 export class ThemeIcon {
+  static readonly File = new ThemeIcon('file');
   constructor(public readonly id: string, public readonly color?: unknown) {}
 }
 
 export class ThemeColor {
   constructor(public readonly id: string) {}
+}
+
+export class FileDecoration {
+  propagate?: boolean;
+  constructor(
+    public readonly badge?: string,
+    public readonly tooltip?: string,
+    public readonly color?: unknown,
+  ) {}
 }
 
 export class TreeItem {
@@ -150,6 +160,13 @@ export enum TreeItemCollapsibleState {
 export enum StatusBarAlignment {
   Left = 1,
   Right = 2,
+}
+
+export enum OverviewRulerLane {
+  Left = 1,
+  Center = 2,
+  Right = 4,
+  Full = 7,
 }
 
 export enum ProgressLocation {
@@ -218,7 +235,8 @@ export const window = {
   createTextEditorDecorationType: jest.fn(() => ({ dispose: jest.fn() })),
   createWebviewPanel: jest.fn(),
   createQuickPick: jest.fn(),
-  createTreeView: jest.fn(),
+  createInputBox: jest.fn(),
+  registerWebviewViewProvider: jest.fn(() => ({ dispose: jest.fn() })),
   withProgress: jest.fn(),
   setStatusBarMessage: jest.fn(),
   visibleTextEditors: [] as unknown[],
@@ -238,6 +256,8 @@ export const workspace = {
     inspect: jest.fn(),
   })),
   workspaceFolders: [] as unknown[],
+  textDocuments: [] as unknown[],
+  saveAll: jest.fn(),
   name: undefined as string | undefined,
   rootPath: undefined as string | undefined,
   findFiles: jest.fn().mockResolvedValue([]),

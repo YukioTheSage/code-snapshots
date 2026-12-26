@@ -24,9 +24,7 @@ const APP_REL = "src/app.ts";
  *
  * The snapshot is created from a change THIS suite makes and asserts. A marker
  * that was already on disk would let these assertions pass against a snapshot
- * that never captured the file at all -- the store's own `index.json` lives
- * inside the scanned tree, so its churn alone is enough to make a snapshot
- * "changed" even when nothing else moved.
+ * that never captured the file at all.
  */
 suite("snapshot-diff content provider", function () {
   this.timeout(60000);
@@ -134,11 +132,11 @@ suite("snapshot-diff content provider", function () {
     );
   });
 
-  test("a backslash-separated relative path resolves to the same snapshot file", async () => {
-    // Snapshots record Windows keys as `src\app.ts` (path.relative on Windows)
-    // while a URI spells the same file `src/app.ts`. Both must resolve to the
-    // one stored entry -- that normalization is what makes the diff view work
-    // at all on Windows.
+  test("a path as Windows writes it resolves to the same snapshot file", async function () {
+    if (process.platform !== "win32") {
+      // Elsewhere a backslash is part of a file's name.
+      this.skip();
+    }
     const uri = vscode.Uri.parse(
       `snapshot-diff://${snapshotId}/src\\app.ts?nonce=3`,
     );

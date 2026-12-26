@@ -104,7 +104,7 @@ describe('SemanticSearchService content reads', () => {
     // and after its diversity pass, so a fixture comes back identically
     // whichever order the reads completed in. What it pins is that every read
     // ran and every enriched result survived. Positional preservation is pinned
-    // at the helper's own seam in shared/src/utils/__tests__/asyncUtils.test.ts.
+    // at the helper's own seam.
     expect(results.map((result) => result.filePath)).toEqual([
       'src/file0.ts',
       'src/file1.ts',

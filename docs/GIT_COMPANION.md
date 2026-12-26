@@ -92,7 +92,7 @@ CodeLapse and Git serve different but complementary purposes in your development
 2. Take a Code Snapshot: `Ctrl+Alt+S`, Description: "Before addressing PR #45 feedback".
 3. Implement the first requested change. Take snapshot: `Ctrl+Alt+S` "Applied feedback item 1 (rename variable)".
 4. Implement the second requested change. Take snapshot: `Ctrl+Alt+S` "Applied feedback item 2 (add validation)".
-5. If you make a mistake, save any unsaved editor text and use the explicit **Restore** command to review the preview first. `Ctrl+Alt+B` restores directly without that preview or a protective snapshot.
+5. If you make a mistake, choose **Restore Snapshot...**, which first shows what will change. `Ctrl+Alt+B` goes to the previous snapshot without a question. Both save your work in a snapshot first, and **CodeLapse: Undo Last Restore** goes back.
 6. Once all changes are complete, stage them: `git add .`
 7. Commit the changes to Git: `git commit --amend` (if amending the original PR commit) or `git commit -m "chore: address code review feedback for PR #45"`.
 8. Push the review changes: `git push --force-with-lease` (if amended).
@@ -118,17 +118,17 @@ Sometimes, a snapshot represents a stable state you want to formally add to your
 `codelapse git install-hooks` writes three hooks into the repository's hooks
 directory — `pre-rebase`, `pre-merge-commit` and `pre-push` — so Git takes a
 snapshot before the operation runs. The extension exposes the same commands as
-**Snapshots: Install Git Hooks** and **Snapshots: Uninstall Git Hooks**.
+**CodeLapse: Install Git Hooks** and **CodeLapse: Remove Git Hooks**.
 
 ```sh
 codelapse git install-hooks
-✓ pre-rebase: installed
-✓ pre-merge-commit: installed
-✓ pre-push: installed
 ```
 
+The command for VS Code needs nothing installed. The hooks start the program
+that installed them, and an update of the extension points them to its new one.
+
 - The snapshot is tagged `['auto', 'git']` and described as "Snapshot before git
-  rebase" (or merge, or push), so it sorts into the Auto Snapshots view.
+  rebase" (or merge, or push), so it counts as automatic in the list and its filter.
 - **A pre-existing hook is never lost.** It is stored beside the wrapper as
   `<hook>.codelapse-original`, chained first, and its exit status is honoured —
   if your hook refuses the operation, the operation stops.
@@ -149,7 +149,7 @@ anything is written.
 1. **Use meaningful descriptions** for snapshots that reference Git context (e.g., "Before merging PR #42", "Clean state after pull").
 2. **Take snapshots _before_ Git operations** that modify your working directory (pull, merge, rebase, stash apply, checkout with changes).
 
-- **Automatic snapshots before Git operations need the hooks.** `codelapse git install-hooks` (or **Snapshots: Install Git Hooks**) covers `rebase`, `merge` and `push`. Anything else — a fast-forward `pull`, `stash apply`, a checkout that carries changes over — needs one explicitly: `Ctrl+Alt+S`, or `codelapse git auto-commit pull` for a checkpoint. The `auto-commit` command creates a snapshot; it does not run the Git operation.
+- **Automatic snapshots before Git operations need the hooks.** `codelapse git install-hooks` (or **CodeLapse: Install Git Hooks**) covers `rebase`, `merge` and `push`. Anything else — a fast-forward `pull`, `stash apply`, a checkout that carries changes over — needs one explicitly: `Ctrl+Alt+S`, or `codelapse git auto-commit pull` for a checkpoint. The `auto-commit` command creates a snapshot; it does not run the Git operation.
 
 3. **Use Rule-Based Auto-Snapshots**: Configure rules (via `vscode-snapshots.autoSnapshot.rules` setting or the "Manage Auto-Snapshot Rules" command) to automatically snapshot important files (e.g., configuration files, core modules) at specific intervals when they change.
 4. **Clean up old snapshots** periodically after related changes are safely committed to Git to save space (Right-click -> Delete in Tree View).

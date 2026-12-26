@@ -5,6 +5,86 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+
+- The extension has a new design. One panel has the box to save a snapshot, the
+  files that are in none yet, and all snapshots on a line of time, with how much
+  changed in each and their tags. The separate views for automatic snapshots and
+  settings are gone; settings are on the page of VS Code, in groups.
+- **Take Snapshot** asks everything in one box, in the panel or with a shortcut:
+  `#words` become tags, and buttons make it a favorite or choose files.
+- **Restore** shows the files it changes in one question, can open the differences
+  first, and offers to undo it. Unsaved edits are saved first, so they are in the
+  backup.
+- Going to the previous or next snapshot saves your work in a snapshot first, and
+  can be undone. Before, saved changes that were in no snapshot were lost.
+- **Compare** opens all changed files in one editor. Clicking a file shows what
+  the snapshot changed in it.
+- Type above the list to filter by name, tag, note or task. The file filter shows the snapshots that changed a
+  file, not all that have it.
+- Fewer pop-ups: what went well, and the reminder to take a snapshot, are in the
+  status bar, which has one item with links.
+- The marks in the editor are thin bars. They compare with the snapshot your files
+  are at, and show where lines are gone.
+- All commands start with "CodeLapse", and all of them work from the Command
+  Palette. `Ctrl+Alt+V` opens **Restore Snapshot**.
+- The extension and the command line now run the same program, written in Rust,
+  in place of two separate engines. It keeps snapshots in `.snapshots/store` and
+  moves older ones in by itself, without changing the old folders.
+- The extension comes in one package per system, with the program inside.
+- `codelapse-cli` 3.0.0 only starts that program. npm installs the one for your
+  system with it. Commands, options and answers are the same as in 2.x.
+- **Snapshots: Install Git Hooks** no longer needs `codelapse-cli`. After an
+  update of the extension, the hooks it made start the new program.
+- A restore reads each edited file once, not again for the backup.
+- Restores of many files are faster, by a quarter to a third in our tests on Linux.
+- Commands stay quick with a long history, and the health check no longer reads
+  what snapshots share again for each of them.
+- CodeLapse keeps 1,000 snapshots by default, not 50. A limit you set stays as it
+  is. Large files that change often are stored whole each time: ignore them, or
+  set `maxSnapshotStoreBytes`.
+- Comparing with a commit and listing branches are faster, and a command on a
+  long history no longer opens a file for every snapshot.
+- The extension starts faster: libraries for search load when you search, and the
+  snapshots no longer wait for the Git extension.
+- Marking changed lines no longer holds up VS Code after a big rewrite. With more
+  than 2,000 lines added and removed, it marks all from the first to the last.
+- On Linux and macOS, `codelapse` from npm starts without Node, unless install
+  scripts are off or Yarn installed it.
+- The Snapshots view opens quickly with a long history, also with a file filter.
+  Snapshots from before last week are grouped by month and show their day.
+
+### Added
+
+- Rename a snapshot, delete several at once, and find the snapshots that changed
+  the open file.
+- **CodeLapse** in the right-click menu of tabs and files.
+- A walkthrough (**CodeLapse: Get Started**), and help in the panel while it is empty.
+- `vscode-snapshots.editor.showChanges` turns the marks in the editor off.
+- `codelapse` works in the terminals of VS Code without installing it.
+- `codelapse api --list` shows every method and the data it takes.
+- `codelapse serve` answers many calls without starting again, and
+  `codelapse git install-hooks --upgrade` only renews hooks that are there.
+
+### Removed
+
+- The settings `ux.showWelcomeOnStartup`, `ux.showKeyboardShortcutHints` and
+  `ux.useAnimations`, with the pop-ups and effects they were for.
+- The shortcut `Ctrl+Alt+D`. **CodeLapse: Check Snapshots for Damage** is in the
+  Command Palette and in the menu of the list.
+- `codelapse-core`, the old engine, and the old Node command line. They stay on
+  npm as they are.
+
+### Fixed
+
+- Making the backup before a restore can no longer remove the snapshot that is
+  being restored.
+- Restoring some files over the connector restored all of them.
+- `.vscode/codelapse-connection.json`, which holds a key, is no longer saved in
+  snapshots, and closing VS Code deletes it again.
+
 ## [0.10.0] - 2026-09-26
 
 The VS Code extension at 0.10.0 and `codelapse-cli` at 2.1.0. `codelapse-core`

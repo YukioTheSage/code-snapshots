@@ -32,6 +32,7 @@ function buildNotifier(options: {
     getSnapshots: () => [],
     getWorkspaceRoot: () => '/ws',
     takeSnapshot: options.takeSnapshot,
+    ask: async () => ({ matches: ['src/a.ts'] }),
     onDidChangeSnapshots: () => ({ dispose: jest.fn() }),
   } as never;
 
@@ -41,9 +42,6 @@ function buildNotifier(options: {
         ? [{ pattern: 'src/**', intervalMinutes: options.intervalMinutes }]
         : fallback,
   });
-  (vscode.workspace as unknown as { findFiles: jest.Mock }).findFiles = jest
-    .fn()
-    .mockResolvedValue([vscode.Uri.file('/ws/src/a.ts')]);
 
   const notifier = new ChangeNotifier(context, snapshotManager);
   return { notifier, state };

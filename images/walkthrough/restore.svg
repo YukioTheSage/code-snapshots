@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 320" font-family="var(--vscode-font-family, sans-serif)" font-size="15">
+  <rect x="1" y="1" width="518" height="318" rx="8" fill="var(--vscode-editorWidget-background)" stroke="var(--vscode-widget-border, var(--vscode-editorWidget-border))"/>
+  <text x="28" y="48" fill="var(--vscode-foreground)" font-size="17" font-weight="600">Restore "Cart adds up prices"?</text>
+  <text x="28" y="86" fill="var(--vscode-foreground)" >Change src/cart/total.ts</text>
+  <text x="28" y="112" fill="var(--vscode-foreground)" >Delete src/cart/discount.ts</text>
+  <text x="28" y="150" fill="var(--vscode-descriptionForeground)" >Your files as they are now are saved first.</text>
+  <rect x="28" y="176" width="110" height="34" rx="4" fill="var(--vscode-button-background)"/>
+  <text x="83.0" y="198" fill="var(--vscode-button-foreground)" text-anchor="middle">Restore</text>
+  <path d="M28 236H492" stroke="var(--vscode-widget-border, var(--vscode-editorWidget-border))"/>
+  <text x="28" y="278" fill="var(--vscode-foreground)" >Restored. 2 files changed.</text>
+  <rect x="382" y="256" width="110" height="34" rx="4" fill="var(--vscode-button-background)"/>
+  <text x="437.0" y="278" fill="var(--vscode-button-foreground)" text-anchor="middle">Undo</text>
+</svg>

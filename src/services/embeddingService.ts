@@ -1,4 +1,4 @@
-import { GoogleGenAI } from '@google/genai';
+import type { GoogleGenAI } from '@google/genai';
 import * as vscode from 'vscode';
 import * as crypto from 'crypto';
 import { log, logVerbose } from '../logger';
@@ -106,6 +106,8 @@ export class EmbeddingService {
           apiKey = newKey;
         }
 
+        // Loaded when it is needed, because that takes a while.
+        const { GoogleGenAI } = await import('@google/genai');
         this.aiClient = new GoogleGenAI({ apiKey });
         log('GenAI Embedding service initialized successfully');
         return;
