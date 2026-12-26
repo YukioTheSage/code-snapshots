@@ -188,6 +188,10 @@ them yourself.
 moves the branch forward runs no hook, and neither does `--no-verify`: take a
 snapshot yourself then. The [Git Companion Guide](GIT_COMPANION.md) has more.
 
+**CodeLapse: New Worktree** makes a second folder of the project, on a branch of its
+own, next to the first. **Keep Worktrees Ready** makes them in advance, so that a new
+one takes no time. [Worktrees](WORKTREES.md) has more.
+
 ## Using Semantic Search
 
 Search finds code in all snapshots at once, also code that you have deleted since.

@@ -9,6 +9,7 @@ use super::{
     CONNECTION_FILE, Config, Hash, Kind, NO_HASH, Skipped, Snapshot, Store, TreeEntry, tree,
 };
 use crate::fs::{self, Stat, StatKind};
+use crate::git::is_linked_worktree;
 use crate::path::{base_name, is_git_name, is_valid_name, join, parent};
 use crate::util::{now_ns, start_threads};
 use anyhow::{Context, Result};
@@ -42,6 +43,9 @@ pub struct Folder {
     unchanged: bool,
     /// Something in it is kept, so the hash is not that of the workspace.
     pub kept: bool,
+    /// It is another worktree of a git repository, which has files and
+    /// snapshots of its own. It counts as empty.
+    is_worktree: bool,
     err: Option<fs::Error>,
     problems: Vec<Problem>,
 }
@@ -56,6 +60,8 @@ struct Problem {
 pub struct Scan {
     pub root: Folder,
     pub skipped: Vec<Skipped>,
+    /// Folders that are other worktrees, which are never touched.
+    pub worktrees: Vec<String>,
     /// The manifest describes a snapshot that still exists, so everything in
     /// it is known to be in the store.
     pub manifest_live: bool,
@@ -155,6 +161,7 @@ pub fn scan(store: &Store, config: &Config, options: Options) -> Result<Scan> {
         total_bytes += size;
     });
     Ok(Scan {
+        worktrees: root.worktrees(),
         root,
         skipped,
         manifest_live,
@@ -208,6 +215,15 @@ impl Scanner<'_> {
                 return folder;
             }
         };
+        let mut names = entries.iter().map(|entry| entry.name.as_deref());
+        if !folder.path.is_empty()
+            && names.any(|name| name == Ok(".git"))
+            && is_linked_worktree(&join(&self.store.workspace, &folder.path))
+        {
+            folder.is_worktree = true;
+            folder.hash = NO_HASH;
+            return folder;
+        }
         entries.sort_unstable_by(|a, b| a.name.cmp(&b.name));
         let has_rules = entries.iter().any(|entry| {
             entry.name.as_deref() == Ok(".gitignore") && entry.stat.is_ok_and(|stat| stat.is_file())
@@ -579,6 +595,7 @@ impl Folder {
             items: Vec::new(),
             unchanged: false,
             kept: false,
+            is_worktree: false,
             err: None,
             problems: Vec::new(),
         }
@@ -586,6 +603,14 @@ impl Folder {
 
     fn add_problem(&mut self, name: CompactString, reason: &'static str, keep: bool) {
         self.problems.push(Problem { name, reason, keep });
+    }
+
+    fn worktrees(&self) -> Vec<String> {
+        if self.is_worktree {
+            return vec![self.path.clone()];
+        }
+        let children = self.items.iter().filter_map(|item| item.child.as_ref());
+        children.flat_map(|child| child.worktrees()).collect()
     }
 
     /// The folder at path, which must be one that was scanned.

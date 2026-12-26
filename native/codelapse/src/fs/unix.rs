@@ -1,6 +1,8 @@
 //! Linux and macOS.
 
-use super::{DirEntry, Error, Mode, Overwrite, Result, Stat, StatKind, Sync, write_all};
+use super::{
+    DirEntry, Error, Expected, GitStat, Mode, Overwrite, Result, Stat, StatKind, Sync, write_all,
+};
 use compact_str::CompactString;
 use rustix::fs::{self as sys, AtFlags, FileType, OFlags};
 use rustix::io::Errno;
@@ -17,6 +19,7 @@ impl From<Errno> for Error {
             Errno::XDEV => Error::CrossDevice,
             Errno::BUSY | Errno::TXTBSY | Errno::AGAIN => Error::Busy,
             Errno::LOOP => Error::IsLink,
+            Errno::NOSPC | Errno::DQUOT => Error::Full,
             _ => Error::Other,
         }
     }
@@ -135,6 +138,20 @@ fn new_mode(mode: Mode) -> sys::Mode {
     sys::Mode::from_raw_mode(if mode == Mode::Program { 0o777 } else { 0o666 })
 }
 
+/// The permissions that the user wants no new file to have. A clone has those of
+/// the original instead.
+#[cfg(target_os = "macos")]
+fn forbidden() -> sys::Mode {
+    use std::sync::OnceLock;
+    static FORBIDDEN: OnceLock<sys::Mode> = OnceLock::new();
+    // It can only be asked for by setting it.
+    *FORBIDDEN.get_or_init(|| {
+        let mode = rustix::process::umask(sys::Mode::from_raw_mode(0o077));
+        rustix::process::umask(mode);
+        mode
+    })
+}
+
 /// Creates a file, or replaces all that is in it.
 pub fn write(path: &str, data: &[u8], mode: Mode, sync: Sync) -> Result<()> {
     let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::TRUNC | OFlags::NOFOLLOW;
@@ -250,4 +267,246 @@ pub fn read_exactly_at(file: &File, into: &mut [u8], offset: u64) -> std::io::Re
 
 pub fn write_all_at(file: &File, data: &[u8], offset: u64) -> std::io::Result<()> {
     file.write_all_at(data, offset)
+}
+
+/// Also used by macOS, whose file systems share the data of a copy.
+#[allow(clippy::unnecessary_cast)]
+fn git_stat(st: &sys::Stat) -> GitStat {
+    GitStat {
+        ctime: [st.st_ctime as u32, st.st_ctime_nsec as u32],
+        mtime: [st.st_mtime as u32, st.st_mtime_nsec as u32],
+        inode: st.st_ino as u32,
+        uid: st.st_uid as u32,
+        gid: st.st_gid as u32,
+        size: st.st_size as u32,
+        device: st.st_dev as u32,
+    }
+}
+
+impl Expected<'_> {
+    fn is(&self, st: &sys::Stat) -> bool {
+        match self {
+            // The number of a drive can change when the computer starts.
+            Expected::Git(seen) => {
+                **seen
+                    == GitStat {
+                        device: seen.device,
+                        ..git_stat(st)
+                    }
+            }
+            Expected::Seen(seen) => {
+                let now = Stat::from(*st);
+                now.same_state(seen) && now.ctime == seen.ctime
+            }
+        }
+    }
+}
+
+/// A folder and its copy, both open, so that the system does not have to find
+/// them again for every file.
+pub struct FolderPair {
+    from: File,
+    to: File,
+}
+
+impl FolderPair {
+    pub fn open(from: &str, to: &str) -> Result<FolderPair> {
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY;
+        Ok(FolderPair {
+            from: open(from, flags, sys::Mode::empty())?,
+            to: open(to, flags, sys::Mode::empty())?,
+        })
+    }
+
+    /// The folder with this name in both. It is made in the copy.
+    pub fn enter(&self, name: &str) -> Result<FolderPair> {
+        match sys::mkdirat(&self.to, name, sys::Mode::from_raw_mode(0o777)) {
+            Ok(()) | Err(Errno::EXIST) => {}
+            Err(err) => return Err(err.into()),
+        }
+        let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let open = |dir: &File| sys::openat(dir, name, flags, sys::Mode::empty());
+        Ok(FolderPair {
+            from: open(&self.from)?.into(),
+            to: open(&self.to)?.into(),
+        })
+    }
+
+    /// Copies a file with its time of change, so that build tools see that
+    /// nothing is new. Nothing comes back if it is not as expected, or changes
+    /// meanwhile; there is no copy then.
+    pub fn copy_file(
+        &self,
+        name: &str,
+        expected: Expected,
+        mode: Mode,
+        buffer: &mut Vec<u8>,
+    ) -> Result<Option<GitStat>> {
+        let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC;
+        let from = match sys::openat(&self.from, name, flags, sys::Mode::empty()) {
+            Ok(file) => File::from(file),
+            Err(Errno::NOENT | Errno::LOOP) => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let before = sys::fstat(&from)?;
+        if !Stat::from(before).is_file() || !expected.is(&before) {
+            return Ok(None);
+        }
+        let to = self.copy_content(&from, &before, name, mode, buffer)?;
+        let finish = || {
+            let times = sys::Timestamps {
+                last_access: sys::Timespec {
+                    tv_sec: 0,
+                    tv_nsec: sys::UTIME_NOW as _,
+                },
+                last_modification: sys::Timespec {
+                    tv_sec: before.st_mtime as _,
+                    tv_nsec: before.st_mtime_nsec as _,
+                },
+            };
+            sys::futimens(&to, &times)?;
+            let after = sys::fstat(&to)?;
+            let is_whole = after.st_size == before.st_size && expected.is(&sys::fstat(&from)?);
+            Ok(is_whole.then(|| git_stat(&after)))
+        };
+        let copied = finish();
+        if !matches!(copied, Ok(Some(_))) {
+            let _ = sys::unlinkat(&self.to, name, AtFlags::empty());
+        }
+        copied
+    }
+
+    fn copy_content(
+        &self,
+        from: &File,
+        stat: &sys::Stat,
+        name: &str,
+        mode: Mode,
+        buffer: &mut Vec<u8>,
+    ) -> Result<File> {
+        #[cfg(target_os = "macos")]
+        if sys::fclonefileat(from, &self.to, name, sys::CloneFlags::empty()).is_ok() {
+            let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+            let finish = || {
+                let to = File::from(sys::openat(&self.to, name, flags, sys::Mode::empty())?);
+                if mode == Mode::File || mode == Mode::Program {
+                    sys::fchmod(&to, new_mode(mode) & !forbidden())?;
+                }
+                Ok(to)
+            };
+            return finish().inspect_err(|_: &Error| {
+                let _ = sys::unlinkat(&self.to, name, AtFlags::empty());
+            });
+        }
+        let flags =
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+        let to = File::from(sys::openat(&self.to, name, flags, new_mode(mode))?);
+        let mut fill = || {
+            if stat.st_size > 0 && !share_data(from, &to, stat) {
+                copy_bytes(from, &to, buffer)?;
+            }
+            if let Mode::Exact(mode) = mode {
+                sys::fchmod(&to, sys::Mode::from_raw_mode(mode as sys::RawMode))?;
+            }
+            Ok(())
+        };
+        match fill() {
+            Ok(()) => Ok(to),
+            Err(err) => {
+                let _ = sys::unlinkat(&self.to, name, AtFlags::empty());
+                Err(err)
+            }
+        }
+    }
+
+    /// Copies a link as it is.
+    pub fn copy_link(&self, name: &str, expected: Expected) -> Result<Option<GitStat>> {
+        let look = |dir: &File| sys::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW);
+        let before = match look(&self.from) {
+            Ok(st) if Stat::from(st).kind == StatKind::Link && expected.is(&st) => st,
+            Ok(_) | Err(Errno::NOENT) => return Ok(None),
+            Err(err) => return Err(err.into()),
+        };
+        let target = sys::readlinkat(&self.from, name, Vec::new())?;
+        if target.as_bytes().len() as u64 != before.st_size as u64 {
+            return Ok(None);
+        }
+        sys::symlinkat(target.as_c_str(), &self.to, name)?;
+        Ok(Some(git_stat(&look(&self.to)?)))
+    }
+}
+
+/// Lets the copy use the same place on the drive until one of the two changes.
+/// Few file systems can. Once one refuses, no other file on it is tried.
+#[cfg(target_os = "linux")]
+fn share_data(from: &File, to: &File, stat: &sys::Stat) -> bool {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    /// The number of its drive. No drive with files has 0.
+    static REFUSED: AtomicU64 = AtomicU64::new(0);
+    if REFUSED.load(Ordering::Relaxed) == stat.st_dev {
+        return false;
+    }
+    let done = sys::ioctl_ficlone(to, from);
+    // Between two drives it never works, which says nothing about this one.
+    if done.is_err_and(|err| err != Errno::XDEV) {
+        REFUSED.store(stat.st_dev, Ordering::Relaxed);
+    }
+    done.is_ok()
+}
+
+#[cfg(not(target_os = "linux"))]
+fn share_data(_from: &File, _to: &File, _stat: &sys::Stat) -> bool {
+    false
+}
+
+/// Whether files are created faster by one thread than by several. On Btrfs all
+/// of them wait for the same lock: 10,000 files took 230 ms with one thread
+/// and 400 ms with four.
+#[cfg(target_os = "linux")]
+pub fn wants_one_thread(path: &str) -> bool {
+    const BTRFS: u64 = 0x9123_683e;
+    // The type of this number differs between processors.
+    #[allow(clippy::unnecessary_cast)]
+    sys::statfs(path).is_ok_and(|found| found.f_type as u64 & 0xffff_ffff == BTRFS)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn wants_one_thread(_path: &str) -> bool {
+    false
+}
+
+fn copy_bytes(mut from: &File, to: &File, buffer: &mut Vec<u8>) -> Result<()> {
+    use std::io::Read;
+    buffer.resize(256 * 1024, 0);
+    loop {
+        match from.read(buffer) {
+            Ok(0) => return Ok(()),
+            Ok(n) => write_all(to, &buffer[..n])?,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+/// Makes the file look as if it was written now.
+pub fn touch(path: &str) -> Result<()> {
+    let file = open(path, OFlags::WRONLY | OFlags::NOFOLLOW, sys::Mode::empty())?;
+    Ok(file.set_modified(std::time::SystemTime::now())?)
+}
+
+pub fn remove_all(path: &str) -> Result<()> {
+    Ok(std::fs::remove_dir_all(path)?)
+}
+
+pub fn set_mode(path: &str, mode: u32) -> Result<()> {
+    Ok(sys::chmod(
+        path,
+        sys::Mode::from_raw_mode(mode as sys::RawMode),
+    )?)
+}
+
+/// What a program that goes on after this one needs: a key that stops this one
+/// must not stop it.
+pub fn detach(command: &mut std::process::Command) {
+    std::os::unix::process::CommandExt::process_group(command, 0);
 }

@@ -31,6 +31,7 @@ pub enum Error {
     CrossDevice,
     Busy,
     IsLink,
+    Full,
     Other,
 }
 
@@ -44,6 +45,7 @@ impl Error {
             Error::CrossDevice => "on another drive",
             Error::Busy => "in use by another program",
             Error::IsLink => "is a link",
+            Error::Full => "the drive is full",
             Error::Other => "the system reported an error",
         }
     }
@@ -138,6 +140,29 @@ pub enum Overwrite {
     NotPossible,
 }
 
+/// What git writes down about a file, to see later whether it changed. The
+/// numbers are cut to 32 bits, as git does.
+#[derive(Clone, Copy, PartialEq, Eq, Default, Debug)]
+pub struct GitStat {
+    /// Seconds and nanoseconds.
+    pub ctime: [u32; 2],
+    pub mtime: [u32; 2],
+    pub inode: u32,
+    pub uid: u32,
+    pub gid: u32,
+    pub size: u32,
+    pub device: u32,
+}
+
+/// The state a file must have to be copied.
+#[derive(Clone, Copy, Debug)]
+pub enum Expected<'a> {
+    /// On Windows no file has it: git copies those there.
+    #[cfg_attr(windows, allow(dead_code))]
+    Git(&'a GitStat),
+    Seen(&'a Stat),
+}
+
 pub fn read(path: &str) -> Result<Vec<u8>> {
     let mut data = Vec::new();
     read_into(path, &mut data)?;
@@ -156,6 +181,20 @@ pub fn read_text(path: &str) -> String {
 /// Whether there is anything at path, even a link that leads nowhere.
 pub fn exists(path: &str) -> bool {
     lstat(path).is_ok()
+}
+
+/// Sends everything that was written so far to the drive, where the system can
+/// do that at once. Windows only can for administrators.
+pub fn sync_all(dir: &str) -> Result<()> {
+    if CAN_SYNC_DRIVE {
+        return sync_drive(dir);
+    }
+    #[cfg(target_os = "macos")]
+    {
+        rustix::fs::sync();
+        finish_batch(dir)?;
+    }
+    Ok(())
 }
 
 fn write_all(mut file: &File, mut rest: &[u8]) -> Result<()> {
@@ -221,6 +260,39 @@ fn replace(path: &str, data: &[u8], tmp_dir: &str, mode: Mode, sync: Sync) -> Re
 /// A new name in dir for a file that is not finished yet.
 pub fn temporary_name(dir: &str) -> String {
     format!("{dir}/t-{}", random_hex::<8>())
+}
+
+/// Deletes a file, or a folder with all that is in it. Links are deleted, and never what
+/// they point to.
+pub fn remove_tree(path: &str) -> Result<()> {
+    let is_gone = |result: Result<()>| match result {
+        Err(Error::NotFound) => Ok(()),
+        other => other,
+    };
+    match lstat(path) {
+        Err(Error::NotFound) => return Ok(()),
+        Ok(stat) if matches!(stat.kind, StatKind::File | StatKind::Other) => return remove(path),
+        _ => {}
+    }
+    match is_gone(remove_all(path)) {
+        Err(Error::Denied) => {
+            // Some tools make their folders read-only.
+            make_writable(path);
+            is_gone(remove_all(path))
+        }
+        other => other,
+    }
+}
+
+fn make_writable(path: &str) {
+    let _ = set_mode(path, 0o700);
+    for entry in list(path).unwrap_or_default() {
+        if let (Ok(name), Ok(stat)) = (entry.name, entry.stat)
+            && stat.is_dir()
+        {
+            make_writable(&format!("{path}/{name}"));
+        }
+    }
 }
 
 #[cfg(test)]

@@ -50,6 +50,8 @@ it in `backupSnapshot`, so a restore can be undone by restoring that.
 | Read a file as it was | `codelapse files show <id> <path>` |
 | Put one file back | `codelapse files restore <id> <path>` |
 | See when a file changed | `codelapse files history <path>` |
+| Work in a folder of your own | `codelapse worktree add ../<name> <branch>`, then work in `path` |
+| Remove it when the work is committed | `codelapse worktree remove ../<name>`, never with `--force` unless the user says so |
 | Commit a snapshot | `codelapse git commit <id> -m "<message>"` |
 
 [HELP.md](HELP.md) has all commands, and [API.md](API.md) the same as JSON calls:

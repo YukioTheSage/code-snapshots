@@ -8,6 +8,7 @@ import { registerHelpCommands } from './help';
 import { registerRestoreCommands } from './restore';
 import { registerSearchCommands } from './search';
 import { registerTakeCommands } from './take';
+import { registerWorktreeCommands } from './worktree';
 
 export type { CommandDependencies } from './context';
 
@@ -19,6 +20,7 @@ export function registerCommands(deps: CommandDependencies): void {
   registerFilterCommands(deps);
   registerGitCommands(deps);
   registerGitHooksCommands(deps);
+  registerWorktreeCommands(deps);
   registerSearchCommands(deps);
   registerHelpCommands(deps);
 }

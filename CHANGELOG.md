@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `codelapse worktree` makes Git worktrees faster than Git: 70 instead of 451 ms for
+  10,000 files on Linux, or 11 ms with one kept ready. It can bring `node_modules`
+  along, and does not remove a worktree that has work in it. VS Code has the commands
+  **New**, **Open** and **Remove Worktree** and **Keep Worktrees Ready**. See
+  [Worktrees](docs/WORKTREES.md).
+
+### Fixed
+
+- A worktree inside the project was saved in snapshots, and a restore deleted its
+  files. It is now left alone.
+
 ### Changed
 
 - The extension has a new design. One panel has the box to save a snapshot, the

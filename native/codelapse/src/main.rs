@@ -15,6 +15,7 @@ mod json;
 mod path;
 mod settings;
 mod util;
+mod worktree;
 
 use std::process::ExitCode;
 
