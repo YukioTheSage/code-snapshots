@@ -247,6 +247,9 @@ snapshot you can look at all it did, and take it back.
   `copilot` or `cursor`. Then you can
   [take back a single step](../cli/README.md#save-every-step-of-an-agent) and keep
   everything that came after it.
+- **Why is this line here?** After `codelapse config set saveAgentRequests true`, CodeLapse also
+  saves what you ask for. `codelapse why src/cart.js:12` then shows the request behind a line. See
+  [Why a line is there](../cli/README.md#why-a-line-is-there).
 - **Several agents at once:** give each [a copy of the project](#copies-for-several-agents).
   If each needs a Git branch of its own, use **CodeLapse: New Worktree**.
 

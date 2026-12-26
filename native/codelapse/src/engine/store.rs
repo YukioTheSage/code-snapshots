@@ -10,6 +10,7 @@
 //! records              copy of all records in one file, only ever a speed-up
 //! manifest             file states seen by the last save, only ever a speed-up
 //! agents               what AI agents are doing now, see steps
+//! requests/<id>.json   what agents were asked for, if the user wants that kept
 //! told                 what agents here have heard of the work of others, see told
 //! copies               the copies of this project, see copies
 //! copy-of              in a copy: the project it was made from
@@ -23,7 +24,7 @@ use super::copies::CopyOf;
 use super::objects::{Hash, Objects};
 use super::records::{self, Known};
 use super::snapshot::{Current, Snapshot};
-use super::{Config, legacy, restore};
+use super::{Config, legacy, requests, restore};
 use crate::fs::{self, DirEntry, Mode, Prepared, Sync};
 use crate::path::{join, parent};
 use crate::settings::DEFAULT_LOCATION;
@@ -36,7 +37,7 @@ use std::time::{Duration, Instant};
 const FORMAT: &str = "1";
 pub const JOURNAL: &str = "restore.journal";
 /// Everything in the store that is a folder.
-const FOLDERS: [&str; 4] = ["packs", "snapshots", "tmp", "search"];
+const FOLDERS: [&str; 5] = ["packs", "snapshots", "tmp", "search", "requests"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Access {
@@ -435,6 +436,9 @@ impl Store {
 
     /// The content stays until the next cleanup.
     pub fn delete_record(&mut self, id: &str) -> Result<()> {
+        if let Some(snapshot) = self.snapshot(id) {
+            requests::note_lines(self, snapshot);
+        }
         fs::remove(&self.path(&format!("snapshots/{id}.json")))
             .with_context(|| format!("Cannot delete snapshot {id}"))?;
         let _ = fs::sync_dir(&self.path("snapshots"));

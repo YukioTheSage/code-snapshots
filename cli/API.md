@@ -102,7 +102,10 @@ finds the name of the pattern as a word.
 | `exportConfig` | `config export` | **filePath**, format |
 | `exportSnapshot` | `utility export` | **id**, format, outputPath |
 | `exportSnapshotFile` | `files export` | **snapshotId**, **filePath**, **outputPath**, format, includeMetadata |
+| `explainLines` | `why` | **place** |
 | `filterSnapshots` |  | tags, favorites, startDate, endDate, searchText, files, gitBranch, limit, offset |
+| `forgetAgentRequest` | `agent forget` | **id** |
+| `getAgentRequests` | `agent requests` | limit, filePath |
 | `getAgentSteps` | `agent steps` | limit, session, filePath |
 | `getAutoSnapshotRules` | `rules list` |  |
 | `getChangeCounts` |  | ids |

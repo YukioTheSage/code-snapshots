@@ -36,6 +36,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on one computer. Run `codelapse agent setup` again to get the notes after reads, and set
   `agentAlerts` to `false` to turn it off. See
   [Agents that know of each other](cli/README.md#agents-that-know-of-each-other).
+- `codelapse why src/cart.js:12` says which agent wrote a line and what you had asked for. If
+  you turn on `saveAgentRequests`, CodeLapse saves each message to an agent after which files
+  changed, and its final answer. `codelapse agent undo` also takes back a whole request by its
+  ID, `codelapse agent requests` lists them, and `codelapse agent forget` deletes them. See
+  [Why a line is there](cli/README.md#why-a-line-is-there).
 - `codelapse copy compare` shows what was changed in a copy, and `codelapse copy settle` solves
   the conflicts in a file with one of the two versions.
 - A merge follows renames: if one side renamed a file and the other changed it, the changes go
