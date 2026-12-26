@@ -154,10 +154,16 @@ two versions in it.
   Changes to ignored files are not merged.
 - `--from <snapshot>` begins with an older snapshot, and `--path <folder>` puts the copy
   somewhere else. `merge` and `update` have `--dry-run`.
+- `codelapse copy prepare` keeps a copy ready, so that the next one takes almost no time.
+  It takes as much room as the files of the project. When it is used, the next one is made
+  in the background. It may be older than your project, as each new copy is brought up to
+  date first. `--count 3` keeps more, `--count 0` stops it, and `--include node_modules` has
+  them ready as well.
 - A merge puts lines together, but does not know what they mean. Run your tests after it.
 
-With 10,000 small files on Linux with 4 cores, making a copy took 159 ms, and merging 100
-changed files 51 ms (medians of 21). Copies have not been run on Windows and macOS yet.
+With 10,000 small files on Linux with 4 cores, making a copy took 177 ms, or 23 ms with one
+kept ready, and `git worktree add` 455 ms (medians of 11). With 10 files changed since the
+one kept ready was made, it took 49 ms. Merging 100 changed files took 51 ms (median of 21). Copies have not been run on Windows and macOS yet.
 
 ## With Git
 

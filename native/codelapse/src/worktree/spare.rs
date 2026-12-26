@@ -24,10 +24,9 @@ use super::files::Extra;
 use super::{Place, Repo, Source, copy_extras, look_at_all};
 use crate::fs::{self, Mode, Sync};
 use crate::path::{join, parent};
-use crate::util::{crash_point, random_hex, warn};
+use crate::util::{crash_point, random_hex, run_later, warn};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
-use std::process::{Command, Stdio};
 use std::time::Duration;
 
 /// Each takes as much room as the worktree itself.
@@ -436,22 +435,9 @@ pub fn tidy_later(repo: &Repo) {
     // folder, the main worktree is found, unless there is none.
     let same = Repo::find(&repo.common).is_ok_and(|found| found.common == repo.common);
     let folder = if same { &repo.common } else { &repo.top };
-    let started = std::env::current_exe().and_then(|program| {
-        let mut command = Command::new(program);
-        command
-            .args(["worktree", "tidy", "--silent"])
-            .current_dir(folder)
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null());
-        fs::detach(&mut command);
-        command.spawn()
-    });
-    match started {
-        // This program may go on for long, and then has to take note of the end.
-        Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-        Err(err) => warn(format!(
+    if let Err(err) = run_later(folder, &["worktree", "tidy", "--silent"]) {
+        warn(format!(
             "Warning: the next spare worktree was not started: {err}"
-        )),
+        ));
     }
 }

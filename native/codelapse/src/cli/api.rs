@@ -263,6 +263,7 @@ static METHODS: &[Method] = &[
     Method::new("listWorktrees", "worktree list"),
     Method::new("mergeProjectCopy", "copy merge").fields(&[optional_arg(0, "name"), option("dry-run", "dryRun")]),
     Method::new("navigateSnapshot", "snapshot navigate").pick("navigation").fields(&[arg(0, "direction")]),
+    Method::new("prepareProjectCopies", "copy prepare").fields(&[option("count", "count"), option("include", "include")]),
     Method::new("prepareWorktrees", "worktree prepare").fields(&[option("count", "count"), option("include", "include")]),
     Method::own("prepareSearch", &PREPARE).fields(&[option("snapshots", "snapshotIds")]),
     Method::own("previewRestore", &PREVIEW).fields(&[SNAPSHOT_ID, option("files", "selectedFiles|files")]),

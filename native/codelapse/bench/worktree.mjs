@@ -1,4 +1,4 @@
-// Races `codelapse worktree add` against `git worktree add`.
+// Races `codelapse worktree add` and `codelapse copy add` against `git worktree add`.
 //
 //   node bench/worktree.mjs --dir <new folder> [--files 10000] [--extra 0]
 //     [--rounds 7] [--program <codelapse>]
@@ -93,6 +93,13 @@ const ways = {
     assert.equal(answer.fromSpare, true);
   },
 };
+const own = (isSpare) => (to) => {
+  const args = ['copy', 'add', 'made', '--path', to, ...include];
+  assert.equal(JSON.parse(run(repo, program, ...args)).fromSpare, isSpare);
+};
+// These are no worktrees, so git knows nothing of them.
+ways['copy add'] = own(false);
+ways['copy add, spare'] = own(true);
 const times = Object.fromEntries(
   Object.keys(ways).map((name) => [name, { add: [], status: [] }]),
 );
@@ -114,7 +121,11 @@ for (let round = 0; round <= rounds; round++) {
   for (let i = 0; i < names.length; i++) {
     const name = names[(i + round) % names.length];
     const isSpare = name.endsWith('spare');
-    lapse('prepare', '--count', isSpare ? '1' : '0', ...include);
+    const isCopy = name.startsWith('copy');
+    for (const what of ['worktree', 'copy']) {
+      const count = isSpare && isCopy === (what === 'copy') ? '1' : '0';
+      run(repo, program, what, 'prepare', '--count', count, ...include);
+    }
     if (process.platform === 'linux') {
       spawnSync('sync');
     }
@@ -122,23 +133,29 @@ for (let round = 0; round <= rounds; round++) {
     // The first round only warms up.
     const kept = round ? times[name] : { add: [], status: [] };
     timed(kept.add, () => ways[name](to));
-    const status = timed(kept.status, () =>
-      run(to, 'git', 'status', '--porcelain'),
-    );
-    assert.equal(status, '');
-    assert.equal(
-      spawnSync('git', ['diff-files', '--quiet'], { cwd: to }).status,
-      0,
-    );
+    if (!isCopy) {
+      const status = timed(kept.status, () =>
+        run(to, 'git', 'status', '--porcelain'),
+      );
+      assert.equal(status, '');
+      assert.equal(
+        spawnSync('git', ['diff-files', '--quiet'], { cwd: to }).status,
+        0,
+      );
+    }
     const count = (top) =>
       fs
         .readdirSync(path.join(to, top), { recursive: true })
         .filter((file) => file.endsWith('.ts')).length;
     assert.equal(count('src'), files);
-    if (extra && name.startsWith('codelapse')) {
+    if (extra && !name.startsWith('git')) {
       assert.equal(count('node_modules'), extra);
     }
-    git('worktree', 'remove', '--force', to);
+    if (isCopy) {
+      run(repo, program, 'copy', 'remove', 'made');
+    } else {
+      git('worktree', 'remove', '--force', to);
+    }
   }
 }
 const starts = [];
@@ -153,11 +170,8 @@ console.log(
 for (const [name, { add, status }] of Object.entries(times)) {
   const show = (list) =>
     `${median(list).toFixed(0)} (${Math.min(...list).toFixed(0)})`;
-  console.log(
-    `${name.padEnd(20)} add ${show(add).padEnd(12)} first status ${show(
-      status,
-    )}`,
-  );
+  const first = status.length ? `first status ${show(status)}` : '';
+  console.log(`${name.padEnd(20)} add ${show(add).padEnd(12)} ${first}`);
 }
 console.log(`starting git alone: ${median(starts).toFixed(1)}`);
 fs.rmSync(base, { recursive: true });

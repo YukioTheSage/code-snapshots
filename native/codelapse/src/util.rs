@@ -2,6 +2,7 @@
 
 use crate::path::from_system;
 use std::fmt::Display;
+use std::process::{Command, Stdio};
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
@@ -41,6 +42,22 @@ pub fn start_threads() {
 /// it, and the program can end before it is done.
 pub fn drop_later(value: impl Send + 'static) {
     rayon::spawn(move || drop(value));
+}
+
+/// Starts this program again in a folder with these arguments, and does not wait for it.
+pub fn run_later(folder: &str, args: &[&str]) -> std::io::Result<()> {
+    let mut command = Command::new(std::env::current_exe()?);
+    command
+        .args(args)
+        .current_dir(folder)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    crate::fs::detach(&mut command);
+    let mut child = command.spawn()?;
+    // This program may go on for long, and then has to take note of the end.
+    std::thread::spawn(move || child.wait());
+    Ok(())
 }
 
 /// The home folder of the user.

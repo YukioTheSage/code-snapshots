@@ -13,6 +13,8 @@
 //! read or deleted: either can come from a stranger, in a cloned repository.
 //! Whoever needs both stores locks that of the project first.
 
+pub mod spares;
+
 use super::bring::{self, Clash, Unsettled, Wish};
 use super::change::{State, Writing, is_same, write};
 use super::compare::{Differing, differing_across};
@@ -30,6 +32,7 @@ use crate::util::{crash_point, now_ms, random_hex, start_threads, warn};
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
+use spares::{Extras, Spare, Wanted, began};
 use std::collections::BTreeSet;
 
 const LIST: &str = "copies";
@@ -74,6 +77,9 @@ pub struct Copy {
     /// It is being made. Its folder does not have its name yet.
     #[serde(skip_serializing_if = "is_false")]
     unfinished: bool,
+    /// The folder with the spare that it is being made of.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    spare_in: String,
     /// It is being deleted.
     #[serde(skip_serializing_if = "is_false")]
     removing: bool,
@@ -132,6 +138,12 @@ fn is_no_hash(hash: &Hash) -> bool {
 #[serde(default)]
 struct List {
     copies: Vec<Copy>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    spares: Vec<Spare>,
+    wanted: Wanted,
+    /// Why there are fewer spares than there should be.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    problem: String,
 }
 
 fn load(store: &Store) -> Result<List> {
@@ -145,7 +157,7 @@ fn load(store: &Store) -> Result<List> {
     let mut copies = list.copies.iter();
     let is_right =
         copies.all(|copy| is_id(&copy.id) && is_full(&copy.path) && check_name(&copy.name).is_ok());
-    if !is_right {
+    if !is_right || !list.spares.iter().all(Spare::is_right) {
         bail!("{path} is damaged");
     }
     Ok(list)
@@ -198,6 +210,9 @@ impl Copy {
     /// Where its files are while it is made or deleted. Nobody else has folders with
     /// such a name.
     fn hidden_path(&self) -> String {
+        if !self.spare_in.is_empty() {
+            return spares::hidden_path(&self.spare_in, &self.id);
+        }
         let name = format!(".{}.codelapse-{}", base_name(&self.path), self.id);
         join(parent(&self.path), &name)
     }
@@ -384,10 +399,12 @@ impl Project {
                 }
                 copy.unfinished = false;
                 copy.removing = false;
+                copy.spare_in.clear();
             }
             kept.push(copy);
         }
         self.list.copies = kept;
+        changed |= self.tidy_spares();
         if changed {
             self.save_list()?;
         }
@@ -396,8 +413,14 @@ impl Project {
 
     // ---- Making one ----
 
-    /// Makes a copy of the snapshot, or of the project as it is now.
-    pub fn add(&mut self, name: &str, path: &str, from: Option<&str>) -> Result<Copy> {
+    /// Makes a copy of the snapshot, or of the project as it is now. If there is a spare
+    /// it is made of that, and also gets what the spare has besides.
+    pub fn add(
+        &mut self,
+        name: &str,
+        path: &str,
+        from: Option<&str>,
+    ) -> Result<(Copy, Option<Extras>)> {
         if self
             .list
             .copies
@@ -423,6 +446,9 @@ impl Project {
             unfinished: true,
             ..Copy::default()
         };
+        if let Some((copy, extras)) = self.take_spare(&copy, &from)? {
+            return Ok((copy, Some(extras)));
+        }
         self.list.copies.push(copy.clone());
         self.save_list()?;
         let made = self.make(&copy, from);
@@ -432,52 +458,34 @@ impl Project {
                 warn(format!("Warning: {err:#}"));
             }
         }
-        made
+        Ok((made?, None))
+    }
+
+    /// A folder with nothing but a store, which has this snapshot of the project.
+    fn new_store(&self, path: &str, id: &str, began: &Snapshot) -> Result<Store> {
+        fs::mkdir(path).with_context(|| format!("Cannot create a folder in {}", parent(path)))?;
+        crash_point();
+        let project = &self.folder.store;
+        let mut store = Store::open(path, &self.folder.config, Access::Write)?;
+        write_copy_of(&store, &project.workspace, id)?;
+        // Asked again, so that the rules of the project count from the start.
+        store.copy_of = CopyOf::read(&store.path(""));
+        store.objects.take_all_of(&project.objects)?;
+        store.save_record(began.clone())?;
+        Ok(store)
     }
 
     fn make(&mut self, copy: &Copy, from: Snapshot) -> Result<Copy> {
         let hidden = copy.hidden_path();
-        fs::mkdir(&hidden)
-            .with_context(|| format!("Cannot create a folder in {}", parent(&hidden)))?;
-        crash_point();
-        let config = &self.folder.config;
-        let project = &self.folder.store;
-        let mut store = Store::open(&hidden, config, Access::Write)?;
-        write_copy_of(&store, &project.workspace, &copy.id)?;
-        // Asked again, so that the rules of the project count from the start.
-        store.copy_of = CopyOf::read(&store.path(""));
-        store.objects.take_all_of(&project.objects)?;
-        let began = Snapshot {
-            sequence: 1,
-            description: format!("Copy {} began here", copy.name),
-            tags: details(String::new()).tags,
-            notes: String::new(),
-            task_reference: String::new(),
-            is_favorite: false,
-            step: None,
-            ..from
-        };
-        store.save_record(began.clone())?;
-        restore(&mut store, config, &began, &[], false)?;
-        crash_point();
-        // Not all of a snapshot can be restored everywhere, such as links on
-        // Windows. What did not get here was not deleted by the copy.
-        let mut folder = Folder {
-            store,
-            config: config.clone(),
-        };
-        let state = save::state_as_written(
-            &mut folder.store,
-            config,
-            details(format!("Copy {} began here", copy.name)),
-            began.root,
-        )?;
+        let began = began(from, 1, &copy.name);
+        let mut store = self.new_store(&hidden, &copy.id, &began)?;
+        let state = fill(&mut store, &self.folder.config, &began)?;
         let project = &mut self.folder.store;
-        adopt(project, &folder.store, state.root, began.root)?;
+        adopt(project, &store, state.root, began.root)?;
         project.objects.finish()?;
         let project_at = project.snapshots().last().map_or(0, |last| last.sequence);
         // Windows does not rename a folder in which files are open.
-        drop(folder);
+        drop(store);
 
         let place = self.find(&copy.name)?;
         self.list.copies[place].points.push(Point {
@@ -487,6 +495,14 @@ impl Project {
             ..Point::default()
         });
         self.save_list()?;
+        self.put_in_place(place)
+    }
+
+    /// Gives a complete copy its name.
+    fn put_in_place(&mut self, place: usize) -> Result<Copy> {
+        let copy = &self.list.copies[place];
+        let hidden = copy.hidden_path();
+        crash_point();
         // Nobody else can have put something there, unless without CodeLapse.
         if fs::exists(&copy.path) {
             fs::remove_dir(&copy.path).with_context(|| format!("{} exists already", copy.path))?;
@@ -494,8 +510,14 @@ impl Project {
         fs::rename_folder(&hidden, &copy.path)
             .with_context(|| format!("Cannot create {}", copy.path))?;
         crash_point();
-        let _ = fs::sync_dir(parent(&copy.path));
-        self.list.copies[place].unfinished = false;
+        let (from, to) = (parent(&hidden), parent(&copy.path));
+        let _ = fs::sync_dir(to);
+        if from != to {
+            let _ = fs::sync_dir(from);
+        }
+        let copy = &mut self.list.copies[place];
+        copy.unfinished = false;
+        copy.spare_in.clear();
         self.save_list()?;
         Ok(self.list.copies[place].clone())
     }
@@ -795,6 +817,16 @@ impl Project {
     }
 }
 
+/// Writes the files of its only snapshot into a new copy, and returns what is there then.
+/// Not all of a snapshot can be restored everywhere, such as links on Windows. What did
+/// not get here was not deleted by the copy.
+fn fill(store: &mut Store, config: &Config, began: &Snapshot) -> Result<Snapshot> {
+    restore(store, config, began, &[], false)?;
+    crash_point();
+    let about = details(began.description.clone());
+    save::state_as_written(store, config, about, began.root)
+}
+
 /// Copies what a folder listing refers to from one store to another, apart from what
 /// is as in a listing that the other one has.
 fn adopt(to: &Store, from: &Store, root: Hash, known: Hash) -> Result<()> {
@@ -1058,16 +1090,20 @@ pub struct Brought {
     pub snapshot: Option<Snapshot>,
 }
 
+/// Whether a folder that the path goes through is a link, which can lead out of top.
+pub fn has_link_above(top: &str, path: &str) -> bool {
+    let mut ends = path.match_indices('/').map(|(end, _)| end);
+    ends.any(|end| {
+        let part = join(top, &path[..end]);
+        fs::lstat(&part).is_ok_and(|stat| stat.kind == fs::StatKind::Link)
+    })
+}
+
 /// Copies a file that snapshots do not have from the project into a new copy, unless
 /// there is one already. Links are not followed.
 pub fn carry(project: &str, copy: &str, path: &str) -> Result<()> {
-    let is_link = |end: usize| {
-        let part = join(copy, &path[..end]);
-        fs::lstat(&part).is_ok_and(|stat| stat.kind == fs::StatKind::Link)
-    };
     let to = join(copy, path);
-    let mut ends = path.match_indices('/').map(|(end, _)| end);
-    if fs::exists(&to) || ends.any(is_link) {
+    if fs::exists(&to) || has_link_above(copy, path) {
         return Ok(());
     }
     let data = match fs::read(&join(project, path)) {

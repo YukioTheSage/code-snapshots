@@ -602,6 +602,26 @@ Options:
   -f, --force                Also when work in it would be lost
 ```
 
+### copy prepare
+
+```text
+Usage: codelapse copy prepare
+
+Keep copies ready, so that the next ones take almost no time
+
+Options:
+  -c, --count <number>       How many; 0 stops it (default 1)
+  -i, --include <paths>      Also copy these, which snapshots leave out, such as node_modules
+```
+
+### copy tidy
+
+```text
+Usage: codelapse copy tidy
+
+Delete what stopped commands left, and make missing spare copies now
+```
+
 ## agent
 
 ### agent setup

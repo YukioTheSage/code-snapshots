@@ -68,6 +68,12 @@ pub struct Store {
     lock: Option<Lock>,
 }
 
+/// Whether a command uses the store in this folder now.
+pub fn is_in_use(dir: &str) -> bool {
+    let file = File::open(join(dir, "lock"));
+    file.is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+}
+
 struct Lock {
     _file: File,
     access: Access,
