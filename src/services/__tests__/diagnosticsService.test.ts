@@ -1,48 +1,35 @@
 import { DiagnosticsService } from '../diagnosticsService';
 
-function build(overrides: Record<string, unknown> = {}) {
-  const snapshotManager = {
-    getSnapshots: () => [{ id: 'snapshot-1', timestamp: 1, files: {} }],
-    getIntegrityReport: () => ({
-      unrecoverableFileCount: 42,
-      brokenSnapshotIds: ['snapshot-1'],
-      missingBaseSnapshotIds: ['snapshot-base'],
-      perSnapshot: { 'snapshot-1': ['src/app.ts'] },
-    }),
-    getWorkspaceRoot: () => '/tmp/ws',
-    ...overrides,
-  };
-  return new DiagnosticsService(snapshotManager as never, '/tmp/ws');
-}
-
 describe('DiagnosticsService', () => {
-  it('is unhealthy when files cannot be reconstructed', async () => {
-    const report = await build().runDiagnostics();
+  const perSnapshot = { 'snapshot-1': ['src/app.ts'] };
+  const ask = jest.fn(async (method: string) =>
+    method === 'getSystemInfo'
+      ? { systemInfo: { version: '3.0.0', platform: 'linux' } }
+      : {
+          healthy: false,
+          integrity: { unrecoverableFileCount: 1, perSnapshot },
+          systemInfo: { version: '3.0.0' },
+        },
+  );
+  const setDamagedFiles = jest.fn();
+  const service = new DiagnosticsService(
+    { ask, setDamagedFiles } as never,
+    '1.2.3',
+  );
 
+  it('passes on what the program found, and tells the views', async () => {
+    const report = await service.runDiagnostics();
     expect(report.healthy).toBe(false);
-    expect(report.integrity.unrecoverableFileCount).toBe(42);
-    const check = report.checks.find((c) => c.name === 'snapshot-integrity');
-    expect(check?.ok).toBe(false);
-    expect(check?.detail).toContain('42');
+    expect(setDamagedFiles).toHaveBeenCalledWith(perSnapshot);
   });
 
-  it('is healthy when every check passes', async () => {
-    const report = await build({
-      getIntegrityReport: () => ({
-        unrecoverableFileCount: 0,
-        brokenSnapshotIds: [],
-        missingBaseSnapshotIds: [],
-        perSnapshot: {},
-      }),
-    }).runDiagnostics();
-
-    expect(report.healthy).toBe(true);
-  });
-
-  it('reports the store size and snapshot count', async () => {
-    const report = await build().runDiagnostics();
-
-    expect(report.store.snapshotCount).toBe(1);
-    expect(typeof report.store.totalBytes).toBe('number');
+  it('adds the version of the extension', async () => {
+    const expected = {
+      version: '3.0.0',
+      extensionVersion: '1.2.3',
+      nodeVersion: process.version,
+    };
+    expect(await service.getSystemInfo()).toMatchObject(expected);
+    expect((await service.runDiagnostics()).systemInfo).toMatchObject(expected);
   });
 });

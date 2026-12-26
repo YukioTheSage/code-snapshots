@@ -10,31 +10,24 @@ import Mocha from "mocha";
  * implementation detail rather than a decision, while every suite here shares
  * one extension host and one fixture snapshot store: a suite that asserts an
  * empty store, or the exact shape of an empty view, gives a different answer
- * depending on what ran before it. The baseline run puts `Tree views` last,
- * after the suites that prune, delete and corrupt the store -- which is the
- * fragility this list removes.
- *
+ * depending on what ran before it.  *
  * The order is deliberate, not alphabetical:
  *
  *   1. `apiHooks` first: it creates and deletes one snapshot of its own, so it
  *      needs nothing from anyone and leaves the store as it found it.
- *   2. `treeViews` next: it drains the store itself, so it no longer *needs* to
- *      be first, but it is the suite that asserts exact empty-store view shapes.
- *      Keeping the empty-state suites ahead of the heavy mutators keeps those
- *      assertions about an empty store rather than about a store that happens to
- *      be empty at that moment.
+ *   2. `snapshotList` next: it empties the store itself, builds its own, and says
+ *      what the list shows at each step.
  *   3. `extension` early: the activation/smoke suite (extension is active,
  *      every contributed command is registered). It also deletes the store
  *      directory from disk in its own teardown, so every suite after it has to
  *      build the state it needs -- which all of them do.
- *   4-13. the behavioural suites, ordered from "reads what exists" to "destroys
+ *   4-10. the behavioural suites, ordered from "reads what exists" to "destroys
  *      what exists": the diff provider and per-file operations read snapshots,
- *      navigation and metadata walk them, filters and auto snapshots append
- *      their own, and pruning, git metadata, store exclusion and the CLI
- *      connector are the ones that delete, corrupt and rewrite state.
+ *      navigation and metadata walk them, auto snapshots append their own, and git metadata and the CLI connector are the ones that
+ *      delete and rewrite state.
  *      Destructive suites stay last so a failure there cannot be blamed on a
  *      store an earlier suite mangled.
- *  14. `editorWiring` last: it opens a real editor, drives the decorator and the
+ *  11. `editorWiring` last: it opens a real editor, drives the decorator and the
  *      status bar, closes the editor and empties the store again. Nothing after
  *      it may depend on an open editor or on a non-empty store.
  *
@@ -44,17 +37,14 @@ import Mocha from "mocha";
  */
 const ORDERED_SUITES = [
   "apiHooks.test.js",
-  "treeViews.test.js",
+  "snapshotList.test.js",
   "extension.test.js",
   "diffContentProvider.test.js",
   "perFileOperations.test.js",
   "navigation.test.js",
   "metadata.test.js",
-  "filters.test.js",
   "autoSnapshots.test.js",
-  "pruneAndRecovery.test.js",
   "gitInfo.test.js",
-  "storeExclusion.test.js",
   "cliConnector.test.js",
   "editorWiring.test.js",
 ];

@@ -821,7 +821,6 @@ describe('CliConnectorService - Batch Operations', () => {
             id: 'snap1',
             timestamp: Date.now(),
             description: 'Test snapshot',
-            files: {},
           },
           filePath: 'test.ts',
           startLine: 1,
@@ -1401,7 +1400,6 @@ describe('CliConnectorService - Batch Operations', () => {
           id: 'snapshot-123',
           description: 'before refactor',
           timestamp: 1,
-          files: {},
         },
       });
 

@@ -1,139 +1,55 @@
-# Security Policy
+# Security policy
+
+## Report a problem
+
+Please do **not** open a public issue. Use
+[private reporting on GitHub](https://github.com/YukioTheSage/code-snapshots/security/advisories/new).
+Only you and the maintainers see it.
+
+Tell us what an attacker could do, the steps to repeat it, and the versions of CodeLapse, VS Code and
+your system.
+
+- You hear from us within 48 hours, and get a first assessment within a week.
+- We work on a fix with you in private, and agree with you when to publish it.
+- We name you in the advisory if you want that.
 
 ## Supported versions
 
-We actively support the following versions with security updates:
+| Part | Version | Gets security fixes |
+| --- | --- | --- |
+| VS Code extension | 0.10.x, 0.9.x | Yes |
+| | 0.8.x | Only serious ones |
+| | Before 0.8 | No |
+| `codelapse-cli` on npm | 3.0.x | Yes, not published yet |
+| | 2.x | Yes |
+| | 1.x | No |
+| `codelapse-core` on npm | 0.9.x | Only as a part of `codelapse-cli` 2.x |
 
-| Artifact | Version | Supported |
-| -------- | ------- | --------- |
-| `vscode-snapshots` (VS Code extension) | 0.9.x | Yes |
-| `vscode-snapshots` (VS Code extension) | 0.8.x | Limited support |
-| `vscode-snapshots` (VS Code extension) | < 0.8 | No |
-| `codelapse-cli` (npm package) | 2.0.x | Yes - declared in this repository; not yet published to npm |
-| `codelapse-cli` (npm package) | 1.0.1 | Yes - the latest version published to npm |
-| `codelapse-core` | ships with the extension | Yes |
+## What CodeLapse does with your data
 
-## Reporting a vulnerability
+- **Snapshots stay in your project folder**, in `.snapshots`. They are compressed, not encrypted: who can
+  read the folder can read them.
+- **A secret in a saved file is in the snapshot too.** What Git ignores is left out, such as a `.env` that
+  is in `.gitignore`. If a secret got into a snapshot, delete the snapshot and change the secret.
+- **There is no telemetry.**
+- **Only search by meaning uses the network**, and only after you enter a Gemini API key. Then the text of
+  your code goes to Google when you prepare it, and your questions when you ask them. Files that are there
+  to hold secrets by their name, such as `.env`, private keys and `credentials.json`, are never sent. A
+  password in other code is.
+- **The key** is in the secret storage of VS Code, not in a settings file.
+- **`.vscode/codelapse-connection.json`** has a key that lets programs on your computer talk to the running
+  extension. It is deleted when VS Code closes. Never commit it; if you did, reload VS Code to get a new one.
 
-We take security seriously. If you discover a security vulnerability in CodeLapse, please report it responsibly.
+## How it protects your files
 
-### How to report
+- It writes and deletes only inside the project folder. It does not follow links out of it, and refuses a
+  snapshot store with links in it.
+- A project you have cloned cannot turn on the sending of code. Only your own settings can.
+- Before a restore, work that is in no snapshot is saved. A restore that stops halfway is undone.
+- Every stored file has a checksum. `codelapse store verify` checks them all.
 
-**For security vulnerabilities, please do NOT create a public GitHub issue.**
+There are two exceptions to the first point, and both only happen when you ask for them: `codelapse
+worktree` makes and removes the folders you name, and `git install-hooks` writes into the hooks folder of
+your repository.
 
-Instead, please report security issues by:
-
-1. **Email**: Send details to the project maintainers (create a GitHub issue with minimal details and request private communication)
-2. **GitHub Security Advisory**: Use GitHub's private vulnerability reporting feature
-3. **Direct Message**: Contact maintainers directly through GitHub
-
-### What to include
-
-When reporting a security vulnerability, please include:
-
-- **Description**: Clear description of the vulnerability
-- **Impact**: Potential impact and attack scenarios
-- **Reproduction**: Step-by-step instructions to reproduce
-- **Environment**: CodeLapse version, VS Code version, OS
-- **Proof of Concept**: If applicable, include PoC code (but don't exploit it)
-
-### Response timeline
-
-- **Acknowledgment**: Within 24-48 hours
-- **Initial Assessment**: Within 1 week
-- **Status Updates**: Weekly until resolved
-- **Resolution**: Timeline depends on severity and complexity
-
-### Disclosure process
-
-1. **Private Disclosure**: Report received and acknowledged
-2. **Investigation**: We investigate and develop a fix
-3. **Coordination**: We coordinate with you on disclosure timeline
-4. **Public Disclosure**: After fix is released, we publish security advisory
-
-## Security considerations
-
-### Data handling
-
-**Local Data Storage:**
-- Snapshots are stored locally in `.snapshots` directory
-- No data is transmitted to external servers by default
-- Configuration files may contain sensitive settings
-
-**Experimental Features:**
-- Semantic search features may send code to external APIs
-- Users must explicitly enable and configure these features
-- Clear warnings are provided about data privacy implications
-
-### API key security
-
-**For Experimental Features:**
-- API keys should be stored securely
-- Never commit API keys to version control
-- Use environment variables or secure configuration
-- Regularly rotate API keys
-
-### File system access
-
-**Extension Permissions:**
-- CodeLapse requires file system access to create snapshots
-- Access is strictly limited to workspace directories using robust path traversal validation
-- No system-wide file access required
-- Symbolic links are explicitly rejected to prevent link-based path escaping
-
-### Network security
-
-**Default Behavior:**
-- No network requests in core functionality
-- All network features are opt-in
-- Clear disclosure of any external communications
-
-## Best practices for users
-
-### Secure configuration
-
-1. **API Keys**: Store API keys securely, never in code
-2. **Workspace Security**: Be cautious with sensitive codebases
-3. **Experimental Features**: Understand risks before enabling
-4. **Regular Updates**: Keep CodeLapse updated to latest version
-
-### Safe usage
-
-1. **Sensitive Code**: Avoid using experimental features with proprietary code
-2. **API Quotas**: Monitor usage of external APIs
-3. **Backup Strategy**: Don't rely solely on snapshots for critical backups
-4. **Access Control**: Secure your development environment
-
-## Security features
-
-### Built-in protections
-
-- **Local-first**: Core functionality works entirely offline
-- **Opt-in External Services**: All external integrations require explicit consent
-- **Clear Warnings**: Experimental features include security warnings
-- **Minimal Permissions**: Extension requests only necessary permissions
-- **Path Traversal Prevention**: Strict validation ensures all file operations stay within trusted directory boundaries
-- **Resource Limits**: File size constraints and available disk space checks prevent Denial of Service (DoS) attacks
-- **Artifact Quarantine**: Invalid, corrupted, or misconfigured snapshots are automatically isolated into a quarantine directory
-
-### Privacy protection
-
-- **No Telemetry**: No usage data collected by default
-- **Local Storage**: All snapshots stored locally
-- **User Control**: Users control all data sharing decisions
-
-## Security contact
-
-For security-related questions or concerns:
-
-- Create a GitHub issue with the `security` label for general questions
-- Use private reporting methods for actual vulnerabilities
-- Check our documentation for security best practices
-
-## Acknowledgments
-
-We appreciate security researchers and users who help keep CodeLapse secure by reporting vulnerabilities responsibly.
-
-## Legal
-
-This security policy is provided in good faith. We reserve the right to modify this policy at any time. By using CodeLapse, you agree to follow responsible disclosure practices when reporting security issues.
+Snapshots are on the same drive as your project. They do not replace a backup.

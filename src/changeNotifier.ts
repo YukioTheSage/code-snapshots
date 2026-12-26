@@ -4,14 +4,15 @@ import { SnapshotManager } from './snapshotManager';
 import { log, logVerbose } from './logger';
 import { getAutoSnapshotRules } from './config';
 import { pathMatchesPattern } from './utils/pathMatching';
+import { showDone } from './ui/messages';
 import { RuleScheduleStore, shouldFireRule } from './services/ruleSchedule';
 
 const NOTIFICATION_THRESHOLD_MINUTES = 15; // Configurable? For now, 15 minutes
 const CHECK_INTERVAL_MINUTES = 5; // Check every 5 minutes
 
 /**
- * Monitors file saves and snapshot events, prompting the user
- * if changes go unsnapshotted past a threshold.
+ * Watches saved files: takes the snapshots of the rules, and tells the status
+ * bar when changes have been in no snapshot for a while.
  */
 export class ChangeNotifier implements vscode.Disposable {
   private snapshotManager: SnapshotManager;
@@ -20,7 +21,6 @@ export class ChangeNotifier implements vscode.Disposable {
 
   private lastSnapshotTimestamp: number | null = null;
   private firstSaveTimestampAfterLastSnapshot: number | null = null;
-  private notificationShownSinceLastSnapshot = false;
   private notificationTimer: NodeJS.Timeout | null = null;
   private rulesCheckTimer: NodeJS.Timeout | null = null;
 
@@ -42,6 +42,9 @@ export class ChangeNotifier implements vscode.Disposable {
   constructor(
     context: vscode.ExtensionContext,
     snapshotManager: SnapshotManager,
+    /** Gets the time of the oldest change that is in no snapshot, when it is old. */
+    private readonly remind: (since: number | undefined) => void = () =>
+      undefined,
   ) {
     this.context = context;
     this.snapshotManager = snapshotManager;
@@ -76,7 +79,7 @@ export class ChangeNotifier implements vscode.Disposable {
 
     // Start periodic check timer
     this.notificationTimer = setInterval(() => {
-      this.checkAndShowNotification();
+      this.checkAndRemind();
     }, CHECK_INTERVAL_MINUTES * 60 * 1000); // Check interval
 
     this.rulesCheckTimer = setInterval(() => {
@@ -139,6 +142,7 @@ export class ChangeNotifier implements vscode.Disposable {
 
     // Process each rule
     for (const rule of rules) {
+      if (rule.enabled === false) continue;
       try {
         const lastSnapshotTime = this.ruleSchedule.get(rule.pattern);
         const minutesSinceLastSnapshot = (now - lastSnapshotTime) / (1000 * 60);
@@ -154,10 +158,7 @@ export class ChangeNotifier implements vscode.Disposable {
         // Check if enough time has passed for this rule
         if (shouldFireRule(lastSnapshotTime, rule.intervalMinutes, now)) {
           // Find files matching pattern
-          const matchingFiles = await this.findFilesMatchingRule(
-            workspaceRoot,
-            rule.pattern,
-          );
+          const matchingFiles = await this.findFilesMatchingRule(rule.pattern);
 
           if (matchingFiles.length === 0) {
             logVerbose(
@@ -200,19 +201,7 @@ export class ChangeNotifier implements vscode.Disposable {
 
             log(`Rule-based auto-snapshot taken for pattern: ${rule.pattern}`);
 
-            // Show unobtrusive notification
-            vscode.window
-              .showInformationMessage(
-                `Auto-snapshot taken for pattern: ${rule.pattern}`,
-                'View Rules',
-              )
-              .then((selection) => {
-                if (selection === 'View Rules') {
-                  vscode.commands.executeCommand(
-                    'vscode-snapshots.manageAutoSnapshotRules',
-                  );
-                }
-              });
+            showDone(`Snapshot of ${rule.pattern}`);
           } catch (error) {
             log(`Error taking rule-based auto-snapshot: ${error}`);
             // Don't show error to user to avoid disrupting their workflow
@@ -225,43 +214,22 @@ export class ChangeNotifier implements vscode.Disposable {
     }
   }
 
-  private async findFilesMatchingRule(
-    workspaceRoot: string,
-    pattern: string,
-  ): Promise<string[]> {
-    try {
-      // Use vscode API to find files matching the pattern
-      let files: vscode.Uri[];
-
-      // For patterns that look like glob patterns
-      if (
-        pattern.includes('*') ||
-        pattern.includes('?') ||
-        pattern.includes('{')
-      ) {
-        files = await vscode.workspace.findFiles(pattern, '**/node_modules/**');
-      } else {
-        // For exact file paths or directory paths
-        files = await vscode.workspace.findFiles(
-          `**/${pattern}/**`,
-          '**/node_modules/**',
-        );
-
-        // If no files found, try as a direct file path
-        if (files.length === 0) {
-          files = await vscode.workspace.findFiles(
-            `**/${pattern}`,
-            '**/node_modules/**',
-          );
-        }
+  /** The files a rule is about, without the ones that are ignored. */
+  private async findFilesMatchingRule(pattern: string): Promise<string[]> {
+    // A rule can also name a folder or a file.
+    const patterns = /[*?{]/.test(pattern)
+      ? [pattern]
+      : [`**/${pattern}/**`, `**/${pattern}`];
+    for (const candidate of patterns) {
+      const { matches } = await this.snapshotManager.ask<{ matches: string[] }>(
+        'testAutoSnapshotRule',
+        { pattern: candidate },
+      );
+      if (matches.length > 0) {
+        return matches;
       }
-
-      // Convert to relative paths
-      return files.map((file) => path.relative(workspaceRoot, file.fsPath));
-    } catch (error) {
-      log(`Error finding files for pattern ${pattern}: ${error}`);
-      return [];
     }
+    return [];
   }
 
   private updateLastSnapshotTimestamp(): void {
@@ -315,37 +283,13 @@ export class ChangeNotifier implements vscode.Disposable {
     this.checkRuleBasedAutoSnapshot(document);
   }
 
-  private checkAndShowNotification(): void {
+  private checkAndRemind(): void {
+    const since = this.firstSaveTimestampAfterLastSnapshot;
     if (
-      this.firstSaveTimestampAfterLastSnapshot &&
-      !this.notificationShownSinceLastSnapshot
+      since &&
+      Date.now() - since >= NOTIFICATION_THRESHOLD_MINUTES * 60_000
     ) {
-      const now = Date.now();
-      const minutesSinceFirstSave =
-        (now - this.firstSaveTimestampAfterLastSnapshot) / (1000 * 60);
-
-      if (minutesSinceFirstSave >= NOTIFICATION_THRESHOLD_MINUTES) {
-        log(
-          `ChangeNotifier: Threshold reached (${minutesSinceFirstSave.toFixed(
-            1,
-          )} min). Showing notification.`,
-        );
-        this.notificationShownSinceLastSnapshot = true; // Set flag to prevent repeat until next snapshot
-        // With no snapshot yet, "since your last snapshot" describes one that
-        // does not exist.
-        const message = this.lastSnapshotTimestamp
-          ? `It's been over ${NOTIFICATION_THRESHOLD_MINUTES} minutes since your last snapshot and changes were saved. Consider taking one now.`
-          : `You have changes that were saved over ${NOTIFICATION_THRESHOLD_MINUTES} minutes ago and have never been snapshotted. Consider taking your first snapshot.`;
-        vscode.window
-          .showInformationMessage(message, 'Take Snapshot')
-          .then((selection) => {
-            if (selection === 'Take Snapshot') {
-              // Execute command - assumes command is registered
-              vscode.commands.executeCommand('vscode-snapshots.takeSnapshot');
-              // Note: takeSnapshot command handler should ideally call resetNotificationState
-            }
-          });
-      }
+      this.remind(since);
     }
   }
 
@@ -388,6 +332,7 @@ export class ChangeNotifier implements vscode.Disposable {
 
     // Process each rule
     for (const rule of rules) {
+      if (rule.enabled === false) continue;
       try {
         // Check if file matches this rule's pattern using pathMatchesPattern helper
         if (this.pathMatchesPattern(relativePath, rule.pattern)) {
@@ -411,9 +356,14 @@ export class ChangeNotifier implements vscode.Disposable {
             try {
               // Find all files matching this rule's pattern
               const matchingFiles = await this.findFilesMatchingRule(
-                workspaceRoot,
                 rule.pattern,
               );
+              if (matchingFiles.length === 0) {
+                logVerbose(
+                  `Every file matching ${rule.pattern} is ignored, skipping auto-snapshot`,
+                );
+                continue;
+              }
 
               // Take a snapshot with rule information
               const outcome = await this.snapshotManager.takeSnapshot(
@@ -444,19 +394,7 @@ export class ChangeNotifier implements vscode.Disposable {
                 `Rule-based auto-snapshot taken for pattern: ${rule.pattern}`,
               );
 
-              // Show unobtrusive notification
-              vscode.window
-                .showInformationMessage(
-                  `Auto-snapshot taken for '${relativePath}' matching pattern: ${rule.pattern}`,
-                  'View Rules',
-                )
-                .then((selection) => {
-                  if (selection === 'View Rules') {
-                    vscode.commands.executeCommand(
-                      'vscode-snapshots.manageAutoSnapshotRules',
-                    );
-                  }
-                });
+              showDone(`Snapshot of ${rule.pattern}`);
             } catch (error) {
               log(`Error taking rule-based auto-snapshot: ${error}`);
               // Don't show error to user to avoid disrupting their workflow
@@ -489,7 +427,7 @@ export class ChangeNotifier implements vscode.Disposable {
   public resetNotificationState(): void {
     log('ChangeNotifier: Resetting notification state.');
     this.firstSaveTimestampAfterLastSnapshot = null;
-    this.notificationShownSinceLastSnapshot = false;
+    this.remind(undefined);
   }
 
   dispose() {

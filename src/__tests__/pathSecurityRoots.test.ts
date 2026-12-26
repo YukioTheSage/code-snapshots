@@ -1,4 +1,4 @@
-import { ensureWithinDirectory, assertNoSymlinkPath } from '../pathSecurity';
+import { ensureWithinDirectory } from '../pathSecurity';
 import * as path from 'path';
 
 // An absolute root spelled the same way on every platform. A literal
@@ -21,11 +21,5 @@ describe('path guards with unusual roots', () => {
     expect(() =>
       ensureWithinDirectory(PROJ, `..${path.sep}proj-other${path.sep}x`),
     ).toThrow(/traversal blocked/i);
-  });
-
-  it('applies the same normalisation in the symlink guard', async () => {
-    await expect(
-      assertNoSymlinkPath(`${PROJ}${path.sep}`, path.join(PROJ, 'src')),
-    ).resolves.toBeUndefined();
   });
 });

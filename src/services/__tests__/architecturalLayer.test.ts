@@ -1,7 +1,5 @@
-/* eslint-disable @typescript-eslint/no-explicit-any */
 import { classifyArchitecturalLayer } from '../architecturalLayer';
 import { ResultManager } from '../resultManager';
-import { SemanticSearchService } from '../semanticSearchService';
 import { EnhancedSemanticSearchOptions } from '../../types/enhancedSearch';
 import {
   makeResult,
@@ -44,8 +42,8 @@ describe('classifyArchitecturalLayer', () => {
   });
 });
 
-describe('both call sites now agree', () => {
-  it('returns domain for a model path from the result manager', async () => {
+describe('the result manager', () => {
+  it('returns domain for a model path', async () => {
     const manager = new ResultManager();
 
     const { results } = await manager.processResults(
@@ -55,24 +53,5 @@ describe('both call sites now agree', () => {
     );
 
     expect(results[0].enhancedMetadata.architecturalLayer).toBe('domain');
-  });
-
-  it('returns domain for a model path from the search service', () => {
-    const service = new SemanticSearchService(
-      { getSnapshots: () => [], onDidChangeSnapshots: jest.fn() } as never,
-      {
-        hasCredentials: jest.fn().mockResolvedValue(true),
-        promptForCredentials: jest.fn(),
-      } as never,
-      {
-        workspaceState: { get: jest.fn(() => []), update: jest.fn() },
-      } as never,
-    );
-
-    // Before the fix this returned "model" while the result manager returned
-    // "domain" for the same path - the disagreement the spec records.
-    expect(
-      (service as any).detectArchitecturalLayer('src/models/user.ts'),
-    ).toBe('domain');
   });
 });

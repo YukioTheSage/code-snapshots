@@ -1,0 +1,487 @@
+@import './base.css';
+
+:root {
+  /* Where the line of time is. */
+  --rail: 20px;
+}
+
+/* ---- Saving a snapshot ---- */
+
+.composer {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px var(--side) 10px;
+}
+
+.pending {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pending-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.pending-toggle {
+  display: flex;
+  flex: 1;
+  gap: 2px;
+  align-items: center;
+  min-width: 0;
+  height: 22px;
+  padding: 0;
+  overflow: hidden;
+  color: inherit;
+  white-space: nowrap;
+  background: none;
+  border: none;
+}
+
+.pending-toggle span:last-child {
+  overflow: hidden;
+  color: var(--quiet);
+  text-overflow: ellipsis;
+  white-space: pre;
+}
+
+.pending-files {
+  max-height: 30vh;
+  margin: 0 calc(-1 * var(--side));
+  overflow-y: auto;
+}
+
+.pending-none,
+.unsaved {
+  display: flex;
+  gap: 5px;
+  align-items: center;
+  min-height: 22px;
+}
+
+.unsaved .codicon.codicon-circle-filled {
+  width: 16px;
+  font-size: 8px;
+  text-align: center;
+}
+
+/* ---- The filter ---- */
+
+.filter {
+  flex: none;
+  padding: 10px var(--side) 8px;
+  border-top: 1px solid var(--vscode-sideBarSectionHeader-border, var(--line));
+}
+
+.filter-more {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  align-items: center;
+}
+
+.filter-more:not(:empty) {
+  padding-top: 6px;
+}
+
+/* ---- The snapshots ---- */
+
+.scroller {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+  /* What is scrolled to must not end up below the name of the group. */
+  scroll-padding-top: 26px;
+}
+
+.group {
+  position: sticky;
+  z-index: 2;
+  top: 0;
+  display: flex;
+  gap: 4px;
+  align-items: center;
+  height: 26px;
+  padding: 0 var(--side);
+  font-weight: 600;
+  background: var(--back);
+  cursor: pointer;
+}
+
+.group:hover {
+  background: linear-gradient(var(--hover), var(--hover)), var(--back);
+}
+
+.group-count {
+  color: var(--quiet);
+  font-weight: normal;
+}
+
+.snapshot {
+  position: relative;
+  display: flex;
+  min-height: 46px;
+  padding: 5px var(--side) 5px 0;
+  cursor: pointer;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 46px;
+}
+
+.snapshot.short {
+  min-height: 28px;
+  padding-block: 4px;
+  contain-intrinsic-size: auto 28px;
+}
+
+.snapshot:hover {
+  background: var(--hover);
+}
+
+.snapshot[aria-selected='true'] {
+  color: var(--vscode-list-inactiveSelectionForeground, inherit);
+  background: var(--vscode-list-inactiveSelectionBackground);
+}
+
+.tree:focus-within .snapshot[aria-selected='true'] {
+  outline: 1px solid var(--vscode-contrastActiveBorder, transparent);
+  outline-offset: -1px;
+}
+
+.snapshot:focus-visible,
+.tree:focus-within .snapshot[aria-selected='true']:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+}
+
+.snapshot.revealed {
+  animation: revealed 1.2s ease-out;
+}
+
+@keyframes revealed {
+  from {
+    background: color-mix(in srgb, var(--here) 35%, transparent);
+  }
+}
+
+/* A line goes through all snapshots of a day, with a mark for each. */
+.rail {
+  position: relative;
+  flex: none;
+  width: calc(var(--rail) * 2 - 4px);
+}
+
+.rail::before,
+.details::before {
+  position: absolute;
+  top: -6px;
+  bottom: -6px;
+  left: var(--rail);
+  width: 1px;
+  background: var(--line);
+  content: '';
+}
+
+.group + .snapshot .rail::before {
+  top: 10px;
+}
+
+.node {
+  position: absolute;
+  top: 10px;
+  left: calc(var(--rail) + 0.5px);
+  transform: translate(-50%, -50%);
+}
+
+.node.dot {
+  width: 9px;
+  height: 9px;
+  background: var(--back);
+  border: 1.5px solid var(--quiet);
+  border-radius: 50%;
+}
+
+.node.codicon[class*='codicon-'] {
+  color: var(--quiet);
+  font-size: 12px;
+  background: var(--back);
+  border-radius: 50%;
+}
+
+.node.favorite.codicon[class*='codicon-'] {
+  color: var(--vscode-charts-yellow);
+  font-size: 14px;
+}
+
+.current .node.dot {
+  width: 11px;
+  height: 11px;
+  background: var(--here);
+  border-color: var(--here);
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--here) 30%, transparent);
+}
+
+.current .node.codicon[class*='codicon-'] {
+  box-shadow: 0 0 0 2px var(--back), 0 0 0 4px var(--here);
+}
+
+.text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.first-line {
+  display: flex;
+  gap: 8px;
+  align-items: baseline;
+}
+
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.first-line .name {
+  flex: 1;
+}
+
+.current .first-line .name {
+  font-weight: 600;
+}
+
+.time {
+  flex: none;
+  color: var(--quiet);
+  font-size: 0.9em;
+  font-variant-numeric: tabular-nums;
+}
+
+.second-line {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  height: 18px;
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.automatic .name {
+  color: var(--quiet);
+}
+
+.short .second-line {
+  display: none;
+}
+
+.current-pill {
+  color: var(--here);
+  font-weight: 600;
+}
+
+.damaged-pill {
+  color: var(--vscode-list-warningForeground);
+}
+
+.tag {
+  flex-shrink: 1;
+  min-width: 24px;
+}
+
+.size {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  color: var(--quiet);
+  font-size: 0.9em;
+}
+
+.bar {
+  display: inline-flex;
+  gap: 1.5px;
+}
+
+.bar i {
+  width: 6px;
+  height: 6px;
+  border-radius: 1.5px;
+}
+
+.bar .added {
+  background: var(--added);
+}
+
+.bar .modified {
+  background: var(--modified);
+}
+
+.bar .deleted {
+  background: var(--deleted);
+}
+
+.bar .none {
+  background: color-mix(in srgb, var(--quiet) 28%, transparent);
+}
+
+/* The buttons take the place of the time, so they never cover the name. */
+.actions {
+  display: none;
+  flex: none;
+  gap: 1px;
+  align-items: center;
+}
+
+.snapshot .actions {
+  position: absolute;
+  top: 3px;
+  right: calc(var(--side) - 4px);
+}
+
+.snapshot:hover .actions,
+.snapshot:focus-visible .actions,
+.file:hover .actions,
+.file:focus-visible .actions {
+  display: flex;
+}
+
+.snapshot:hover .first-line,
+.snapshot:focus-visible .first-line {
+  padding-right: 66px;
+}
+
+.snapshot:hover .time,
+.snapshot:focus-visible .time,
+.file:hover .actions + .lines,
+.file:has(.actions):hover .lines,
+.file:has(.actions):focus-visible .lines {
+  display: none;
+}
+
+/* In a narrow sidebar the name needs the room. The time is in its hover text. */
+@media (max-width: 239px) {
+  .snapshot .time {
+    display: none;
+  }
+}
+
+/* ---- The files of a snapshot ---- */
+
+.details {
+  position: relative;
+  padding-bottom: 6px;
+}
+
+.details .file,
+.details .fact,
+.details .message,
+.details .link {
+  padding-left: calc(var(--rail) * 2 - 4px);
+}
+
+.details .link {
+  height: 24px;
+}
+
+.file {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  height: 22px;
+  padding: 0 var(--side);
+  cursor: pointer;
+}
+
+.file:hover {
+  background: var(--hover);
+}
+
+.letter {
+  flex: none;
+  width: 11px;
+  font-weight: 600;
+  font-size: 0.85em;
+  text-align: center;
+}
+
+.file .name {
+  flex: 0 1 auto;
+}
+
+.folder {
+  flex: 1 1000 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--quiet);
+  font-size: 0.9em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.file.added .letter,
+.plus {
+  color: var(--added);
+}
+
+.file.modified .letter {
+  color: var(--modified);
+}
+
+.file.deleted .letter,
+.minus {
+  color: var(--deleted);
+}
+
+.file.deleted .name {
+  text-decoration: line-through;
+}
+
+.lines {
+  display: inline-flex;
+  flex: none;
+  gap: 5px;
+  font-size: 0.85em;
+  font-variant-numeric: tabular-nums;
+}
+
+.fact,
+.message {
+  display: flex;
+  gap: 6px;
+  padding-block: 2px;
+  padding-right: var(--side);
+  color: var(--quiet);
+  overflow-wrap: anywhere;
+}
+
+.fact span:last-child {
+  min-width: 0;
+  white-space: pre-line;
+  user-select: text;
+}
+
+.fact .codicon[class*='codicon-'],
+.message .codicon[class*='codicon-'] {
+  font-size: 14px;
+  line-height: 1.4;
+}
+
+.pending .message {
+  padding-left: var(--side);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .snapshot.revealed {
+    animation: none;
+  }
+}
+
+.vscode-reduce-motion .snapshot.revealed {
+  animation: none;
+}
