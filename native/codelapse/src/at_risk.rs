@@ -32,7 +32,7 @@ const NODE_MARKS: [&str; 4] = [
     ".modules.yaml",
 ];
 /// Tools keep caches in node_modules, which change without anybody's work.
-const NODE_CACHES: [&str; 3] = [".cache", ".vite", ".vite-temp"];
+pub const NODE_CACHES: [&str; 3] = [".cache", ".vite", ".vite-temp"];
 
 /// What the folder is compared with.
 #[derive(Default)]

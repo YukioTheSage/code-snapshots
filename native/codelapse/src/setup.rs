@@ -6,6 +6,7 @@
 
 use crate::fs::{self, Mode};
 use crate::git::{self, PLACE};
+use crate::packages::{Given, Instead, is_npm_same, npm_install};
 use crate::path::{base_name, join, parent};
 use crate::util::home;
 use crate::worktree::real_path;
@@ -216,7 +217,8 @@ pub fn state(notes: &str) -> Option<String> {
 }
 
 /// Runs the command, and says how it went. A failure is no error: the folder can be used.
-pub fn run(place: &Place, command: &str) -> Result<Value> {
+/// given is what was copied into the folder, and from which one. An installation that has nothing to do is then left out.
+pub fn run(place: &Place, command: &str, given: Option<(&Given, &str)>) -> Result<Value> {
     let Some(_lock) = lock(place.notes)? else {
         bail!("A setup command is running in {} already", place.folder);
     };
@@ -229,10 +231,51 @@ pub fn run(place: &Place, command: &str) -> Result<Value> {
     let started = Instant::now();
     let is_watched = std::io::stdin().is_terminal() && std::io::stderr().is_terminal();
     let log = join(place.notes, LOG);
-    let ended = start(place, command, is_watched, &log).and_then(|child| {
-        wait(child, (!is_watched).then(limit)).context("Cannot wait for the setup command")
-    });
+    let mut has_log = false;
+    let mut run = |line: &str| {
+        // All of them together have the time that one has.
+        let left = (!is_watched).then(|| limit().saturating_sub(started.elapsed()));
+        let child = start(
+            place,
+            line,
+            is_watched,
+            &log,
+            std::mem::replace(&mut has_log, true),
+        );
+        child.and_then(|child| wait(child, left).context("Cannot wait for the setup command"))
+    };
     let mut answer = json!({ "command": command, "ok": false });
+    let mut install = None;
+    let ended = match given.and_then(|(given, from)| {
+        let first = npm_install(command)?;
+        Some((first, given.npm_state(from, place.folder)?, from))
+    }) {
+        None => run(command),
+        Some((first, state, from)) => {
+            let instead = first.instead(&state);
+            let is_done = match &instead {
+                None => false,
+                Some(Instead::Nothing) => true,
+                Some(Instead::Run(line)) => {
+                    let is_ok = matches!(run(line), Ok(Ended::By(status)) if status.success());
+                    is_ok && is_npm_same(from, place.folder) == Some(true)
+                }
+            };
+            install = Some(match instead {
+                Some(Instead::Nothing) => "none",
+                Some(_) if is_done => "difference",
+                _ => "all",
+            });
+            match first.rest {
+                Some(rest) if is_done => run(rest),
+                None if is_done => Ok(Ended::By(Default::default())),
+                _ => run(command),
+            }
+        }
+    };
+    if let Some(install) = install {
+        answer["installed"] = install.into();
+    }
     match ended {
         Ok(Ended::By(status)) => {
             answer["ok"] = status.success().into();
@@ -243,7 +286,7 @@ pub fn run(place: &Place, command: &str) -> Result<Value> {
     }
     answer["seconds"] = ((started.elapsed().as_secs_f64() * 10.0).round() / 10.0).into();
     let is_ok = answer["ok"] == true;
-    if !is_watched {
+    if !is_watched && has_log {
         answer["log"] = crate::path::shown(&log).into();
         if !is_ok {
             answer["output"] = last_lines(&log).into();
@@ -277,7 +320,7 @@ fn limit() -> Duration {
     seconds.map_or(LIMIT, Duration::from_secs)
 }
 
-fn start(place: &Place, line: &str, is_watched: bool, log: &str) -> Result<Child> {
+fn start(place: &Place, line: &str, is_watched: bool, log: &str, go_on: bool) -> Result<Child> {
     let mut command = shell(line);
     for name in PLACE {
         command.env_remove(name);
@@ -296,7 +339,13 @@ fn start(place: &Place, line: &str, is_watched: bool, log: &str) -> Result<Child
         command.stdout(screen()?).stderr(screen()?);
     } else {
         // Not a pipe: a server that it starts would keep that open.
-        let file = File::create(log).with_context(|| format!("Cannot write {log}"))?;
+        let mut options = OpenOptions::new();
+        let options = match go_on {
+            true => options.append(true),
+            false => options.write(true).truncate(true),
+        };
+        let file = options.create(true).open(log);
+        let file = file.with_context(|| format!("Cannot write {log}"))?;
         command.stdout(file.try_clone()?).stderr(file);
         fs::detach(&mut command);
     }

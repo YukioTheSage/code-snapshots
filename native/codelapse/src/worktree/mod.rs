@@ -23,6 +23,7 @@ use crate::engine::ignore::Rules;
 use crate::fs::{self, StatKind};
 use crate::git::{self, Git, Repository, check_branch_name, git, is_commit, read_ref};
 use crate::json;
+use crate::packages::{self, Given, Packages};
 use crate::path::{base_name, from_system, inside, is_full, is_safe, is_under, join, parent};
 use crate::settings;
 use crate::setup::{self, Note};
@@ -212,6 +213,8 @@ pub struct Wish<'a> {
     pub detach: bool,
     /// Paths that git does not track, to have in the worktree as well.
     pub include: Vec<String>,
+    /// Installed packages come along as well.
+    pub packages: bool,
 }
 
 pub struct Added {
@@ -222,6 +225,7 @@ pub struct Added {
     pub from_spare: bool,
     /// The paths that were included.
     pub included: Vec<String>,
+    pub packages: Given,
     /// The first of those that are for it.
     pub port: Option<u16>,
     /// What the user should know, although the worktree can be used.
@@ -247,7 +251,26 @@ pub fn add(repo: &Repo, wish: &Wish) -> Result<Added> {
         add_include(&mut include, path);
     }
     add_listed(repo, &mut include)?;
+    std::thread::scope(|scope| {
+        // Git registers the worktree meanwhile.
+        let packages = scope.spawn(|| match wish.packages {
+            true => Packages::look(&repo.top, &package_folders(repo, &include), &wish.path),
+            false => Packages::default(),
+        });
+        add_with(repo, wish, &start, &include, || {
+            let looked = packages.join();
+            looked.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+    })
+}
 
+fn add_with(
+    repo: &Repo,
+    wish: &Wish,
+    start: &Start,
+    include: &[String],
+    packages: impl FnOnce() -> Packages,
+) -> Result<Added> {
     let lock = repo.lock_worktrees()?;
     // Another command may have made it while this one waited.
     check_free(&wish.path)?;
@@ -255,7 +278,7 @@ pub fn add(repo: &Repo, wish: &Wish) -> Result<Added> {
     let settings = Settings::ask(repo);
     // Asked now, because git answers while the worktree is registered.
     let source = spare.is_none().then(|| Source::ask(repo, &start.commit));
-    let admin = match register(repo, wish, &start) {
+    let admin = match register(repo, wish, start) {
         Ok(admin) => admin,
         Err(err) => {
             if let Some(spare) = spare {
@@ -277,9 +300,11 @@ pub fn add(repo: &Repo, wish: &Wish) -> Result<Added> {
         } else {
             commit
         };
-        let extras = look_at_all(&repo.top, &include, &path)?;
+        let extras = look_at_all(&repo.top, include, &path)?;
+        let packages = packages();
         let used = match &spare {
             Some(spare) if spare.has_rules(&settings.rules(repo)) => {
+                let extras: Vec<&Extra> = extras.iter().chain(packages.extras()).collect();
                 spare.move_to(repo, &path, &admin, &extras)?
             }
             Some(spare) => {
@@ -310,9 +335,20 @@ pub fn add(repo: &Repo, wish: &Wish) -> Result<Added> {
             .collect();
         let mut warnings = copy_extras(&repo.top, &path, &missing)?;
         for extra in &extras {
-            files::move_links(&repo.top, &path, &extra.links)?;
+            files::move_links(&repo.top, &path, &path, &extra.links)?;
         }
         warnings.extend(python_warning(&extras));
+        let target = packages::Target {
+            to: &path,
+            stage: None,
+            has: &has,
+            drop: &|path| spare::throw_away(repo, path),
+        };
+        let mut packages = packages::give(&repo.top, packages, &target)?;
+        if warnings.is_empty() {
+            packages.note_named(&repo.top, &path, &extras);
+        }
+        warnings.append(&mut packages.warnings);
         Note::complete(port, &admin);
         crash_point();
         // Only now does it count as a worktree like any other.
@@ -327,13 +363,14 @@ pub fn add(repo: &Repo, wish: &Wish) -> Result<Added> {
             commit,
             from_spare,
             included: extras.into_iter().map(|extra| extra.path).collect(),
+            packages,
             port,
             warnings,
         })
     })();
     drop(lock);
     if filled.is_err() {
-        take_back(repo, wish, &start);
+        take_back(repo, wish, start);
     }
     filled
 }
@@ -786,11 +823,38 @@ fn add_listed(repo: &Repo, include: &mut Vec<String>) -> Result<()> {
     Ok(())
 }
 
+/// The folders with packages that come along without being named: those next to a
+/// package.json of git, if git ignores them.
+fn package_folders(repo: &Repo, include: &[String]) -> Vec<String> {
+    let index = index::Index::read(&join(&repo.git_dir, "index"));
+    let mut folders = match index {
+        Some(index) => {
+            let paths = index.entries.iter().map(|entry| index.path(entry));
+            packages::beside(&repo.top, paths)
+        }
+        None => {
+            let names = repo.git(&["ls-files", "-z"]).run().unwrap_or_default();
+            packages::beside(&repo.top, names.split('\0'))
+        }
+    };
+    packages::not_in(&mut folders, include);
+    if folders.is_empty() {
+        return folders;
+    }
+    let names = folders.join("\0") + "\0";
+    let args = ["check-ignore", "-z", "--stdin"];
+    // It ends with an error when none of them is ignored.
+    let answer = repo.git(&args).input(names).run().unwrap_or_default();
+    let ignored: std::collections::HashSet<&str> = answer.split('\0').collect();
+    folders.retain(|folder| ignored.contains(&folder[..]));
+    folders
+}
+
 pub fn look_at_all(top: &str, include: &[String], except: &str) -> Result<Vec<Extra>> {
     start_threads();
     let found = include
         .iter()
-        .map(|path| files::look(top, path, except))
+        .map(|path| files::look(top, path, except, &[]))
         .collect::<Result<Vec<_>>>()?;
     Ok(found.into_iter().flatten().collect())
 }

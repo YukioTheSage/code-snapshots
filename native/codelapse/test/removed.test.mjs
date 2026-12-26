@@ -129,7 +129,9 @@ check('only what surely comes back is deleted from what is kept', (w) => {
   left.push('packages/x/node_modules/c/index.js');
   assert.deepEqual(names(keptFiles(w)), left);
   const back = w.wt('restore');
-  assert.deepEqual(back.missing, ['node_modules', 'target']);
+  // Only what somebody added is left in the one in the middle.
+  const missing = ['node_modules', 'packages/x/node_modules', 'target'];
+  assert.deepEqual(back.missing, missing);
   assert.match(back.message, /Install or build again/);
   assert.equal(w.gitIn(w.at('new'), 'status', '--porcelain'), '');
 });

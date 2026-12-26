@@ -25,6 +25,7 @@ use super::files::Extra;
 use super::{Place, Repo, Source, copy_extras, look_at_all};
 use crate::aside::names;
 use crate::fs::{self, Mode, Sync};
+use crate::packages::Packages;
 use crate::path::{join, parent};
 use crate::util::{crash_point, random_hex, run_later, warn};
 use anyhow::{Context, Result, bail};
@@ -40,6 +41,14 @@ pub struct Settings {
     pub include: Vec<String>,
     /// The worktree they are copied from.
     pub source: String,
+    /// Installed packages come along as well.
+    #[serde(default = "yes")]
+    pub packages: bool,
+}
+
+/// What settings of older versions mean.
+fn yes() -> bool {
+    true
 }
 
 #[derive(Serialize, Deserialize, Default)]
@@ -178,7 +187,7 @@ impl Spare {
         repo: &Repo,
         path: &str,
         admin: &str,
-        extras: &[Extra],
+        extras: &[&Extra],
     ) -> Result<Option<Used>> {
         let files = join(&self.dir, "files");
         let mut has = Vec::new();
@@ -186,7 +195,7 @@ impl Spare {
             // It is only right if nothing was installed or built since.
             let is_same =
                 |extra: &&Extra| extra.path == included.path && extra.print == included.print;
-            if extras.iter().any(|extra| is_same(&extra)) {
+            if extras.iter().any(is_same) {
                 has.push(included.path.clone());
             } else {
                 throw_away(repo, &join(&files, &included.path))?;
@@ -243,7 +252,7 @@ fn swap(files: &str, path: &str) -> Result<bool> {
 // ---- Making them ----
 
 /// Keeps this many ready from now on. With 0 there are none any more.
-pub fn prepare(repo: &Repo, count: usize, include: Vec<String>) -> Result<usize> {
+pub fn prepare(repo: &Repo, count: usize, include: Vec<String>, packages: bool) -> Result<usize> {
     if count > MOST {
         bail!("At most {MOST} spare worktrees can be kept ready");
     }
@@ -267,6 +276,7 @@ pub fn prepare(repo: &Repo, count: usize, include: Vec<String>) -> Result<usize>
                 count,
                 include,
                 source,
+                packages,
             },
         )?;
     }
@@ -350,7 +360,8 @@ fn fill_up(repo: &Repo) -> Result<()> {
         })?;
     // What was installed or committed since shows here.
     let commit = source.head()?;
-    let extras = extras_of(&source, &settings)?;
+    let (own, packages) = extras_of(&source, &settings)?;
+    let extras: Vec<&Extra> = own.iter().chain(packages.extras()).collect();
     let rules = super::Settings::ask(&source).answer().rules(&source);
     for name in names(&spares(repo)) {
         let dir = join(&spares(repo), &name);
@@ -377,10 +388,15 @@ fn fill_up(repo: &Repo) -> Result<()> {
     Ok(())
 }
 
-fn extras_of(source: &Repo, settings: &Settings) -> Result<Vec<Extra>> {
+fn extras_of(source: &Repo, settings: &Settings) -> Result<(Vec<Extra>, Packages)> {
     let mut include = source.usable(settings.include.clone())?;
     super::add_listed(source, &mut include)?;
-    look_at_all(&source.top, &include, "")
+    let folders = match settings.packages {
+        true => super::package_folders(source, &include),
+        false => Vec::new(),
+    };
+    let packages = Packages::look(&source.top, &folders, "");
+    Ok((look_at_all(&source.top, &include, "")?, packages))
 }
 
 fn build(repo: &Repo, source: &Repo, commit: &str, settings: &Settings) -> Result<()> {
@@ -395,14 +411,16 @@ fn build(repo: &Repo, source: &Repo, commit: &str, settings: &Settings) -> Resul
             place.write_missing(commit)?;
         }
         crash_point();
-        let extras = extras_of(source, settings)?;
+        let (extras, packages) = extras_of(source, settings)?;
+        packages.copy(&source.top, &files)?;
         let problems = copy_extras(&source.top, &files, &extras.iter().collect::<Vec<_>>())?;
         if let Some(problem) = problems.first() {
             bail!("{problem}");
         }
-        let include = extras.into_iter().map(|extra| Included {
-            path: extra.path,
-            print: extra.print,
+        let include = extras.iter().chain(packages.extras());
+        let include = include.map(|extra| Included {
+            path: extra.path.clone(),
+            print: extra.print.clone(),
         });
         let info = Info {
             commit: commit.to_owned(),

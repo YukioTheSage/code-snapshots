@@ -1,8 +1,9 @@
 //! Copies folders on several threads.
 
+use super::real_path;
 use crate::fs::{self, Expected, FolderPair, GitStat, Mode, Stat, StatKind};
 use crate::git::is_linked_worktree;
-use crate::path::{base_name, is_under, join, parent};
+use crate::path::{base_name, is_full, is_under, join, parent};
 use crate::util::start_threads;
 use anyhow::{Context, Result};
 use compact_str::CompactString;
@@ -38,11 +39,48 @@ pub struct File {
 pub struct Folder {
     files: Vec<File>,
     folders: BTreeMap<CompactString, Folder>,
-    /// The permissions, if the copy must have the same.
-    mode: Option<u32>,
+    /// What it was like, if the copy must have the same permissions.
+    seen: Option<Stat>,
 }
 
 impl Folder {
+    pub fn folders(&self) -> impl Iterator<Item = (&str, &Folder)> {
+        self.folders
+            .iter()
+            .map(|(name, inside)| (&name[..], inside))
+    }
+
+    pub fn has_file(&self, name: &str) -> bool {
+        self.files.iter().any(|file| file.name == name)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.files.is_empty() && self.folders.is_empty()
+    }
+
+    /// Takes the files with these names out of the folder at a path.
+    pub fn split_off(&mut self, path: &str, names: &[&str]) -> Folder {
+        let mut taken = Folder::default();
+        let from = self.inside(path);
+        let (some, rest) = std::mem::take(&mut from.files)
+            .into_iter()
+            .partition(|file| names.contains(&&file.name[..]));
+        from.files = rest;
+        taken.inside(path).files = some;
+        taken
+    }
+
+    /// Whether there is a file, link or folder at a path.
+    pub fn has(&self, path: &str) -> bool {
+        self.find(path).is_some()
+            || (self.find(parent(path))).is_some_and(|folder| folder.has_file(base_name(path)))
+    }
+
+    pub fn find(&self, path: &str) -> Option<&Folder> {
+        path.split('/')
+            .try_fold(self, |folder, part| folder.folders.get(part))
+    }
+
     /// The folder at a path inside this one, which is added if needed.
     fn inside(&mut self, path: &str) -> &mut Folder {
         let parts = path.split('/').filter(|part| !part.is_empty());
@@ -128,12 +166,16 @@ pub struct Extra {
     pub links: Vec<String>,
     /// It holds a Python environment, which knows the folder it was made in.
     pub has_python: bool,
+    /// Files that say that all is there, and so are to be copied last.
+    pub last: Folder,
 }
 
 struct Walk<'a> {
     top: &'a str,
     /// Never copied: the new worktree itself.
     except: &'a str,
+    /// Names of folders in node_modules that are left out.
+    leave_out: &'a [&'a str],
 }
 
 /// What was found in one folder.
@@ -146,13 +188,17 @@ struct Found {
 }
 
 /// Looks at a path in the worktree at top. None if there is nothing.
-pub fn look(top: &str, path: &str, except: &str) -> Result<Option<Extra>> {
+pub fn look(top: &str, path: &str, except: &str, leave_out: &[&str]) -> Result<Option<Extra>> {
     let full = join(top, path);
     let stat = match fs::lstat(&full) {
         Err(fs::Error::NotFound) => return Ok(None),
         other => other.with_context(|| format!("Cannot look at {path}"))?,
     };
-    let walk = Walk { top, except };
+    let walk = Walk {
+        top,
+        except,
+        leave_out,
+    };
     let name = CompactString::from(base_name(path));
     let mut what = Folder::default();
     let above = what.inside(parent(path));
@@ -178,6 +224,7 @@ pub fn look(top: &str, path: &str, except: &str) -> Result<Option<Extra>> {
         print: format!("{:032x}", found.print),
         links: found.links,
         has_python: found.has_python,
+        last: Folder::default(),
     }))
 }
 
@@ -185,7 +232,10 @@ impl Walk<'_> {
     /// None for what stays where it is: snapshots, and other worktrees.
     fn folder(&self, path: &str, stat: Stat) -> Result<Option<Found>> {
         let full = join(self.top, path);
-        if base_name(path) == ".snapshots" || full == self.except {
+        let is_left_out = || {
+            self.leave_out.contains(&base_name(path)) && base_name(parent(path)) == "node_modules"
+        };
+        if base_name(path) == ".snapshots" || full == self.except || is_left_out() {
             return Ok(None);
         }
         let mut entries = fs::list(&full)?;
@@ -195,7 +245,9 @@ impl Walk<'_> {
             return Ok(None);
         }
         let mut found = Found::default();
-        found.what.mode = Some(stat.mode);
+        // Windows can be late with telling the folder above of a change.
+        let is_late = cfg!(windows) && !self.leave_out.is_empty();
+        found.what.seen = Some(if is_late { fs::lstat(&full)? } else { stat });
         let mut print = Xxh3::new();
         let mut inside = Vec::new();
         for entry in entries {
@@ -244,14 +296,14 @@ impl Walk<'_> {
     ) -> Result<()> {
         match stat.kind {
             StatKind::File => {}
-            StatKind::Link if cfg!(windows) => {
-                anyhow::bail!("{path} is a link, and those cannot be copied on Windows")
-            }
             StatKind::Link => {
-                let target = fs::read_link(&join(self.top, path))?;
-                let is_inside = std::str::from_utf8(&target)
-                    .is_ok_and(|target| target.starts_with('/') && is_under(target, self.top));
-                if is_inside {
+                let target = match fs::read_folder_link(&join(self.top, path)) {
+                    Err(_) if cfg!(windows) => anyhow::bail!(
+                        "{path} is a link to a file, and those cannot be copied on Windows"
+                    ),
+                    other => other?,
+                };
+                if std::str::from_utf8(&target).is_ok_and(|to| inside(to, self.top).is_some()) {
                     found.links.push(path.to_owned());
                 }
             }
@@ -271,6 +323,21 @@ impl Walk<'_> {
         });
         Ok(())
     }
+}
+
+/// Whether nothing was added to or taken out of the folders since they were looked at.
+/// Files that changed meanwhile are not copied, so that is known already.
+pub fn is_as_seen(top: &str, folder: &Folder) -> bool {
+    let is_same = |seen: &Stat| {
+        let now = fs::lstat(top);
+        now.is_ok_and(|now| now.same_state(seen) && now.ctime == seen.ctime)
+    };
+    let inside: Vec<_> = folder.folders.iter().collect();
+    folder.seen.as_ref().is_none_or(is_same)
+        && inside
+            .par_iter()
+            .with_min_len(4)
+            .all(|(name, child)| is_as_seen(&join(top, name), child))
 }
 
 #[derive(Default)]
@@ -339,7 +406,7 @@ fn add(copied: &Mutex<Copied>, found: Copied) {
 
 /// Git writes the tracked ones that are missing, so only others count.
 fn add_failed(folder: &Folder, path: &str, reason: &str, copied: &Mutex<Copied>) {
-    if folder.mode.is_some() {
+    if folder.seen.is_some() {
         let failed = vec![(path.to_owned(), reason.to_owned())];
         add(
             copied,
@@ -388,29 +455,89 @@ fn set_modes(folder: &Folder, full: &str) {
     for (name, child) in &folder.folders {
         set_modes(child, &join(full, name));
     }
-    if let Some(mode) = folder.mode
-        && fs::lstat(full).is_ok_and(|stat| stat.is_dir() && stat.mode != mode)
+    if let Some(seen) = folder.seen
+        && fs::lstat(full).is_ok_and(|stat| stat.is_dir() && stat.mode != seen.mode)
     {
-        let _ = fs::set_mode(full, mode);
+        let _ = fs::set_mode(full, seen.mode);
     }
 }
 
+/// Where a full path leads to inside a folder, beginning with "/". On Windows the same
+/// place can have several names, and a link that is not found out would lead from the
+/// new folder into the old one.
+fn inside(target: &str, folder: &str) -> Option<String> {
+    if !is_full(target) {
+        return None;
+    }
+    let rest = |target: &str, folder: &str| {
+        is_under(target, folder).then(|| target[folder.len()..].to_owned())
+    };
+    rest(target, folder).or_else(|| {
+        if !cfg!(windows) {
+            return None;
+        }
+        rest(&real_path(target).ok()?, &real_path(folder).ok()?)
+    })
+}
+
 /// Points links that named a place in one worktree to the same one in another.
-pub fn move_links(from: &str, to: &str, links: &[String]) -> Result<()> {
+/// They are in at for now, and work once they are in to.
+pub fn move_links(from: &str, at: &str, to: &str, links: &[String]) -> Result<()> {
     for path in links {
-        let link = join(to, path);
-        let Ok(target) = fs::read_link(&link).map(String::from_utf8) else {
+        let link = join(at, path);
+        let Ok(target) = fs::read_folder_link(&link).map(String::from_utf8) else {
             continue;
         };
-        let Some(rest) = target
-            .ok()
-            .and_then(|target| is_under(&target, from).then(|| target[from.len()..].to_owned()))
-        else {
+        let Some(rest) = target.ok().and_then(|target| inside(&target, from)) else {
             continue;
         };
-        fs::remove(&link)
-            .and_then(|()| fs::make_link(&link, [to, &rest].concat().as_bytes()))
+        fs::remove_folder_link(&link)
+            .and_then(|()| fs::make_folder_link(&link, [to, &rest].concat().as_bytes()))
             .with_context(|| format!("Cannot change the link {path}"))?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What fs says about links is only used here on Windows, so this goes through all
+    /// of it: finding them, copying them, and leading them to another place.
+    #[test]
+    fn links_to_folders_are_copied_and_led_to_the_new_place() {
+        let temp = std::env::temp_dir().join(format!("codelapse-links-{}", std::process::id()));
+        let base = crate::path::from_system(temp.to_str().unwrap());
+        fs::make_dirs(&base).unwrap();
+        let base = real_path(&base).unwrap();
+        let (old, new) = (join(&base, "old"), join(&base, "new"));
+        for folder in ["old/part", "old/node_modules/a", "other", "new"] {
+            fs::make_dirs(&join(&base, folder)).unwrap();
+        }
+        std::fs::write(join(&old, "part/x.txt"), "old").unwrap();
+        for (name, target) in [("in", "old/part"), ("out", "other"), ("gone", "old/none")] {
+            let link = join(&old, &format!("node_modules/{name}"));
+            fs::make_folder_link(&link, join(&base, target).as_bytes()).unwrap();
+        }
+        let extra = look(&old, "node_modules", "", &[]).unwrap().unwrap();
+        assert_eq!(extra.links.len(), 2);
+        let copied = copy(&old, &new, &[&extra.what]).unwrap();
+        assert!(copied.failed.is_empty(), "{:?}", copied.failed);
+        move_links(&old, &new, &new, &extra.links).unwrap();
+        let leads_to = |name: &str| {
+            let link = join(&new, &format!("node_modules/{name}"));
+            String::from_utf8(fs::read_folder_link(&link).unwrap()).unwrap()
+        };
+        assert_eq!(leads_to("in"), join(&new, "part"));
+        assert_eq!(leads_to("gone"), join(&new, "none"));
+        assert_eq!(leads_to("out"), join(&base, "other"));
+        fs::make_dirs(&join(&new, "part")).unwrap();
+        std::fs::write(join(&new, "node_modules/in/x.txt"), "new").unwrap();
+        assert_eq!(fs::read_text(&join(&old, "part/x.txt")), "old");
+        assert_eq!(fs::read_text(&join(&new, "part/x.txt")), "new");
+        // Only the links go, and nothing that they lead to.
+        fs::remove_tree(&join(&new, "node_modules")).unwrap();
+        assert!(fs::exists(&join(&new, "part/x.txt")));
+        fs::remove_tree(&base).unwrap();
+    }
 }

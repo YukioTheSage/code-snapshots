@@ -53,6 +53,7 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `removed-copy.test.mjs` | The same for copies, and `.worktreeinclude` in both               |
 | `stopped.test.mjs`      | Stopping at any moment of removing and bringing back              |
 | `setup.test.mjs`        | Ports, and the command for new worktrees and copies               |
+| `packages.test.mjs`     | Installed packages in new worktrees and copies, also when stopped |
 | `agent.test.mjs`        | Steps of AI agents, their hooks, and undoing one step             |
 | `copy.test.mjs`         | Copies of a project, and bringing changes together                |
 | `spare.test.mjs`        | Copies made in advance, against others, also when stopped midway  |
@@ -67,6 +68,7 @@ read are skipped for root.
 
 `bench/race.mjs` races one or more builds of the program against git; how to run it is at its top.
 `bench/worktree.mjs` races worktrees and copies against git.
+`bench/packages.mjs` compares plain and compressed packages in new worktrees.
 `bench/agents.mjs` times the hooks of agents, undoing a step, and copies.
 `bench/commands.mjs` times everything else a program answers, with a long history.
 
@@ -224,6 +226,16 @@ used only if it is still the same in the project.
 
 **Worktrees** (`worktree`). [docs/WORKTREES.md](../../docs/WORKTREES.md) says how they are
 made and what is done about the known dangers.
+
+**Packages** (`packages.rs`). A new worktree or copy gets the `node_modules` next to each
+`package.json` that it can have. They are copied like included folders, and then compared
+with what the new folder asks for: npm keeps a list of what it installed in
+`node_modules/.package-lock.json`, and pnpm a copy of its lock file. That file is copied last, so
+half of a copy never looks like a finished installation. In a copy, and when something removed
+comes back, they are made in a hidden folder and renamed when complete. If the setup command begins
+with `npm ci` or `npm install`, it is left out when npm has nothing to do.
+`npm ci` becomes `npm install --no-save` when only some packages differ. The result is compared
+with the lock file, and if it is not the same, the command runs as it is.
 
 **Removed worktrees and copies** (`worktree/kept.rs`, `engine/copies/removed.rs`, `at_risk.rs`,
 `aside.rs`). Removing one is a rename: the folder goes to `.git/codelapse/kept/<id>`, or to

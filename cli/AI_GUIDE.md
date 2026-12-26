@@ -173,7 +173,10 @@ a merge back, run `codelapse agent undo <snapshot.id>`.
 - If the answer of `copy add` has `setup` with `"ok": false`, read the file in `setup.log`, solve
   the problem, and run `codelapse setup --run` in the copy. Do not change the command of the user.
 - A copy has no `.git`. Commit in the project after a merge, if the user wants a commit.
-- Ignored files are not copied or merged. `copy add <name> --include node_modules` copies
+- Installed packages in `node_modules` are copied by `copy add` and `worktree add`, so do not
+  install them again. If `packages.upToDate` in the answer is `false`, run the installation in the
+  new folder, for example `npm install`, because its lock file asks for others.
+- Other ignored files are not copied, and none are merged. `copy add <name> --include .env` copies
   them, and so does a `.worktreeinclude` in the project. Ask the user before you include
   secrets such as `.env`.
 - `codelapse copy prepare --count 3` keeps copies ready, so that `copy add` takes almost no

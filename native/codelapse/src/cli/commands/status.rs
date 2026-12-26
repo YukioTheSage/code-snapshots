@@ -127,6 +127,8 @@ fn run_setup(call: &Call) -> Result<Reply> {
             port: Note::read(&notes).port,
         },
         &command,
+        // Whoever asks for it again may want all of it.
+        None,
     )?;
     if answer["ok"] != true {
         reply.fail();

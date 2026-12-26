@@ -21,6 +21,7 @@ use crate::aside::{OUTSIDE, make_outside, make_private, names, remove_outside, u
 use crate::at_risk::{self, Found, Look};
 use crate::fs::{self, Mode, Sync};
 use crate::git::{Git, git};
+use crate::packages;
 use crate::path::{base_name, is_full, is_safe, join, parent};
 use crate::util::{crash_point, now_ms, random_hex, warn};
 use anyhow::{Context, Result, bail};
@@ -615,7 +616,13 @@ pub fn forget(repo: &Repo, typed: &str, full: &str) -> Result<Info> {
 }
 
 /// Brings a worktree back as it was, at its old path or at another one.
-pub fn restore(repo: &Repo, typed: &str, full: &str, other: Option<&str>) -> Result<Restored> {
+pub fn restore(
+    repo: &Repo,
+    typed: &str,
+    full: &str,
+    other: Option<&str>,
+    packages: bool,
+) -> Result<Restored> {
     let lock = repo.lock_worktrees()?;
     recover(repo)?;
     let mut info = find(repo, typed, full)?;
@@ -661,9 +668,14 @@ pub fn restore(repo: &Repo, typed: &str, full: &str, other: Option<&str>) -> Res
     let missing = info
         .again
         .iter()
-        .filter(|name| !fs::exists(&join(&path, name)));
+        .filter(|name| packages::is_missing(&join(&path, name), info.small));
     let missing: Vec<String> = missing.cloned().collect();
-    let missing = bring_again(repo, &path, missing, &mut warnings);
+    // What was kept is on the same drive, and this goes with the rest of it.
+    let stage = packages.then(|| join(parent(&files), "packages"));
+    if let Some(stage) = &stage {
+        fs::remove_tree(stage).with_context(|| format!("Cannot delete {stage}"))?;
+    }
+    let missing = bring_again(repo, &path, missing, stage.as_deref(), &mut warnings);
     let port = super::note::give_port(repo, &path, &admin, info.port);
     let (branch, commit) = crate::git::read_head(&path);
     fs::remove(&join(&admin, "locked")).context("Cannot unlock the worktree")?;
@@ -710,6 +722,7 @@ fn register(repo: &Repo, info: &Info, path: &str, warnings: &mut Vec<String>) ->
         from: None,
         detach: is_detached,
         include: Vec::new(),
+        packages: false,
     };
     let start = Start {
         commit: info.commit.clone(),
@@ -804,6 +817,7 @@ fn bring_again(
     repo: &Repo,
     path: &str,
     missing: Vec<String>,
+    stage: Option<&str>,
     warnings: &mut Vec<String>,
 ) -> Vec<String> {
     let include = super::spare::settings(repo).map_or(Vec::new(), |settings| settings.include);
@@ -817,7 +831,7 @@ fn bring_again(
         let all: Vec<_> = extras.iter().collect();
         let problems = super::copy_extras(&repo.top, path, &all)?;
         for extra in &extras {
-            super::files::move_links(&repo.top, path, &extra.links)?;
+            super::files::move_links(&repo.top, path, path, &extra.links)?;
         }
         Ok(problems)
     })();
@@ -828,5 +842,20 @@ fn bring_again(
             warnings.push(format!("Not brought back: {} ({err:#})", bring.join(", ")));
         }
     }
-    left
+    let Some(stage) = stage else {
+        return left;
+    };
+    let target = packages::Target {
+        to: path,
+        stage: Some(stage),
+        has: &[],
+        drop: &|_| Ok(()),
+    };
+    packages::bring_again(
+        &repo.top,
+        &target,
+        super::package_folders(repo, &include),
+        left,
+        warnings,
+    )
 }

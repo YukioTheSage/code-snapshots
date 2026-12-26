@@ -78,7 +78,7 @@ finds the name of the pattern as a word.
 | `analyzeChunk` |  | Answered by VS Code |
 | `analyzeFile` |  | Answered by VS Code |
 | `analyzeQuality` |  | Answered by VS Code |
-| `addProjectCopy` | `copy add` | **name**, from, path, include, noSetup |
+| `addProjectCopy` | `copy add` | **name**, from, path, include, noPackages, noSetup |
 | `autoSnapshotBeforeGitOperation` | `git auto-commit` | **operation**, description, includeUntracked |
 | `batchAnalyze` |  | Answered by VS Code |
 | `batchSearch` |  | Answered by VS Code |
@@ -91,7 +91,7 @@ finds the name of the pattern as a word.
 | `compareSnapshotWithGitCommit` | `git compare` | **snapshotId**, **commitHash**, includeFileList |
 | `createBranch` | `git branch` | **name**, checkout |
 | `createGitCommitFromSnapshot` | `git commit` | **snapshotId**, commitMessage, createBranch, includeUntracked |
-| `createWorktree` | `worktree add` | **path**, branch, from, detach, include, noSetup |
+| `createWorktree` | `worktree add` | **path**, branch, from, detach, include, noPackages, noSetup |
 | `deleteBranch` | `git delete-branch` | **name**, force |
 | `deleteSnapshot` | `snapshot delete` | **id** |
 | `editSnapshotNotes` | `filter edit-notes` | **id**, notes |
@@ -140,8 +140,8 @@ finds the name of the pattern as a word.
 | `listWorktrees` | `worktree list` | details |
 | `mergeProjectCopy` | `copy merge` | name, dryRun |
 | `navigateSnapshot` | `snapshot navigate` | **direction** |
-| `prepareProjectCopies` | `copy prepare` | count, include |
-| `prepareWorktrees` | `worktree prepare` | count, include |
+| `prepareProjectCopies` | `copy prepare` | count, include, noPackages |
+| `prepareWorktrees` | `worktree prepare` | count, include, noPackages |
 | `prepareSearch` |  | snapshotIds |
 | `previewRestore` |  | **id**, selectedFiles |
 | `removeAutoSnapshotRule` | `rules remove` | **ruleId** |

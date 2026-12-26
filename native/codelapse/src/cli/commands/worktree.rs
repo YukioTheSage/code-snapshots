@@ -8,7 +8,7 @@ use crate::path::{base_name, join, shown};
 use crate::setup::{self, Note};
 use crate::worktree::kept::{self, Info};
 use crate::worktree::merged::Main;
-use crate::worktree::{self, Removal, Repo, Wish, Worktree, spare};
+use crate::worktree::{self, Added, Removal, Repo, Wish, Worktree, spare};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 
@@ -20,6 +20,7 @@ const INCLUDE: Opt = Opt::value(
 .short("i");
 /// The same for copies.
 pub const NO_SETUP: Opt = Opt::flag("no-setup", "Do not run the setup command");
+pub const NO_PACKAGES: Opt = Opt::flag("no-packages", "Do not copy the installed packages");
 pub const NO_BACKUP: Opt = Opt::flag(
     "no-backup",
     "Delete it for good, also what exists only there",
@@ -45,6 +46,7 @@ pub static COMMANDS: &[Command] = &[
         ),
         Opt::flag("detach", "Use no branch").short("d"),
         INCLUDE,
+        NO_PACKAGES,
         NO_SETUP,
     ]),
     Command::new(
@@ -99,6 +101,7 @@ pub static COMMANDS: &[Command] = &[
             .short("c")
             .default("1"),
         INCLUDE,
+        NO_PACKAGES,
     ]),
     Command::new(
         "worktree tidy",
@@ -143,7 +146,11 @@ fn run_add(call: &Call) -> Result<Reply> {
             "The name of the folder cannot be that of a branch. Name one after the path, or use --detach",
         )?;
     }
+    // Without the option, a worktree also gets no packages if the spares have none.
+    let packages = call.copies_packages()
+        && (call.has("include") || spare::settings(&repo).is_none_or(|settings| settings.packages));
     let wish = Wish {
+        packages,
         branch,
         from: call.text("from"),
         detach,
@@ -152,9 +159,15 @@ fn run_add(call: &Call) -> Result<Reply> {
     };
     let mut added = worktree::add(&repo, &wish)?;
     spare::tidy_later(&repo);
-    let setup = run_setup(call, &repo, &added.path, added.port);
+    let setup = run_setup(call, &repo, &added);
     if let Some(answer) = &setup {
         added.warnings.extend(setup::warning(answer));
+        added.packages.look_again(&repo.top, &added.path);
+    }
+    if setup.as_ref().is_none_or(|answer| answer["ok"] == true) {
+        added
+            .warnings
+            .extend(added.packages.advice(setup.is_some()));
     }
     let mut reply = Reply::new()
         .with("path", shown(&added.path))
@@ -162,6 +175,7 @@ fn run_add(call: &Call) -> Result<Reply> {
         .with("commit", added.commit)
         .with("fromSpare", added.from_spare)
         .with("included", added.included)
+        .with("packages", added.packages.show())
         .with("port", added.port);
     if let Some(answer) = setup {
         reply.set("setup", answer);
@@ -173,10 +187,11 @@ fn run_add(call: &Call) -> Result<Reply> {
 }
 
 /// Runs the command that the user saved for new worktrees, if there is one.
-fn run_setup(call: &Call, repo: &Repo, path: &str, port: Option<u16>) -> Option<Value> {
+fn run_setup(call: &Call, repo: &Repo, added: &Added) -> Option<Value> {
     if call.has("no-setup") {
         return None;
     }
+    let path = &added.path;
     let run = || -> Result<Option<Value>> {
         let project = setup::project_of(path)?;
         let Some(command) = setup::command_of(&project)? else {
@@ -186,9 +201,9 @@ fn run_setup(call: &Call, repo: &Repo, path: &str, port: Option<u16>) -> Option<
             folder: path,
             notes: &repo.admin(path)?,
             project: &project,
-            port,
+            port: added.port,
         };
-        setup::run(&place, &command).map(Some)
+        setup::run(&place, &command, Some((&added.packages, &repo.top))).map(Some)
     };
     run().unwrap_or_else(|err| Some(json!({ "ok": false, "error": format!("{err:#}") })))
 }
@@ -365,8 +380,11 @@ fn spares(repo: &Repo) -> Value {
     let mut state = json!({
         "ready": spare::count(repo),
         "wanted": settings.as_ref().map_or(0, |settings| settings.count),
-        "included": settings.map_or(Vec::new(), |settings| settings.include),
+        "included": settings.as_ref().map_or(Vec::new(), |settings| settings.include.clone()),
     });
+    if settings.is_some_and(|settings| !settings.packages) {
+        state["packages"] = false.into();
+    }
     match spare::problem(repo) {
         problem if problem.is_empty() => {}
         problem => state["problem"] = problem.into(),
@@ -413,7 +431,13 @@ fn run_restore(call: &Call) -> Result<Reply> {
     let other = call.text("path").map(|path| call.session.typed_path(path));
     let other = other.as_deref().map(|path| path.trim_end_matches('/'));
     let full = call.session.typed_path(typed);
-    let back = kept::restore(&repo, typed, full.trim_end_matches('/'), other)?;
+    let back = kept::restore(
+        &repo,
+        typed,
+        full.trim_end_matches('/'),
+        other,
+        call.copies_packages(),
+    )?;
     spare::tidy_later(&repo);
     let mut reply = Reply::new()
         .with("path", shown(&back.path))
@@ -451,7 +475,8 @@ fn run_forget(call: &Call) -> Result<Reply> {
 fn run_prepare(call: &Call) -> Result<Reply> {
     let repo = Repo::find(call.workspace())?;
     let count = call.number("count", 0)?.unwrap_or(1);
-    spare::prepare(&repo, count, include(call, &repo)?)?;
+    let include = include(call, &repo)?;
+    spare::prepare(&repo, count, include, call.copies_packages())?;
     Ok(Reply::new().with("spares", spares(&repo)))
 }
 
