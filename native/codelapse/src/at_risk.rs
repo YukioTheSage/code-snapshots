@@ -8,6 +8,7 @@
 //! installation that brought its package, see `Arrivals`. Programs can set the time of
 //! a file back, but not that one.
 
+use crate::downloads;
 use crate::engine::objects::sha256;
 use crate::fs::{self, Stat, StatKind};
 use crate::path::{base_name, join, parent};
@@ -17,8 +18,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use rayon::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 /// Between the files that one installation writes there is mostly no longer pause than
@@ -27,6 +28,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const PAUSE: i64 = 80_000_000;
 /// Files of so many packages in a row are written by an installation, not by a person.
 const MANY: usize = 3;
+/// Whatever is later than its package by this much hardly came with it.
+const LATE: i64 = 10_000_000_000;
 /// Python writes the scripts to activate an environment within 1 ms, and ends 3 ms later.
 /// The clock of a file can be 4 ms behind.
 const LAST_SCRIPTS: i64 = 10_000_000;
@@ -41,7 +44,7 @@ const NODE_MARKS: [&str; 4] = [
     ".modules.yaml",
 ];
 /// Tools keep caches in node_modules, which change without anybody's work.
-const NODE_CACHES: [&str; 3] = [".cache", ".vite", ".vite-temp"];
+pub const NODE_CACHES: [&str; 3] = [".cache", ".vite", ".vite-temp"];
 
 /// What the folder is compared with.
 #[derive(Default)]
@@ -58,6 +61,9 @@ pub struct Look<'a> {
     pub filled: i64,
     /// Paths that are not looked at.
     pub skip: Vec<String>,
+    /// The main folder, if something is to be deleted. What came with an installation is
+    /// then only spare if its content proves that, which takes longer than the times do.
+    pub main: Option<&'a str>,
 }
 
 #[derive(Default, Debug)]
@@ -72,6 +78,13 @@ pub struct Found {
     pub again: Vec<String>,
     /// Files and folders that can be deleted, because all in them comes back.
     pub spare: Vec<String>,
+    /// Whether only the times say of something that it came with an installation.
+    pub is_unsure: bool,
+    /// Files that are not as in their package, though the times did not show it, with
+    /// their sizes.
+    pub edited: Vec<(String, u64)>,
+    /// Packages of which nothing is spare, so that they are complete without their tool.
+    pub own: Vec<String>,
 }
 
 impl Found {
@@ -82,6 +95,9 @@ impl Found {
         self.at_risk.extend(other.at_risk);
         self.again.extend(other.again);
         self.spare.extend(other.spare);
+        self.is_unsure |= other.is_unsure;
+        self.edited.extend(other.edited);
+        self.own.extend(other.own);
     }
 
     /// The folders that need their tool again once all that is spare is deleted. What is
@@ -100,6 +116,7 @@ impl Found {
     fn sort(mut self) -> Found {
         self.at_risk.sort_unstable();
         self.again.sort_unstable();
+        self.edited.sort_unstable();
         self
     }
 }
@@ -140,8 +157,9 @@ enum Installer {
 /// Older than any file, so that no file came with it.
 const NEVER: i64 = i64::MIN;
 
-/// When something was installed: the first and the last time of each.
-type Installs = Vec<(i64, i64)>;
+/// When something was installed: the first and the last time of each, and whether it was
+/// more than somebody would put there by hand.
+type Installs = Vec<(i64, i64, bool)>;
 type Check<'a> = dyn Fn(&str) -> bool + Sync + 'a;
 
 /// Finds out when an installer was at work in a folder, by the times of all files in it.
@@ -217,7 +235,7 @@ impl Arrivals {
 
     fn installs(mut self) -> Installs {
         self.times.sort_unstable();
-        let mut groups: Installs = Vec::new();
+        let mut groups: Vec<(i64, i64)> = Vec::new();
         let mut packages: Vec<HashSet<usize>> = Vec::new();
         for (time, package) in self.times {
             match groups.last_mut() {
@@ -244,8 +262,11 @@ impl Arrivals {
             }
         }
         let all = groups.into_iter().zip(has_new).zip(packages);
-        let all = all.filter(|((_, has_new), packages)| *has_new || packages.len() >= MANY);
-        all.map(|((group, _), _)| group).collect()
+        let all = all.map(|(((start, end), has_new), packages)| {
+            let is_many = packages.len() >= MANY;
+            (has_new || is_many).then_some((start, end, is_many))
+        });
+        all.flatten().collect()
     }
 }
 
@@ -284,6 +305,21 @@ fn is_package(path: &str) -> bool {
     is_inside && !is_scope(name) && name != "node_modules"
 }
 
+fn package_around(path: &str) -> &str {
+    let mut ends = path.rmatch_indices('/').map(|(end, _)| &path[..end]);
+    ends.find(|path| is_package(path)).unwrap_or_default()
+}
+
+/// Whether a package makes files when it is installed. One with binding.gyp is built
+/// without a script.
+fn has_install_script(package: &str) -> bool {
+    let text = fs::read(&join(package, "package.json")).unwrap_or_default();
+    let about: serde_json::Value = serde_json::from_slice(&text).unwrap_or_default();
+    let mut names = ["preinstall", "install", "postinstall"].iter();
+    names.any(|name| about["scripts"][name].is_string())
+        || fs::exists(&join(package, "binding.gyp"))
+}
+
 /// The folder of the Python package that a file is in.
 fn package_of(file: &str) -> Option<String> {
     const PLACE: &str = "/site-packages/";
@@ -307,12 +343,51 @@ fn is_starter(path: &str) -> bool {
     text.len() < 16 * 1024 && (has(b"basedir") || has(b"dp0"))
 }
 
+/// What npm says about a package that it has put there.
+#[derive(Default)]
+struct Listed {
+    /// The hash of its archive. Empty if it did not come as one.
+    integrity: String,
+    /// It is in the archive of the package around it.
+    is_bundled: bool,
+    /// It can make more files, or change its own, when it is installed.
+    has_script: bool,
+}
+
+/// Whether a file in a package can be deleted.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Proof {
+    Yes,
+    /// It is kept, but nobody is told, as most likely nobody edited it.
+    No,
+    Edited,
+}
+
+/// What a comparison of a file with what npm or pnpm downloaded says.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Original {
+    Same,
+    Differs,
+    /// It differs, but the package has a script that can do that.
+    MayDiffer,
+    /// It is not in the archive, but the script can have made it.
+    MayBeMade,
+    Unknown,
+}
+
+/// For each file of an archive whether it is the same here, unless there is no archive.
+type Compared = Arc<OnceLock<Option<HashMap<String, bool>>>>;
+
 struct Walk<'a> {
     look: &'a Look<'a>,
     /// For each folder with packages.
     installs: Mutex<Vec<Installs>>,
     /// The folders of packages that npm made, by path.
-    listed: Mutex<HashSet<String>>,
+    listed: Mutex<HashMap<String, Listed>>,
+    /// The packages that were compared with what npm downloaded.
+    compared: Mutex<HashMap<String, Compared>>,
+    /// Where pnpm has the files that it downloaded.
+    pnpm_store: Mutex<Option<String>>,
     /// Files with several names count once.
     seen: Mutex<HashSet<u64>>,
     /// What the files of Python packages must be like, by path. Without a hash if the
@@ -327,6 +402,8 @@ pub fn look(look: &Look, paths: &[String]) -> Found {
         look,
         installs: Mutex::default(),
         listed: Mutex::default(),
+        compared: Mutex::default(),
+        pnpm_store: Mutex::default(),
         seen: Mutex::default(),
         recorded: Mutex::default(),
     };
@@ -436,7 +513,14 @@ impl Walk<'_> {
         let Some(packages) = list["packages"].as_object() else {
             return false;
         };
-        let packages = packages.keys().map(|path| join(parent(folder), path));
+        let packages = packages.iter().map(|(path, one)| {
+            let about = Listed {
+                integrity: one["integrity"].as_str().unwrap_or_default().to_owned(),
+                is_bundled: one["inBundle"] == true,
+                has_script: one["hasInstallScript"] == true,
+            };
+            (join(parent(folder), path), about)
+        });
         if let Ok(mut listed) = self.listed.lock() {
             listed.extend(packages);
         }
@@ -444,7 +528,142 @@ impl Walk<'_> {
     }
 
     fn is_listed(&self, path: &str) -> bool {
-        self.listed.lock().is_ok_and(|all| all.contains(path))
+        self.listed.lock().is_ok_and(|all| all.contains_key(path))
+    }
+
+    /// Whether a file is as it was downloaded.
+    fn original(&self, path: &str, by: Installer) -> Original {
+        if by != Installer::Npm {
+            let store = self.pnpm_store.lock().ok().and_then(|store| store.clone());
+            let Some(store) = store else {
+                return Original::Unknown;
+            };
+            let package = join(self.look.top, package_around(path));
+            let is_there = |path: &str| downloads::is_in_store(&store, path);
+            return if is_there(&join(self.look.top, path)) {
+                Original::Same
+            } else if !is_there(&join(&package, "package.json")) {
+                // The store can have lost the whole package.
+                Original::Unknown
+            } else if has_install_script(&package) {
+                Original::MayDiffer
+            } else {
+                Original::Differs
+            };
+        }
+        let ends = path.rmatch_indices('/').map(|(end, _)| &path[..end]);
+        let mut packages = ends.filter(|path| is_package(path));
+        let found = self.listed.lock().ok().and_then(|all| {
+            packages.find_map(|path| {
+                let one = all.get(path).filter(|one| !one.is_bundled)?;
+                Some((path, one.integrity.clone(), one.has_script))
+            })
+        });
+        let Some((package, integrity, has_script)) = found else {
+            return Original::Unknown;
+        };
+        if integrity.is_empty() {
+            return Original::Unknown;
+        }
+        let Ok(mut all) = self.compared.lock() else {
+            return Original::Unknown;
+        };
+        let compared = Arc::clone(all.entry(package.to_owned()).or_default());
+        drop(all);
+        let full = join(self.look.top, package);
+        let can_wait = self.look.main.is_some();
+        let files = compared.get_or_init(|| downloads::compare(&full, &integrity, can_wait));
+        let Some(files) = files else {
+            return Original::Unknown;
+        };
+        // npm builds those that have this file, without a script and without a word.
+        let has_script = has_script || files.contains_key("binding.gyp");
+        match files.get(&path[package.len() + 1..]) {
+            Some(true) => Original::Same,
+            Some(false) if has_script => Original::MayDiffer,
+            None if has_script => Original::MayBeMade,
+            _ => Original::Differs,
+        }
+    }
+
+    /// Whether it is known for sure that an installation brings this file again. The
+    /// times say that it came with one.
+    fn is_proven(&self, path: &str, stat: &Stat, maker: Maker, main: &str) -> Proof {
+        let Maker::Packages {
+            filled,
+            package,
+            root,
+            done,
+            by,
+        } = maker
+        else {
+            return Proof::No;
+        };
+        if stat.ctime <= filled {
+            return Proof::Yes;
+        }
+        let full = join(self.look.top, path);
+        if let Installer::Python { .. } = by {
+            return match self.has_hash(&full) && !self.is_as_recorded(&full) {
+                true => Proof::Edited,
+                false => Proof::Yes,
+            };
+        }
+        if package.is_none() {
+            return Proof::Yes;
+        }
+        let original = self.original(path, by);
+        match original {
+            Original::Same => return Proof::Yes,
+            Original::Differs => return Proof::Edited,
+            Original::MayDiffer | Original::MayBeMade | Original::Unknown => {}
+        }
+        let there = join(main, path);
+        let is_same_size = |there: Stat| there.is_file() && there.size == stat.size;
+        if fs::lstat(&there).is_ok_and(is_same_size) && same_content(&full, &there) {
+            return Proof::Yes;
+        }
+        let package = package_around(path);
+        let about = join(package, "package.json");
+        if original == Original::Unknown
+            && fs::exists(&there)
+            && path != about
+            && same_content(&join(self.look.top, &about), &join(main, &about))
+            && !has_install_script(&join(main, package))
+        {
+            // The same package, but not the same file.
+            return Proof::Edited;
+        }
+        let end = path
+            .find("node_modules")
+            .map_or(0, |at| at + "node_modules".len());
+        let is_doubtful = original != Original::Unknown
+            // It is one that the main folder does not have.
+            || fs::exists(&join(main, &path[..end]))
+            || self.is_late(path, stat)
+            || self.is_by_hand(root, stat.ctime, done);
+        match is_doubtful {
+            true => Proof::No,
+            false => Proof::Yes,
+        }
+    }
+
+    /// Whether a file changed long after its package came.
+    fn is_late(&self, path: &str, stat: &Stat) -> bool {
+        let files = fs::list(&join(self.look.top, package_around(path))).unwrap_or_default();
+        let files = files.into_iter().filter_map(|entry| entry.stat.ok());
+        let first = files.filter(Stat::is_file).map(|file| file.ctime).min();
+        first.is_some_and(|first| stat.ctime.saturating_sub(first) > LATE)
+    }
+
+    /// Whether so little came at that time, before the last installation, that somebody
+    /// can have put it there.
+    fn is_by_hand(&self, root: usize, time: i64, done: i64) -> bool {
+        self.installs.lock().is_ok_and(|all| {
+            let at = all[root].partition_point(|(_, end, _)| *end < time);
+            let one = all[root].get(at);
+            one.is_some_and(|(_, end, is_many)| !is_many && done.saturating_sub(*end) > LATE)
+        })
     }
 
     /// Who made a folder with the name node_modules. A name alone proves nothing.
@@ -454,12 +673,16 @@ impl Walk<'_> {
                 true => Installer::Npm,
                 false => Installer::Other,
             };
+            let store = downloads::pnpm_store(&join(self.look.top, path));
+            if let (Some(store), Ok(mut known)) = (store, self.pnpm_store.lock()) {
+                *known = Some(store);
+            }
             return Some((done, by));
         }
         // npm has one list for all parts of a project.
         let inside = format!("{path}/");
         let listed = self.listed.lock().ok()?;
-        let is_part = listed.iter().any(|package| package.starts_with(&inside));
+        let is_part = listed.keys().any(|package| package.starts_with(&inside));
         drop(listed);
         let done = installed(&join(self.look.top, "node_modules"))?;
         is_part.then_some((done, Installer::Npm))
@@ -527,6 +750,11 @@ impl Walk<'_> {
 
     fn is_recorded(&self, full: &str) -> bool {
         self.recorded.lock().is_ok_and(|all| all.contains_key(full))
+    }
+
+    fn has_hash(&self, full: &str) -> bool {
+        let recorded = self.recorded.lock();
+        recorded.is_ok_and(|all| all.get(full).is_some_and(|hash| hash.len() == 32))
     }
 
     fn is_as_recorded(&self, full: &str) -> bool {
@@ -642,8 +870,8 @@ impl Walk<'_> {
     /// Whether an installer was at work at that time.
     fn was_installing(&self, root: usize, time: i64) -> bool {
         self.installs.lock().is_ok_and(|all| {
-            let at = all[root].partition_point(|(_, end)| *end < time);
-            all[root].get(at).is_some_and(|(start, _)| *start <= time)
+            let at = all[root].partition_point(|(_, end, _)| *end < time);
+            all[root].get(at).is_some_and(|(start, ..)| *start <= time)
         })
     }
 
@@ -657,12 +885,12 @@ impl Walk<'_> {
         };
         let is_one = self.installs.lock().is_ok_and(|all| {
             let all = &all[root];
-            let at = |time: i64| all.partition_point(|(_, end)| *end < time);
+            let at = |time: i64| all.partition_point(|(_, end, _)| *end < time);
             let some = all.get(at(created)..=at(written)).unwrap_or_default();
             let mut pauses = some.windows(2).map(|pair| pair[1].0 - pair[0].1);
             // It can be created just before a pause.
             some.first()
-                .is_some_and(|(start, _)| *start - created <= LONG_PAUSE)
+                .is_some_and(|(start, ..)| *start - created <= LONG_PAUSE)
                 && pauses.all(|pause| pause <= LONG_PAUSE)
         });
         !is_one
@@ -704,6 +932,8 @@ impl Walk<'_> {
             Installer::Python { .. } => self.is_recorded(&full) && came_along(),
             Installer::Npm | Installer::Other if package.is_some() => came_along(),
             // Packages are folders. Only notes of the tools themselves are next to them.
+            // pnpm writes one of them again whenever it starts.
+            _ if base_name(path).starts_with(".pnpm-workspace-state") => true,
             Installer::Npm | Installer::Other => {
                 is_in_time
                     && match folder {
@@ -764,6 +994,12 @@ impl Walk<'_> {
         }
         if is_whole {
             all.spare = vec![path.to_owned()];
+        } else if is_package(path) && matches!(maker, Maker::Packages { .. }) {
+            // The packages inside this one count on their own.
+            let is_inside = |spare: &String| spare[path.len()..].contains("/node_modules");
+            if all.spare.iter().all(is_inside) {
+                all.own.push(path.to_owned());
+            }
         }
         // Not if all of it is in the commit.
         if above == Maker::Unknown && maker != Maker::Unknown && all.files > 0 {
@@ -801,9 +1037,43 @@ impl Walk<'_> {
             Maker::Cache => true,
             // The package manager makes links again.
             Maker::Packages { .. } if stat.kind == StatKind::Link => true,
-            Maker::Packages { .. } => {
-                self.is_as_installed(path, &stat, maker)
-                    || self.is_as_recorded(&join(self.look.top, path))
+            Maker::Packages {
+                filled,
+                package,
+                done,
+                by,
+                ..
+            } => {
+                let is_python = matches!(by, Installer::Python { .. });
+                let is_new = stat.ctime > filled && (package.is_some() || is_python);
+                if self.is_as_installed(path, &stat, maker) {
+                    let proof = self.look.main.filter(|_| !is_changed);
+                    match proof.map(|main| self.is_proven(path, &stat, maker, main)) {
+                        None => {
+                            found.is_unsure = is_new;
+                            true
+                        }
+                        Some(Proof::Yes) => true,
+                        Some(Proof::No) => return (found, false),
+                        Some(Proof::Edited) => {
+                            found.edited.push((path.to_owned(), bytes));
+                            false
+                        }
+                    }
+                } else if is_python {
+                    self.is_as_recorded(&join(self.look.top, path))
+                } else {
+                    match self.original(path, by) {
+                        // It stays, but most likely the script of the package was at work.
+                        Original::MayBeMade | Original::MayDiffer
+                            if !is_changed && stat.ctime <= done =>
+                        {
+                            found.is_unsure = true;
+                            return (found, false);
+                        }
+                        original => original == Original::Same,
+                    }
+                }
             }
             Maker::Unknown => false,
         };

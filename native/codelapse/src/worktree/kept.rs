@@ -23,6 +23,7 @@ use crate::aside::{
 use crate::at_risk::{self, Found, Look};
 use crate::fs::{self, Mode, Sync};
 use crate::git::{Git, git};
+use crate::packages;
 use crate::path::{base_name, is_full, is_safe, join, parent};
 use crate::util::{crash_point, now_ms, random_hex, warn};
 use anyhow::{Context, Result, bail};
@@ -60,6 +61,8 @@ pub struct Info {
     /// Those of which something was deleted, or was about to be. A folder that is there
     /// need not be complete: files in it that somebody edited are kept.
     incomplete: Vec<String>,
+    /// Packages in those that are complete, as somebody made them.
+    own: Vec<String>,
     /// The first files that exist only here, and how many there are.
     pub at_risk: Vec<String>,
     pub at_risk_count: usize,
@@ -162,9 +165,11 @@ pub struct Leaving {
     pub filled: i64,
 }
 
+/// So many files are named.
+const NAMED: usize = 20;
+
 /// Moves the worktree aside and lets git forget it. The caller has the lock.
 pub fn keep(repo: &Repo, path: &str, worktree: &Worktree, leaving: Leaving) -> Result<Info> {
-    const NAMED: usize = 20;
     let admin = admin_dir(path)?;
     let mut at_risk = leaving.changed;
     at_risk.extend(leaving.found.at_risk);
@@ -526,6 +531,7 @@ pub fn shrink(repo: &Repo) -> Result<()> {
                 known: tracked.known,
                 changed: tracked.changed,
                 filled: info.filled,
+                main: Some(&repo.top),
                 ..Look::default()
             };
             let found = at_risk::look(&look, &[String::new()]);
@@ -541,6 +547,13 @@ pub fn shrink(repo: &Repo) -> Result<()> {
             Err(_) => now.whole = true,
             Ok((incomplete, found)) => {
                 now.again = found.again;
+                now.own = found.own;
+                for (path, bytes) in found.edited {
+                    now.at_risk_count += 1;
+                    now.at_risk_bytes += bytes;
+                    now.at_risk.push(path);
+                }
+                now.at_risk.truncate(NAMED);
                 // Said before the first one goes, as this can be stopped.
                 now.incomplete = incomplete;
                 save(repo, &now)?;
@@ -637,14 +650,20 @@ pub fn forget(repo: &Repo, typed: &str, full: &str) -> Result<Info> {
 }
 
 /// Brings a worktree back as it was, at its old path or at another one.
-pub fn restore(repo: &Repo, typed: &str, full: &str, other: Option<&str>) -> Result<Restored> {
+pub fn restore(
+    repo: &Repo,
+    typed: &str,
+    full: &str,
+    other: Option<&str>,
+    packages: bool,
+) -> Result<Restored> {
     let lock = repo.lock_worktrees()?;
     if let Some(info) = find(repo, typed, full).ok().filter(|info| {
         let is_there = fs::exists(&join(&info.returning, ".git"));
         is_there && is_back(repo, info).unwrap_or(false)
     }) {
         // It was stopped when all was done, and nobody has got the answer yet.
-        let back = answer(&info, info.returning.clone(), Vec::new(), Vec::new())?;
+        let back = answer(&info, info.returning.clone(), Vec::new())?;
         discard(repo, &info);
         return Ok(back);
     }
@@ -689,11 +708,18 @@ pub fn restore(repo: &Repo, typed: &str, full: &str, other: Option<&str>) -> Res
         write_missing(&path, &info).context("Git could not write all files back")?;
     }
     crash_point();
-    let gone = info.incomplete.iter();
-    let gone = gone.filter(|name| !fs::exists(&join(&path, name)));
-    let brought = bring_again(repo, &path, gone.cloned().collect(), &mut warnings);
+    // What was kept is on the same drive, and this goes with the rest of it.
+    let stage = packages.then(|| join(parent(&files), "packages"));
+    if let Some(stage) = &stage {
+        fs::remove_tree(stage).with_context(|| format!("Cannot delete {stage}"))?;
+    }
+    let brought = bring_again(repo, &path, &info, stage.as_deref(), &mut warnings);
+    if !brought.is_empty() {
+        info.incomplete.retain(|name| !brought.contains(name));
+        save(repo, &info)?;
+    }
     super::note::give_port(repo, &path, &admin, info.port);
-    let back = answer(&info, path, brought, warnings)?;
+    let back = answer(&info, path, warnings)?;
     fs::remove(&join(&admin, "locked")).context("Cannot unlock the worktree")?;
     crash_point();
     discard(repo, &info);
@@ -701,19 +727,10 @@ pub fn restore(repo: &Repo, typed: &str, full: &str, other: Option<&str>) -> Res
     Ok(back)
 }
 
-/// What there is to say about a worktree that is back, apart from the folders in brought.
-fn answer(
-    info: &Info,
-    path: String,
-    brought: Vec<String>,
-    warnings: Vec<String>,
-) -> Result<Restored> {
+/// What there is to say about a worktree that is back.
+fn answer(info: &Info, path: String, warnings: Vec<String>) -> Result<Restored> {
     let (branch, commit) = crate::git::read_head(&path);
-    let missing = info.incomplete.iter();
-    let missing: Vec<String> = missing
-        .filter(|name| !brought.contains(name))
-        .cloned()
-        .collect();
+    let missing = info.incomplete.clone();
     let partly = missing.iter();
     let partly = partly.filter(|name| fs::exists(&join(&path, name)));
     Ok(Restored {
@@ -756,6 +773,7 @@ fn register(repo: &Repo, info: &Info, path: &str, warnings: &mut Vec<String>) ->
         from: None,
         detach: is_detached,
         include: Vec::new(),
+        packages: false,
     };
     let start = Start {
         commit: info.commit.clone(),
@@ -845,26 +863,27 @@ fn write_missing(path: &str, info: &Info) -> Result<()> {
     run(&args, Some(names.join("\0") + "\0")).map(drop)
 }
 
-/// Packages that every new worktree gets are there again as in a new one. Returns those.
+/// What every new worktree gets is there again as in a new one. Returns those folders.
 fn bring_again(
     repo: &Repo,
     path: &str,
-    missing: Vec<String>,
+    info: &Info,
+    stage: Option<&str>,
     warnings: &mut Vec<String>,
 ) -> Vec<String> {
     let include = super::spare::settings(repo).map_or(Vec::new(), |settings| settings.include);
     let mut include = repo.usable(include).unwrap_or_default();
     let _ = super::add_listed(repo, &mut include);
-    let bring = missing.into_iter();
-    let mut bring: Vec<String> = bring
-        .filter(|name| is_safe(name) && include.contains(name))
-        .collect();
+    let is_gone = |name: &String| !fs::exists(&join(path, name));
+    let bring = info.incomplete.iter();
+    let bring = bring.filter(|name| is_safe(name) && include.contains(name) && is_gone(name));
+    let mut brought: Vec<String> = bring.cloned().collect();
     let copied = (|| {
-        let extras = super::look_at_all(&repo.top, &bring, path)?;
+        let extras = super::look_at_all(&repo.top, &brought, path)?;
         let all: Vec<_> = extras.iter().collect();
         let problems = super::copy_extras(&repo.top, path, &all)?;
         for extra in &extras {
-            super::files::move_links(&repo.top, path, &extra.links)?;
+            super::files::move_links(&repo.top, path, path, &extra.links)?;
         }
         Ok(problems)
     })();
@@ -872,11 +891,29 @@ fn bring_again(
         Ok(problems) => warnings.extend(problems),
         Err(err) => {
             let err: anyhow::Error = err;
-            warnings.push(format!("Not brought back: {} ({err:#})", bring.join(", ")));
-            return Vec::new();
+            warnings.push(format!(
+                "Not brought back: {} ({err:#})",
+                brought.join(", ")
+            ));
+            brought.clear();
         }
     }
     // The main folder need not have them any more.
-    bring.retain(|name| fs::exists(&join(path, name)));
-    bring
+    brought.retain(|name| fs::exists(&join(path, name)));
+    let Some(stage) = stage else {
+        return brought;
+    };
+    let target = packages::Target {
+        to: path,
+        stage: Some(stage),
+        has: &[],
+        own: &info.own,
+        drop: &|_| Ok(()),
+    };
+    let mut folders = super::package_folders(repo, &include);
+    folders.retain(|folder| info.incomplete.contains(folder));
+    brought.extend(packages::bring_again(
+        &repo.top, &target, &folders, warnings,
+    ));
+    brought
 }

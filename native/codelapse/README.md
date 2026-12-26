@@ -50,9 +50,11 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `worktree.test.mjs`     | Worktrees, against what git makes, also when stopped midway       |
 | `listed.test.mjs`       | Lists with `--details`: size, ignored files, what is merged       |
 | `removed.test.mjs`      | Removing worktrees and bringing them back, and what is kept       |
+| `edited.test.mjs`       | Edits in installed packages stay, whatever was installed later    |
 | `removed-copy.test.mjs` | The same for copies, and `.worktreeinclude` in both               |
 | `stopped.test.mjs`      | Stopping at any moment of removing and bringing back              |
 | `setup.test.mjs`        | Ports, and the command for new worktrees and copies               |
+| `packages.test.mjs`     | Installed packages in new worktrees and copies, also when stopped |
 | `agent.test.mjs`        | Steps of AI agents, their hooks, and undoing one step             |
 | `copy.test.mjs`         | Copies of a project, and bringing changes together                |
 | `spare.test.mjs`        | Copies made in advance, against others, also when stopped midway  |
@@ -67,6 +69,7 @@ read are skipped for root.
 
 `bench/race.mjs` races one or more builds of the program against git; how to run it is at its top.
 `bench/worktree.mjs` races worktrees and copies against git.
+`bench/packages.mjs` compares plain and compressed packages in new worktrees.
 `bench/agents.mjs` times the hooks of agents, undoing a step, and copies.
 `bench/commands.mjs` times everything else a program answers, with a long history.
 
@@ -225,6 +228,16 @@ used only if it is still the same in the project.
 **Worktrees** (`worktree`). [docs/WORKTREES.md](../../docs/WORKTREES.md) says how they are
 made and what is done about the known dangers.
 
+**Packages** (`packages.rs`). A new worktree or copy gets the `node_modules` next to each
+`package.json` that it can have. They are copied like included folders, and then compared
+with what the new folder asks for: npm keeps a list of what it installed in
+`node_modules/.package-lock.json`, and pnpm a copy of its lock file. That file is copied last, so
+half of a copy never looks like a finished installation. In a copy, and when something removed
+comes back, they are made in a hidden folder and renamed when complete. If the setup command begins
+with `npm ci` or `npm install`, it is left out when npm has nothing to do.
+`npm ci` becomes `npm install --no-save` when only some packages differ. The result is compared
+with the lock file, and if it is not the same, the command runs as it is.
+
 **Removed worktrees and copies** (`worktree/kept.rs`, `engine/copies/removed.rs`, `at_risk.rs`,
 `aside.rs`). Removing one is a rename: the folder goes to `.git/codelapse/kept/<id>`, or to
 `.codelapse-removed/<id>` next to it if that is on another drive or it is a copy. So nothing can be
@@ -239,9 +252,19 @@ changes it. Packages go if the installer's mark is there, the installer lists th
 and pip do, and no file changed after the installation that brought its package. An
 installation writes its files without a pause, so the times that programs cannot set back
 (`ctime`) show each one as a group, also if more was installed since. A file that was
-created by one and written in place later is an edit too. A repository or snapshot store
-inside is kept as a whole. A file that is also in the main folder is not reported, but kept,
-as the one there can change.
+created by one and written in place later is an edit too.
+
+Times cannot show everything: an edit while something is installed, or many at once, looks
+like an installation. So packages that were installed after the folder was made are compared
+before anything is deleted (`downloads.rs`): with the archive in npm's cache that the lock file
+names, with the files in pnpm's store, whose names are the hashes of their content, or with
+the hashes in the `RECORD` of a Python package. Without those, the main folder shows how the
+same package was. A package that it does not have is kept. For worktrees this is done in the
+background, so `remove` only keeps the folder if there is something to compare. The list names
+what was found.
+
+A repository or snapshot store inside is kept as a whole. A file that is also in the main
+folder is not reported, but kept, as the one there can change.
 
 Before anything is deleted from packages, it is written down that they are not complete. A
 folder leaves in one step and is deleted then, so a stop never leaves half of one that looks

@@ -293,8 +293,8 @@ it is until you merge again. The panel lists what is left to solve:
   the last 20 seconds, you are asked before a merge. What is not merged yet can be merged later.
 - **Edits that are not saved** in this window are saved first, if you agree. CodeLapse does
   not see edits that are not saved in another window.
-- **Ignored files** are not merged. `node_modules` is brought into a new copy;
-  `vscode-snapshots.copies.include` changes what is. Think before you add files with secrets.
+- **Ignored files** are not merged. Every `node_modules` is brought into a new copy, unless you
+  take it out of `vscode-snapshots.copies.include`. Add other files there that agents need. Think before you add files with secrets.
 - **CodeLapse: Keep Copies Ready** makes copies in advance, so that a new one takes almost no
   time. Each takes as much room as your files.
 

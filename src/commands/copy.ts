@@ -260,11 +260,12 @@ async function addCopy(
   name: string,
   project: string,
 ): Promise<{ path: string; warnings?: string[] }> {
-  const include = await existing(project, getCopyInclude());
+  const wanted = getCopyInclude();
+  const include = await existing(project, wanted);
   const add = (more: object) =>
     snapshotManager.askAside<{ path: string; warnings?: string[] }>(
       'addProjectCopy',
-      { name, ...more },
+      { name, ...withoutPackages(wanted), ...more },
     );
   if (include.length === 0) {
     return await add({});
@@ -279,6 +280,13 @@ async function addCopy(
     return await add({});
   }
 }
+
+/**
+ * Installed packages come along by themselves. Whoever took them out of the
+ * setting does not want that.
+ */
+const withoutPackages = (wanted: string[]) =>
+  wanted.includes('node_modules') ? {} : { noPackages: true };
 
 /** What there is in the project of the files and folders that are to come along. */
 async function existing(project: string, names: string[]): Promise<string[]> {
@@ -767,6 +775,7 @@ async function prepareCopies({ snapshotManager, copies }: Deps): Promise<void> {
       snapshotManager.askAside('prepareProjectCopies', {
         count: amount,
         include,
+        ...withoutPackages(getCopyInclude()),
       }),
   );
   showDone(
