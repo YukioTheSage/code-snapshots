@@ -6,7 +6,7 @@ interface Manifest {
   activationEvents: string[];
   contributes: {
     commands: Array<{ command: string }>;
-    configuration: { properties: Record<string, unknown> };
+    configuration: Array<{ properties: Record<string, unknown> }>;
   };
 }
 
@@ -55,11 +55,12 @@ describe('extension manifest', () => {
   });
 
   it('declares the settings the runtime reads by name', () => {
-    const properties = readManifest().contributes.configuration.properties;
-    const keys = Object.keys(properties);
+    const keys = readManifest().contributes.configuration.flatMap(
+      ({ properties }) => Object.keys(properties),
+    );
 
-    // Read by `extension.ts` when gating the shortcut hint.
-    expect(keys).toContain('vscode-snapshots.ux.showKeyboardShortcutHints');
+    // Read by `getConfirmRestore()`.
+    expect(keys).toContain('vscode-snapshots.ux.confirmRestoreOperations');
     // Read by `getMaxSnapshots()`; the pruning guard depends on it.
     expect(keys).toContain('vscode-snapshots.maxSnapshots');
     // Read by getMaxSnapshotStoreBytes(); size-based retention depends on it.

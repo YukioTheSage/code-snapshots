@@ -24,25 +24,22 @@ function stubConfigurationListener(): ListenerHarness {
 
 function buildService(): SemanticSearchService {
   return new SemanticSearchService(
-    { getSnapshots: () => [], onDidChangeSnapshots: jest.fn() } as never,
     {
-      hasCredentials: jest.fn().mockResolvedValue(true),
-      promptForCredentials: jest.fn(),
+      getSnapshots: () => [],
+      onDidChangeSnapshots: jest.fn(() => ({ dispose: jest.fn() })),
     } as never,
-    { workspaceState: { get: jest.fn(() => []), update: jest.fn() } } as never,
+    {
+      getGeminiApiKey: jest.fn(),
+    } as never,
   );
 }
 
 describe('SemanticSearchService chunker configuration listener', () => {
-  it('refreshes both chunkers when a chunker setting changes', () => {
+  it('refreshes the chunker when a chunker setting changes', () => {
     const listener = stubConfigurationListener();
     const service = buildService();
     const refreshCodeChunker = jest.spyOn(
       (service as any).codeChunker,
-      'refreshConfig',
-    );
-    const refreshEnhanced = jest.spyOn(
-      (service as any).enhancedCodeChunker,
       'refreshConfig',
     );
 
@@ -54,7 +51,6 @@ describe('SemanticSearchService chunker configuration listener', () => {
     // The subscription is the only reason a changed setting takes effect
     // without a window reload.
     expect(refreshCodeChunker).toHaveBeenCalledTimes(1);
-    expect(refreshEnhanced).toHaveBeenCalledTimes(1);
   });
 
   it('refreshes on a chunk overlap change too', () => {

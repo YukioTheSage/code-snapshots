@@ -8,10 +8,39 @@ import { CodeChunk } from './codeChunker';
 import { log, logVerbose } from '../logger';
 import * as path from 'path';
 
+/** Keeps what was worked out for the last file, as its chunks come in a row. */
+class LastFile<T> {
+  private content: string | undefined;
+  private value: T | undefined;
+
+  constructor(private readonly work: (content: string) => T) {}
+
+  of(content: string): T {
+    if (this.content !== content) {
+      this.value = this.work(content);
+      this.content = content;
+    }
+    return this.value as T;
+  }
+}
+
+/** How often each line of more than 20 characters is in the text. */
+function countSubstantialLines(content: string): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const line of content.split('\n')) {
+    const text = line.trim();
+    if (text.length > 20) counts.set(text, (counts.get(text) ?? 0) + 1);
+  }
+  return counts;
+}
+
 /**
  * Relationship Analyzer - Analyzes relationships between code chunks
  */
 export class RelationshipAnalyzer {
+  /** Whether a chunk is a test, kept because every other chunk asks for it. */
+  private readonly tests = new WeakMap<EnhancedCodeChunk, boolean>();
+
   async analyzeRelationships(
     chunk: EnhancedCodeChunk,
     allChunks: EnhancedCodeChunk[],
@@ -57,7 +86,7 @@ export class RelationshipAnalyzer {
     allChunks: EnhancedCodeChunk[],
   ): Promise<ChunkRelationship[]> {
     const relationships: ChunkRelationship[] = [];
-    const chunkContent = chunk.content.toLowerCase();
+    const lowerContent = chunk.content.toLowerCase();
 
     for (const otherChunk of allChunks) {
       if (otherChunk.id === chunk.id) continue;
@@ -66,6 +95,7 @@ export class RelationshipAnalyzer {
       const otherSymbols = otherChunk.metadata.symbols || [];
 
       for (const symbol of otherSymbols) {
+        if (!lowerContent.includes(symbol.toLowerCase())) continue;
         const symbolPattern = new RegExp(
           `\\b${this.escapeRegex(symbol)}\\s*\\(`,
           'gi',
@@ -95,34 +125,40 @@ export class RelationshipAnalyzer {
   ): Promise<ChunkRelationship[]> {
     const relationships: ChunkRelationship[] = [];
     const chunkImports = chunk.metadata.imports || [];
+    // Chunks mostly share a file, so ask about each file once.
+    const importsOfFile = new Map<string, number>();
 
     for (const otherChunk of allChunks) {
       if (otherChunk.id === chunk.id) continue;
 
       // Check if this chunk imports from the other chunk's file
       const otherFilePath = otherChunk.filePath;
-      const otherFileName = path.basename(
-        otherFilePath,
-        path.extname(otherFilePath),
-      );
+      let count = importsOfFile.get(otherFilePath);
+      if (count === undefined) {
+        const otherFileName = path.basename(
+          otherFilePath,
+          path.extname(otherFilePath),
+        );
+        count = chunkImports.filter(
+          (importPath) =>
+            importPath.includes(otherFileName) ||
+            this.isRelatedImport(importPath, otherFilePath),
+        ).length;
+        importsOfFile.set(otherFilePath, count);
+      }
 
-      for (const importPath of chunkImports) {
-        if (
-          importPath.includes(otherFileName) ||
-          this.isRelatedImport(importPath, otherFilePath)
-        ) {
-          relationships.push({
-            type: 'imports',
-            targetChunkId: otherChunk.id,
-            strength: 0.8,
-            description: `Imports from ${otherFilePath}`,
-            direction: 'outgoing',
-            metadata: {
-              confidence: 0.8,
-              source: 'static_analysis',
-            },
-          });
-        }
+      for (let found = 0; found < count; found++) {
+        relationships.push({
+          type: 'imports',
+          targetChunkId: otherChunk.id,
+          strength: 0.8,
+          description: `Imports from ${otherFilePath}`,
+          direction: 'outgoing',
+          metadata: {
+            confidence: 0.8,
+            source: 'static_analysis',
+          },
+        });
       }
     }
 
@@ -173,6 +209,7 @@ export class RelationshipAnalyzer {
     allChunks: EnhancedCodeChunk[],
   ): Promise<ChunkRelationship[]> {
     const relationships: ChunkRelationship[] = [];
+    const lowerContent = chunk.content.toLowerCase();
 
     // Look for variable/constant usage
     for (const otherChunk of allChunks) {
@@ -181,6 +218,7 @@ export class RelationshipAnalyzer {
       const otherSymbols = otherChunk.metadata.symbols || [];
 
       for (const symbol of otherSymbols) {
+        if (!lowerContent.includes(symbol.toLowerCase())) continue;
         // Look for usage patterns (not function calls)
         const usagePattern = new RegExp(
           `\\b${this.escapeRegex(symbol)}(?!\\s*\\()`,
@@ -288,6 +326,15 @@ export class RelationshipAnalyzer {
   }
 
   private isTestChunk(chunk: EnhancedCodeChunk): boolean {
+    let isTest = this.tests.get(chunk);
+    if (isTest === undefined) {
+      isTest = this.looksLikeTest(chunk);
+      this.tests.set(chunk, isTest);
+    }
+    return isTest;
+  }
+
+  private looksLikeTest(chunk: EnhancedCodeChunk): boolean {
     const filePath = chunk.filePath.toLowerCase();
     const content = chunk.content.toLowerCase();
 
@@ -310,6 +357,10 @@ export class RelationshipAnalyzer {
  * Quality Analyzer - Calculates quality metrics for code chunks
  */
 export class QualityAnalyzer {
+  private readonly lineCounts = new LastFile((content) =>
+    countSubstantialLines(content),
+  );
+
   async calculateQualityMetrics(
     chunk: CodeChunk | EnhancedCodeChunk,
     fullContent: string,
@@ -418,22 +469,14 @@ export class QualityAnalyzer {
 
     if (chunkLines.length === 0) return 0;
 
-    let duplicateCount = 0;
-    const otherContent = fullContent.replace(chunk.content, ''); // Remove current chunk
+    // A line is a duplicate when the file has it more often than this chunk.
+    const inFile = this.lineCounts.of(fullContent);
+    const inChunk = countSubstantialLines(chunk.content);
+    const duplicates = chunkLines.filter(
+      (line) => (inFile.get(line) ?? 0) > (inChunk.get(line) ?? 0),
+    );
 
-    for (const line of chunkLines) {
-      if (line.length > 20) {
-        // Only check substantial lines
-        const occurrences = (
-          otherContent.match(new RegExp(this.escapeRegex(line), 'g')) || []
-        ).length;
-        if (occurrences > 0) {
-          duplicateCount++;
-        }
-      }
-    }
-
-    return duplicateCount / chunkLines.length;
+    return duplicates.length / chunkLines.length;
   }
 
   private calculatePerformanceRisk(content: string, language: string): number {
@@ -582,6 +625,8 @@ export class QualityAnalyzer {
  * Context Analyzer - Extracts contextual information about code chunks
  */
 export class ContextAnalyzer {
+  private readonly lines = new LastFile((content) => content.split('\n'));
+
   async extractContextInfo(
     chunk: CodeChunk | EnhancedCodeChunk,
     fullContent: string,
@@ -616,7 +661,7 @@ export class ContextAnalyzer {
     chunk: CodeChunk | EnhancedCodeChunk,
     fullContent: string,
   ): string {
-    const lines = fullContent.split('\n');
+    const lines = this.lines.of(fullContent);
     const contextRadius = 5;
 
     const beforeStart = Math.max(0, chunk.startLine - contextRadius);

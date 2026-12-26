@@ -8,21 +8,24 @@ export function getSnapshotLocation(): string {
 }
 
 /**
- * Maximum snapshots to keep. Never below 1.
- *
- * 0 (or a negative value) would make the prune guard's safety loop exit
- * immediately, so the snapshot just taken would be pruned with nothing left to
- * reference it -- the data loss this floor exists to prevent. A hand-edited
- * settings.json can hold either, and the manifest's `minimum` only constrains
- * the Settings UI, so the read is clamped rather than trusted. Values at or
- * above 1 are returned unchanged, and a wrong-typed value falls back to the
- * same default the setting declares.
+ * The settings the CodeLapse program works with, as far as they are set in
+ * VS Code. It reads the ones in `.vscode/codelapse.json` itself, checks both,
+ * and refuses to work with an invalid one instead of guessing.
  */
-export function getMaxSnapshots(): number {
-  const resolved = resolveSetting<unknown>('maxSnapshots', 50).value;
-  return typeof resolved === 'number' && Number.isFinite(resolved)
-    ? Math.max(1, resolved)
-    : 50;
+export function getProgramSettings(): Record<string, unknown> {
+  // JSON leaves out what is undefined.
+  const given = ({ value, source }: { value: unknown; source: string }) =>
+    source === 'settings' ? value : undefined;
+  return {
+    snapshotLocation: given(resolveSetting('snapshotLocation', undefined)),
+    maxSnapshots: given(resolveSetting('maxSnapshots', undefined)),
+    maxSnapshotStoreBytes: given(
+      resolveSetting('maxSnapshotStoreBytes', undefined),
+    ),
+    git: {
+      addCommitInfo: given(resolveSetting('git.addCommitInfo', undefined)),
+    },
+  };
 }
 
 /** Fallbacks for the chunker settings; they match the schema defaults in `package.json`. */
@@ -69,32 +72,6 @@ export function getSemanticSearchChunkOverlap(): number {
   );
 }
 
-/**
- * Reads a byte count, ignoring a stored value of the wrong type.
- *
- * settings.json can be hand-edited, and "1GB" or -1 would otherwise reach the
- * arithmetic in the retention path. A negative limit reads as "disabled".
- */
-function asByteLimit(value: unknown, fallback: number): number {
-  return typeof value === 'number' && Number.isFinite(value) && value >= 0
-    ? value
-    : fallback;
-}
-
-/**
- * Maximum bytes the snapshot store may occupy; 0 means no limit.
- *
- * Read at call time rather than cached, so changing the setting takes effect on
- * the next snapshot instead of requiring a window reload. The literal key is
- * what the manifest-consistency guard matches against the declared setting.
- */
-export function getMaxSnapshotStoreBytes(): number {
-  return asByteLimit(
-    resolveSetting<unknown>('maxSnapshotStoreBytes', 0).value,
-    0,
-  );
-}
-
 // Note: Logging config is handled directly in logger.ts for simplicity
 // as it needs to react to changes immediately. If more complex config
 // interactions are needed later, this could be centralized here.
@@ -107,6 +84,7 @@ export function getMaxSnapshotStoreBytes(): number {
 export interface AutoSnapshotRule {
   pattern: string;
   intervalMinutes: number;
+  enabled?: boolean;
 }
 
 export function getAutoSnapshotRules(): AutoSnapshotRule[] {
@@ -117,54 +95,14 @@ export function getShowOnlyChangedFiles(): boolean {
   return resolveSetting('showOnlyChangedFiles', true).value;
 }
 
-export interface UxSettings {
-  showWelcomeOnStartup: boolean;
-  confirmRestoreOperations: boolean;
-  useAnimations: boolean;
-  showKeyboardShortcutHints: boolean;
-}
-
 /**
- * Reads a boolean setting, ignoring a stored value of the wrong type.
- *
- * settings.json can be hand-edited, and a truthy string or a 0 would otherwise
- * decide whether a confirmation dialog appears.
+ * Whether to ask before a restore. A value of the wrong type, which someone can
+ * write by hand, must not turn the question off.
  */
-function asBoolean(value: unknown, fallback: boolean): boolean {
-  return typeof value === 'boolean' ? value : fallback;
+export function getConfirmRestore(): boolean {
+  return (
+    vscode.workspace
+      .getConfiguration(CONFIG_SECTION)
+      .get<boolean>('ux.confirmRestoreOperations', true) !== false
+  );
 }
-
-/**
- * The `ux.*` settings.
- *
- * All four were declared, documented in the user guide and surfaced as editable
- * rows in the Settings tree while no code read any of them, so turning off the
- * restore confirmation still prompted.
- *
- * Read at call time rather than cached, so toggling a setting takes effect on
- * the next action instead of requiring a window reload. The keys are written
- * inline so the manifest-consistency guard can see each one being read.
- */
-export function getUxSettings(): UxSettings {
-  const config = vscode.workspace.getConfiguration(CONFIG_SECTION);
-  return {
-    showWelcomeOnStartup: asBoolean(
-      config.get<boolean>('ux.showWelcomeOnStartup', true),
-      true,
-    ),
-    confirmRestoreOperations: asBoolean(
-      config.get<boolean>('ux.confirmRestoreOperations', true),
-      true,
-    ),
-    useAnimations: asBoolean(
-      config.get<boolean>('ux.useAnimations', true),
-      true,
-    ),
-    showKeyboardShortcutHints: asBoolean(
-      config.get<boolean>('ux.showKeyboardShortcutHints', true),
-      true,
-    ),
-  };
-}
-
-// Add functions for any other configuration settings as needed

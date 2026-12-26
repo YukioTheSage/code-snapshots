@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 320" font-family="var(--vscode-font-family, sans-serif)" font-size="15">
+  <rect x="1" y="1" width="518" height="318" rx="8" fill="var(--vscode-editorWidget-background)" stroke="var(--vscode-widget-border, var(--vscode-editorWidget-border))"/>
+  <text x="28" y="42" fill="var(--vscode-foreground)" font-weight="600">Snapshots</text>
+  <rect x="28" y="60" width="464" height="40" rx="4" fill="var(--vscode-input-background)" stroke="var(--vscode-focusBorder)"/>
+  <text x="42" y="86" fill="var(--vscode-foreground)" >Count items in the total #cart</text>
+  <text x="28" y="126" fill="var(--vscode-descriptionForeground)" >Tags: cart.</text>
+  <path d="M28 160H492" stroke="var(--vscode-widget-border, var(--vscode-editorWidget-border))"/>
+  <circle cx="44" cy="195" r="5" fill="var(--vscode-charts-blue)" stroke="var(--vscode-charts-blue)" stroke-width="1.5"/>
+  <text x="62" y="200" fill="var(--vscode-foreground)" >Count items in the total</text>
+  <text x="490" y="200" fill="var(--vscode-descriptionForeground)" font-size="13" text-anchor="end">10:42 AM</text>
+  <circle cx="44" cy="231" r="5" fill="var(--vscode-charts-yellow)" stroke="var(--vscode-charts-yellow)" stroke-width="1.5"/>
+  <text x="62" y="236" fill="var(--vscode-foreground)" >Cart adds up prices</text>
+  <text x="490" y="236" fill="var(--vscode-descriptionForeground)" font-size="13" text-anchor="end">10:15 AM</text>
+  <circle cx="44" cy="267" r="5" fill="none" stroke="var(--vscode-descriptionForeground)" stroke-width="1.5"/>
+  <text x="62" y="272" fill="var(--vscode-foreground)" >First version</text>
+  <text x="490" y="272" fill="var(--vscode-descriptionForeground)" font-size="13" text-anchor="end">9:58 AM</text>
+</svg>
