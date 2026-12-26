@@ -188,7 +188,7 @@ fn keep_unsaved_work(
         };
         let extra: Vec<_>;
         let source = match scan {
-            Some(scan) if !plan.has_unscanned => Source::Scan(scan),
+            Some(scan) if !plan.has_unscanned => Source::Scan(Box::new(scan)),
             other => {
                 drop_later(other);
                 let replaced = journal.replaced();

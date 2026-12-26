@@ -17,16 +17,13 @@ codelapse snapshot create "Before refactoring login"
 - Windows (x64), macOS (Intel or Apple silicon) or Linux (x64 or ARM64)
 - Git, only for the `git` commands
 
-The commands are one program, written in Rust. This package only starts it, and
-npm installs the program for your system next to it. If npm was told to leave out
-optional packages (`--omit=optional`), the program is missing and `codelapse`
-says so.
+This package starts a program written in Rust, which npm installs next to it. If npm
+was told to leave out optional packages (`--omit=optional`), the program is missing and
+`codelapse` says so.
 
-The program also runs without Node. Each release has it as a download for every
-system, and the VS Code extension brings its own, which works in the terminals of
-VS Code without installing anything. On Windows that
-is also quicker, because a command from npm has to start Node first there. For
-scripts with many calls there is `codelapse serve`, which starts once.
+In the terminals of VS Code, `codelapse` works without this package, because the
+extension brings the program with it. On Windows that is also quicker, because a command
+from npm has to start Node first.
 
 ## Everyday use
 
@@ -48,14 +45,19 @@ backup snapshot is taken first, and the answer names it. Files that are ignored,
 too large to save or unreadable are left alone. A restore that fails or is
 stopped is undone by the next command.
 
+With `--files`, only these files are written, and nothing is removed.
+
 [HELP.md](HELP.md) lists every command and option, as `codelapse <command> --help`
 does.
 
 ## In scripts
 
 - The answer is one JSON object on standard output, with or without `--json`.
-  `--silent` prints nothing.
+  `--silent` prints nothing. `watch` and `diagnostics logs --follow` print one a line.
 - The exit code is 0 when `success` in it is `true`, and 1 when it is `false`.
+- An unknown command or option also exits with 1, but prints plain text on standard
+  error and no JSON.
+- Files that could not be saved are in `skipped`, with the reason.
 - No command asks a question, so none waits for an answer.
 - `snapshot create --if-changed` makes no snapshot when nothing changed, and
   answers with `"snapshot": null`.
@@ -67,16 +69,24 @@ npm test || codelapse snapshot restore "$id"
 
 `codelapse batch <file>` runs a list of calls, and `codelapse serve` stays
 running and answers one call a line, which saves starting a program each time.
-[API.md](API.md) explains both. If an AI agent uses the program, give it
-[AI_GUIDE.md](AI_GUIDE.md).
+[API.md](API.md) explains both.
+
+## With an AI agent
+
+[AI_GUIDE.md](AI_GUIDE.md) has a [short prompt](AI_GUIDE.md#a-prompt-to-paste) to paste
+into your `AGENTS.md` or `CLAUDE.md`, and a full guide for the agent.
 
 ## With Git
 
 ```sh
 codelapse git install-hooks          # a snapshot before every rebase, merge and push
 codelapse git commit <id> -m "Login" # a commit from a snapshot
-codelapse git compare <id> HEAD
+codelapse git compare <id> "$(git rev-parse HEAD)" # takes a hash, not a name
 ```
+
+`git commit` commits the files of the snapshot and nothing else. It refuses if there are
+other changes that are not committed, unless your files are already as in the snapshot.
+Files that are new to Git need `--include-untracked`.
 
 Hooks that are there already are kept and run first. A snapshot that fails never
 stops Git. A pull or merge that only moves the branch forward starts no hook.
@@ -122,14 +132,16 @@ This finds code in all snapshots, also code that was deleted later, which has
 If VS Code is open on the same folder, the extension answers and adds more about
 each result. If you gave it a Gemini API key and let the model read your
 snapshots, search also goes by meaning, and your question is sent to Google.
-`search index` sends code there too, if there is a key.
+`search index` sends code there too, if there is a key. `metadata.byMeaning` in the
+answer says whether the model was used.
 
 ## Commands that need VS Code
 
 Analysis and chunks are answered by the extension, so they need VS Code to be
 open on the same folder: `analyze`, `chunk`, `workspace state` and `workspace
 files`. So do the options of `search` that judge code, such as `--quality-min`.
-All others work without it.
+All others work without it. The log and the timings in
+`diagnostics` come from the extension too, and are empty if it does not run.
 
 ## Coming from version 2
 

@@ -1,67 +1,160 @@
 # CodeLapse for AI agents
 
-`codelapse` saves and restores snapshots of a project folder. Take one before you
-change files, so that a change that goes wrong can be undone completely.
+`codelapse` saves and restores snapshots of a project folder. An agent that takes
+one before it changes files can undo all of a change that went wrong, including
+new files and edits that Git does not have yet.
 
-## Rules
+- **You use an AI agent:** paste [the short prompt](#a-prompt-to-paste) into the
+  file with your agent's instructions, such as `AGENTS.md` or `CLAUDE.md`.
+- **You are the agent:** follow [the guide](#the-guide). It holds everything the
+  short prompt says, and more.
 
-1. Run it inside the project you are editing.
-2. Every command prints one JSON object on standard output. The exit code is 0
-   when its `success` is `true`, and 1 when it is `false` and `error` says why.
-3. Take ids from an answer. Never make one up.
-4. A restore replaces changed files and removes files added since the snapshot.
-   Look first with `--dry-run`, and name files with `--files` if only some should
-   go back.
-5. Do not delete snapshots, or change settings, unless you were asked to. No
-   command asks for confirmation.
-6. To find code, also deleted code, use `codelapse search query "<question>"`. It
-   works on this computer. Do not use `search index` unless the user agreed: if
-   they gave VS Code a Gemini key, it sends code to Google.
+## A prompt to paste
 
-## The loop
+```markdown
+## Snapshots with CodeLapse
+
+Use `codelapse` in the project folder to make your changes easy to undo.
+
+- Before you change files, run
+  `codelapse snapshot create "Before: <task>" --tags agent --if-changed` and keep
+  `snapshot.id` from the answer. If `snapshot` is null, nothing changed since the
+  last one: keep `currentSnapshot` from `codelapse status`.
+- Go on only if the command exits with 0. If it does not, tell me what it printed.
+- When the task is done and tested, run
+  `codelapse snapshot create "After: <task>" --tags agent --if-changed`.
+- To undo, run `codelapse snapshot restore <id> --dry-run` first. It lists what
+  would change. If files are in it that you did not touch, they may be my edits:
+  ask me. Otherwise run it again without `--dry-run`.
+- To find old or deleted code, run `codelapse search query "<question>"`.
+- Ask me before you delete snapshots, change settings, use `--force`, or run
+  `codelapse search index`, which can send code to Google.
+- `codelapse <command> --help` shows the options. Do not guess them.
+```
+
+## The guide
+
+### Rules
+
+1. **Run it inside the project you are editing.** `workspace` in the answer of
+   `codelapse status` is the folder it uses. Check it once before you start.
+2. **Take a snapshot before you change files**, and do not start if it failed.
+3. **Take ids from an answer.** Never make one up.
+4. **Look before you restore.** A restore of a whole snapshot replaces changed
+   files and removes files added since, also those that the user or another agent
+   made. Use `--dry-run`, and ask if there are files in it that you do not know.
+5. **Ask the user first** before you delete snapshots, change settings, clean up the
+   store with `--to-limit`, or use `--force`. No command asks for confirmation.
+6. **Do not run `search index` without the user's yes.** It sends code to Google if
+   they gave VS Code a Gemini key. Search does not need it.
+7. **A snapshot is not a commit.** It stays on this computer. Commit when the user
+   wants a commit.
+
+### Reading the answers
+
+- Standard output has one JSON object. You do not need `--json`; it is the default.
+  Do not use `--silent`, which prints nothing.
+- The exit code is 0 when `success` is `true`, and 1 when it is `false`. Then
+  `error` says why.
+- A mistyped command or option is the exception: it exits with 1 and prints plain
+  text such as `error: unknown option '--mode'` on standard error, and no JSON.
+- `warning` and `skipped` can be there when `success` is `true`. `skipped` names files
+  that were left out and why. Tell the user if one of them matters for the task.
+- `timestamp` is in milliseconds since 1970.
+
+### The loop
 
 ```sh
-# 1. Before the change. Nothing new makes no snapshot, and "snapshot" is null.
+# 1. Before the change
 codelapse snapshot create "Before: rename session" --tags agent --if-changed
+```
 
+```json
+{ "success": true, "snapshot": { "id": "snapshot-1798271466516-0b642021" } }
+```
+
+Keep `snapshot.id`. If `snapshot` is `null`, your files are already saved, and the
+snapshot to go back to is `currentSnapshot` in the answer of `codelapse status`.
+
+```sh
 # 2. Change files and run the tests.
 
 # 3a. It worked: keep the result.
-codelapse snapshot create "After: rename session" --tags agent
+codelapse snapshot create "After: rename session" --tags agent --if-changed
 
-# 3b. It did not: go back to the first one.
+# 3b. It did not: look, then go back.
 codelapse snapshot restore <id> --dry-run
 codelapse snapshot restore <id>
 ```
 
-With `--if-changed`, the snapshot to go back to is the new one, or else
-`currentSnapshot` of `codelapse status`.
+The dry run answers with the files in `changes.added`, `changes.modified` and
+`changes.deleted`.
 
-A restore that would lose something first takes a backup. Its answer then names
-it in `backupSnapshot`, so a restore can be undone by restoring that.
+- **Undo a restore:** if a restore would lose something that is in no snapshot, it
+  saves it first. The answer names that snapshot in `backupSnapshot`. Restore it to
+  undo the restore.
+- **Undo only your files:** `codelapse snapshot restore <id> --files src/a.ts,src/b`
+  puts these files and folders back and touches nothing else. It removes nothing, so
+  delete the files you added yourself.
+- **In a long task**, take a snapshot after each step that works. Unchanged files take
+  no more space.
 
-## Commands you need
+### Commands
 
 | To | Run |
 | --- | --- |
-| See where you are | `codelapse status` |
-| Find snapshots | `codelapse snapshot list --limit 10` |
-| See what changed between two | `codelapse snapshot compare <id1> <id2>` |
+| See the project folder and the current snapshot | `codelapse status` |
+| List the newest snapshots | `codelapse snapshot list --limit 10` |
+| Find snapshots by their text or a file | `codelapse snapshot list --search <text>` or `--file <path>` |
+| Compare two snapshots, with the changed lines | `codelapse snapshot compare <id1> <id2>` |
+| List only the files that differ | `codelapse snapshot compare <id1> <id2> --files` |
 | Read a file as it was | `codelapse files show <id> <path>` |
-| Put one file back | `codelapse files restore <id> <path>` |
 | See when a file changed | `codelapse files history <path>` |
-| Work in a folder of your own | `codelapse worktree add ../<name> <branch>`, then work in `path` |
-| Remove it when the work is committed | `codelapse worktree remove ../<name>`, never with `--force` unless the user says so |
-| Commit a snapshot | `codelapse git commit <id> -m "<message>"` |
+| Find code in all snapshots, also deleted code | `codelapse search query "<question>" --limit 5` |
+| Commit a snapshot, if the user asked for a commit | `codelapse git commit <id> -m "<message>"` |
+| Check that nothing is damaged | `codelapse store verify` |
 
-[HELP.md](HELP.md) has all commands, and [API.md](API.md) the same as JSON calls:
-`batch` for a list of them and `serve` for a program that stays running.
+- A part of an id is enough if it fits only one snapshot.
+- To put one file back, use `snapshot restore <id> --files <path>`. `files restore`
+  also works, but leaves a copy of the replaced file next to it.
+- In search results, `isGone` means that the newest version does not have this code
+  any more. `startLine` and `endLine` count from 1.
+- `git commit` refuses if there are other changes that are not committed, unless your
+  files are already as in the snapshot. Files that are new to Git need
+  `--include-untracked`.
 
-## When it fails
+[HELP.md](HELP.md) has all commands and options.
 
-| `error` says | Do |
+### Several agents at once
+
+Agents that share a folder also share its snapshots, and a full restore by one undoes
+the work of the others. Give each its own folder:
+
+```sh
+codelapse worktree add ../app-login feature/login  # then work in "path"
+codelapse worktree remove ../app-login             # when all is committed
+```
+
+`remove` refuses if work would be lost. Do not add `--force`; tell the user what it
+says. The branch stays.
+
+### Many calls
+
+`codelapse batch calls.json` runs a list of calls, and `codelapse serve` stays running
+and answers one JSON call a line. [API.md](API.md) has the methods. In a batch, one
+failed call does not stop the next, so do not put a restore after a call that has to
+work first. `api` answers with a `result` in which `success` can be `false`: check both.
+
+### When it fails
+
+| What you see | What to do |
 | --- | --- |
-| A snapshot is not found | List the snapshots and use an id from there |
-| It needs VS Code | Use another command; only the user can open VS Code |
-| Another command is using the store | Wait and try again, or give `--timeout <ms>` |
-| Anything else | Tell the user what it says. Do not delete `.snapshots` |
+| `codelapse` is not found | Ask the user to run `npm install -g codelapse-cli`, or go on without snapshots if they agree |
+| `Snapshot … not found` | List the snapshots and use an id from there |
+| `… matches 4 snapshots` | Type more of the id |
+| `This needs VS Code …` | Use another command. It means `analyze`, `chunk`, `workspace state`, `workspace files` and search options that judge code, such as `--quality-min` |
+| `The snapshot store is busy …` | Wait and try again, or wait longer with `--timeout <ms>` |
+| `Refusing to write the snapshot over a dirty working tree …` | Do not stash or commit the user's changes yourself. Ask |
+| `keptAboveLimit` in an answer | The snapshot was saved. Pass the `warning` on to the user |
+| A restore fails | Stop changing files. It is undone, now or by the next command. Tell the user what it says |
+| Anything else | Tell the user what it says. Never delete or edit `.snapshots` |

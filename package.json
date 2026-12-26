@@ -1,7 +1,7 @@
 {
   "name": "vscode-snapshots",
   "displayName": "CodeLapse",
-  "description": "Simple Git-like code snapshots with easy navigation and improved user experience",
+  "description": "Save snapshots of your whole project, see what changed, and go back safely. Works next to Git, on your own computer, also with AI agents.",
   "version": "0.10.0",
   "private": true,
   "publisher": "YukioTheSage",

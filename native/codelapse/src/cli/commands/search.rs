@@ -173,7 +173,7 @@ const PATTERN_ADVICE: &[&str] = &[
 ];
 
 pub static COMMANDS: &[Command] = &[
-    Command::new("search query", "<query>", "Search by meaning", run)
+    Command::new("search query", "<query>", "Search the code of all snapshots", run)
         .alias("q")
         .ask(&Ask {
             reply: &[
@@ -249,19 +249,24 @@ pub static COMMANDS: &[Command] = &[
 
 /// The same searches, whose answers hold everything the extension said.
 pub static DETAILED_COMMANDS: &[Command] = &[
-    Command::new("search-enhanced query", "<query>", "Search by meaning", run)
-        .alias("q")
-        .ask(&Ask {
-            reply: &[
-                Part("query", Source::Arg),
-                ALL_RESULTS,
-                METADATA,
-                SUGGESTIONS,
-                RELATED_QUERIES,
-            ],
-            ..BY_MEANING
-        })
-        .suggestions(&["Check the options", "Check which snapshots there are"]),
+    Command::new(
+        "search-enhanced query",
+        "<query>",
+        "Search the code of all snapshots",
+        run,
+    )
+    .alias("q")
+    .ask(&Ask {
+        reply: &[
+            Part("query", Source::Arg),
+            ALL_RESULTS,
+            METADATA,
+            SUGGESTIONS,
+            RELATED_QUERIES,
+        ],
+        ..BY_MEANING
+    })
+    .suggestions(&["Check the options", "Check which snapshots there are"]),
     Command::new(
         "search-enhanced behavioral",
         "<description>",

@@ -1,7 +1,8 @@
 # CodeLapse developer guide
 
 How the parts fit together and where to change what. For setting up, testing and
-sending a change, see [CONTRIBUTING.md](../CONTRIBUTING.md).
+sending a change, see [CONTRIBUTING.md](../CONTRIBUTING.md). AI agents get their rules
+from [AGENTS.md](../AGENTS.md).
 
 ## The parts
 
@@ -63,7 +64,9 @@ the extension, and `native/codelapse/target/release/`. So after `cargo build
 preview, asks for confirmation, refuses to overwrite unsaved editors without a
 yes, and reloads open editors afterwards.
 
-**How the extension should feel.** These keep it consistent:
+### How the extension should feel
+
+These keep it consistent:
 
 - A command about a snapshot uses the row it was started from, or lets people
   pick one. So all of them work from the Command Palette.
@@ -76,6 +79,8 @@ yes, and reloads open editors afterwards.
 - A snapshot has at most three buttons, and the last one opens its menu. They never
   cover its name.
 - What people do most is always in sight: saving a snapshot, and what is in none.
+
+### More about the extension
 
 **Settings.** What is set in VS Code wins, then `.vscode/codelapse.json`, then the
 default. The program gets the settings of VS Code when it starts, and is started

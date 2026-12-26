@@ -1,7 +1,8 @@
 # CodeLapse API
 
 The same work as the commands, asked for with JSON. A method has a name and takes
-one JSON object as its data.
+one JSON object as its data. Use it from a program that makes many calls. For a few,
+the [commands](HELP.md) are easier.
 
 ## One call
 
@@ -15,6 +16,12 @@ codelapse api takeSnapshot --data '{"description":"Before refactoring","tags":["
 
 `result` is what the method gives. The outer `success` says that the call itself
 worked, so also look at `result.success` where there is one.
+
+If the call did not work, there is an `error` in place of the result, and the exit code is 1:
+
+```json
+{ "success": false, "error": "Snapshot zz not found" }
+```
 
 ## A list of calls
 
@@ -39,6 +46,9 @@ until its input ends. The VS Code extension uses the program this way.
 {"id":1,"success":true,"result":{"success":true,"mode":"standalone","totalSnapshots":3}}
 ```
 
+A line that is not JSON gets an answer with `"id": null`. A call that fails has
+`"success": false` and an `error`, and the program goes on with the next one.
+
 `--workspace <folder>` uses exactly that folder. Without it, the project around
 the current folder is used, as for all commands.
 
@@ -46,13 +56,15 @@ the current folder is used, as for all commands.
 
 | Commands | Without VS Code |
 | --- | --- |
-| `snapshot`, `files`, `filter`, `git`, `rules`, `config`, `store`, `diagnostics`, `utility` | Yes |
+| `snapshot`, `files`, `filter`, `git`, `worktree`, `rules`, `config`, `store`, `diagnostics`, `utility` | Yes |
 | `status`, `watch`, `api`, `batch`, `serve`, `workspace info` | Yes |
-| `search`, `search-enhanced`, `analyze`, `chunk` | No |
-| `workspace state`, `workspace files`, `diagnostics logs --follow` | No |
+| `search`, `search-enhanced` | Yes, except with options that judge code, such as `--quality-min` or `--patterns` |
+| `analyze`, `chunk`, `workspace state`, `workspace files`, `diagnostics logs --follow` | No |
 
 A command that needs VS Code fails with `"success": false` and says so when no
-extension answers in the same folder.
+extension answers in the same folder. Three work without it but have little to say:
+`diagnostics logs` and `diagnostics performance` are empty, and `search pattern` only
+finds the name of the pattern as a word.
 
 ## Methods
 

@@ -17,6 +17,8 @@ stays on npm for `codelapse-cli` 2.x.
   `optionalDependencies`. A test fails if they differ.
 - `package.json` and `package-lock.json` for the extension.
 - Move the notes under "Unreleased" in `CHANGELOG.md` to the new version.
+- Update the versions in [SECURITY.md](../SECURITY.md#supported-versions). The guides on `main`
+  describe the code on `main`, so release soon after a change to them is merged.
 
 ## 2. Run the checks
 

@@ -42,7 +42,7 @@ pub fn create_if_changed(
 /// What a backup is made of.
 pub enum Source<'a> {
     /// A scan that has put everything in the store.
-    Scan(Scan),
+    Scan(Box<Scan>),
     /// The workspace, and these files even if they are ignored.
     Workspace(&'a [String]),
 }
@@ -60,7 +60,7 @@ pub fn back_up(
     let (snapshot, scan) = match source {
         Source::Scan(scan) => {
             store.objects.check()?;
-            (describe(store, config, details, &scan), scan)
+            (describe(store, config, details, &scan), *scan)
         }
         Source::Workspace(extra) => prepare(store, config, details, extra)?,
     };
