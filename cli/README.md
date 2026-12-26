@@ -97,8 +97,16 @@ These are ordinary Git worktrees, made faster.
 
 `codelapse config list` shows the settings, and `codelapse config set <key> <value>`
 changes one. They are in `.vscode/codelapse.json`, which the extension reads too.
-What is left out of snapshots is in `.snapshotignore`, or in `.gitignore` if there
-is no such file.
+What is left out of snapshots is in `.snapshotignore` or, if there is no such file,
+what Git ignores.
+
+A save deletes at most three snapshots above the limit. If there are more, it keeps
+them all and answers with `keptAboveLimit` and a `warning`. To delete them, run
+`codelapse store cleanup --to-limit`.
+
+The project is the nearest folder above with a `.git`, `package.json`,
+`tsconfig.json`, `.snapshots` or `.vscode/codelapse.json`. Your home folder is only
+used if you run a command right in it.
 
 ## Search
 

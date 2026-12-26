@@ -70,6 +70,7 @@ extension answers in the same folder.
 | `batchAnalyze` |  | Answered by VS Code |
 | `batchSearch` |  | Answered by VS Code |
 | `chunkSnapshot` |  | Answered by VS Code |
+| `cleanUpStore` | `store cleanup` | toLimit |
 | `clearLogs` | `diagnostics clear-logs` | olderThan, level |
 | `compareSnapshotFile` | `files compare` | **snapshotId1**, **snapshotId2**, **filePath**, contextLines, ignoreWhitespace |
 | `compareSnapshots` | `snapshot compare` | **snapshotId1**, **snapshotId2** |

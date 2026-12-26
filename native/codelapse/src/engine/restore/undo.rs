@@ -5,7 +5,7 @@ use super::apply::{remove_folder_tree, sync};
 use super::journal::{Change, FileState, Journal};
 use super::plan::look_at;
 use crate::engine::{Hash, Kind, NO_HASH, Store};
-use crate::fs::{self, Sync};
+use crate::fs::{self, StatKind, Sync};
 use crate::git::{git, read_head};
 use crate::path::{is_safe, join, parent};
 use crate::util::{crash_point, warn};
@@ -41,10 +41,10 @@ pub fn undo(store: &mut Store, journal: &Journal) -> Result<()> {
         failed: Vec::new(),
     };
     for folder in &journal.created {
-        if is_safe(&folder.path) {
-            undo.remove_created(&folder.path, &folder.hash);
-        } else {
+        if !is_safe(&folder.path) {
             undo.fail(&folder.path);
+        } else if undo.link_above(&folder.path).is_none() {
+            undo.remove_created(&folder.path, &folder.hash);
         }
     }
     for change in journal.writes.iter().rev() {
@@ -56,6 +56,9 @@ pub fn undo(store: &mut Store, journal: &Journal) -> Result<()> {
         .rev()
         .filter(|folder| is_safe(folder))
     {
+        if undo.link_above(folder).is_some() {
+            continue;
+        }
         let _ = fs::remove_dir(&undo.full(folder));
     }
     for change in journal.deletes.iter().rev() {
@@ -91,6 +94,17 @@ impl Undo<'_> {
 
     fn fail(&mut self, path: &str) {
         self.failed.push(path.to_owned());
+    }
+
+    /// The first folder above path that is a link. What is behind one may be
+    /// outside the workspace, and a restore never writes there, so neither does
+    /// this. The journal can come from somebody else, with a cloned repository.
+    fn link_above<'p>(&self, path: &'p str) -> Option<&'p str> {
+        let mut folders = path.match_indices('/').map(|(end, _)| &path[..end]);
+        folders.find(|folder| {
+            fs::lstat(&self.full(folder))
+                .is_ok_and(|stat| matches!(stat.kind, StatKind::Link | StatKind::Other))
+        })
     }
 
     /// Removes what the restore created in a folder that was not there before.
@@ -140,6 +154,13 @@ impl Undo<'_> {
 
     fn try_to_put_back(&self, change: &Change) -> Result<()> {
         let (path, before, after) = (&change.path, &change.before, &change.after);
+        if let Some(link) = self.link_above(path) {
+            // The restore had not got here, or the link was made after it.
+            warn(format!(
+                "Warning: {path} was left as it is, because {link} is a link"
+            ));
+            return Ok(());
+        }
         let full = self.full(path);
         if after.kind != Kind::None {
             let _ = fs::remove(&near(&full));

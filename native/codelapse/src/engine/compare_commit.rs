@@ -170,7 +170,7 @@ fn find_deleted(
     files: &FileMap,
     commit: &Commit,
 ) -> Result<Vec<Difference>> {
-    let mut absences = Absences::new(store, snapshot);
+    let mut absences = Absences::new(store, snapshot)?;
     let mut deleted = Vec::new();
     for (path, old) in &commit.files {
         if !files.contains_key(path)

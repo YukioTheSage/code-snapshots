@@ -1,6 +1,7 @@
 //! Folder listings: the names, kinds and hashes of what is in a folder. They
 //! are stored like any other content, so two equal folders have the same hash.
 
+use super::Snapshot;
 use super::objects::{Hash, NO_HASH};
 use super::store::Store;
 use crate::path::{is_git_name, is_valid_name, join};
@@ -169,9 +170,18 @@ impl Store {
 
     /// Everything that some snapshot uses.
     pub fn reachable(&self) -> Result<HashSet<Hash>> {
-        let roots = self.snapshots().iter().map(|snapshot| snapshot.root);
-        let (mut live, files) = self.all_under(roots, Err)?;
+        self.reachable_without(|_| false)
+    }
+
+    pub fn reachable_without(&self, is_gone: impl Fn(&Snapshot) -> bool) -> Result<HashSet<Hash>> {
+        let snapshots = || {
+            self.snapshots()
+                .iter()
+                .filter(|snapshot| !is_gone(snapshot))
+        };
+        let (mut live, files) = self.all_under(snapshots().map(|snapshot| snapshot.root), Err)?;
         live.extend(files);
+        live.extend(snapshots().filter_map(Snapshot::rules));
         Ok(live)
     }
 

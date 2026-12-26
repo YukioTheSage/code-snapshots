@@ -125,6 +125,7 @@ fn describe(store: &Store, config: &Config, details: Details, scan: &Scan) -> Sn
         is_selective: details.is_selective,
         selected_files: details.selected_files,
         root: scan.root.hash,
+        rules: scan.rules,
         file_count: scan.file_count,
         total_bytes: scan.total_bytes,
         skipped: scan.skipped.clone(),

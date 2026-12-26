@@ -156,7 +156,8 @@
           "vscode-snapshots.semanticSearch.autoIndex": {
             "type": "boolean",
             "default": false,
-            "description": "Prepare every new snapshot for search in the background. With a Gemini API key this sends new code to Google without asking.",
+            "scope": "application",
+            "description": "Prepare every new snapshot for search in the background. With a Gemini API key this sends new code to Google without asking. A project cannot turn this on, only your own settings can.",
             "order": 4
           },
           "vscode-snapshots.semanticSearch.embedding.model": {

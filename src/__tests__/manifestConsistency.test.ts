@@ -197,4 +197,15 @@ describe('manifest consistency', () => {
       expect(when).toMatch(/webviewSection (== snapshot|== file|=~ )/);
     }
   });
+
+  it('lets no project turn on sending code to Google', () => {
+    const settings = readManifest().contributes.configuration.map(
+      ({ properties }) => properties,
+    );
+    expect(
+      Object.assign({}, ...settings)[
+        'vscode-snapshots.semanticSearch.autoIndex'
+      ],
+    ).toMatchObject({ default: false, scope: 'application' });
+  });
 });

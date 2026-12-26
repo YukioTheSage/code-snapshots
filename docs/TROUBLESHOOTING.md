@@ -101,7 +101,7 @@ codelapse --version
    - Check if `.snapshots` directory is writable
 
 4. **File Exclusions**:
-   - Review `.snapshotignore` if present, otherwise `.gitignore`; their user rules are not combined
+   - Review `.snapshotignore` if present, otherwise what Git ignores: `git check-ignore -v <file>` names the rule. The two are not combined
    - Ensure not all files are being excluded
    - Temporarily rename ignore files to test
 
@@ -545,7 +545,7 @@ This only concerns the Gemini model. If Google says it is asked too often, CodeL
    ```
 
 2. **Cleanup Strategies**:
-   - Set a size limit with `maxSnapshotStoreBytes`, or reduce `maxSnapshots`
+   - Set a size limit with `maxSnapshotStoreBytes`, or reduce `maxSnapshots`. Then run `codelapse store cleanup --to-limit`
    - Delete old snapshots manually
    - Move workspace to drive with more space
 

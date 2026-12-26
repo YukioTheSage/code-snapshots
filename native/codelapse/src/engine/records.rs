@@ -10,7 +10,7 @@ use std::collections::HashMap;
 use xxhash_rust::xxh3::xxh3_64;
 
 /// Changes when Snapshot does.
-const MAGIC: &[u8; 8] = b"CLRECRD1";
+const MAGIC: &[u8; 8] = b"CLRECRD2";
 /// So many records may be missing before the file is written again.
 const MISSING_ALLOWED: usize = 16;
 

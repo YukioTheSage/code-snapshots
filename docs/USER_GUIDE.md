@@ -150,6 +150,11 @@ many snapshots take little space. Large files that change often are stored whole
 each time: [leave them out](#file-exclusion), or set
 `vscode-snapshots.maxSnapshotStoreBytes`.
 
+A save deletes at most three snapshots. If more are above the limit, somebody has
+probably changed it, or another branch has a different one in
+`.vscode/codelapse.json`. Then all are kept, and CodeLapse asks what to do. In a
+terminal, `codelapse store cleanup --to-limit` deletes them.
+
 ## Automatic snapshots
 
 **Automatic Snapshots...** in the **...** menu of the list has two kinds:
@@ -220,8 +225,8 @@ What to know first:
 
 - **The text of your code is sent to Google**, and so is each question you type after that. Check that this is allowed for the code you work on.
 - Google may charge for it. What the model made of the code is kept on your computer and not sent anywhere else.
-- Files that snapshots leave out are not sent.
-- With `vscode-snapshots.semanticSearch.autoIndex`, new code is sent after every snapshot. This is off by default.
+- Files that snapshots leave out are not sent. Neither are files that are there to hold secrets, by their names: `.env`, private keys and certificates, `credentials.json` and the like. A password inside other code is sent with it.
+- With `vscode-snapshots.semanticSearch.autoIndex`, new code is sent after every snapshot. This is off by default, and only your own settings can turn it on, not those of a project.
 - To stop, run **CodeLapse: Set AI Search Key...** again and leave the box empty. To remove what the model made, delete the `.vectors` files in `store/search`.
 
 Earlier versions kept vectors in an index called `codelapse-snapshots` in your Pinecone account. CodeLapse does not use it any more and has forgotten the key. You can delete the index there.
@@ -238,9 +243,17 @@ folders stay as they are.
 These are left out:
 
 - `.git`, `.snapshots`, `node_modules`, `venv` and `.venv`
-- what `.snapshotignore` names, or `.gitignore` if there is no `.snapshotignore`.
-  The two are not combined
+- what `.snapshotignore` names. If there is no such file, what Git ignores:
+  `.gitignore` files, also those above the project folder, `.git/info/exclude`,
+  and your own ignore file for all repositories. The two are not combined
 - files over 100 MB. `maxFileBytes` in `.vscode/codelapse.json` changes that
+
+A snapshot remembers the rules it was made with. A restore keeps the files that
+they left out, and lists them. Snapshots made before this version do not know what
+their `.snapshotignore` said.
+
+The store has a `.gitignore` of its own, so it does not get into a commit. If you
+do want it in Git, leave an empty `.gitignore` in `.snapshots/store`.
 
 ## Settings reference
 

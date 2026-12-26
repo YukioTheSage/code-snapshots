@@ -151,6 +151,8 @@ export class SnapshotManager implements vscode.Disposable {
   public readonly loaded: Promise<void>;
   /** Why the list could not be read when the window opened. */
   public loadError?: string;
+  /** Once for each window is enough, as automatic snapshots go on. */
+  private hasAskedAboutLimit = false;
   private refreshing: Promise<void> = Promise.resolve();
   private storeWatcher?: vscode.Disposable;
   private storeEventTimer?: NodeJS.Timeout;
@@ -530,17 +532,20 @@ export class SnapshotManager implements vscode.Disposable {
       selectedFiles?: string[];
     } = {},
   ): Promise<TakeSnapshotOutcome> {
-    const { snapshot, skipped } = await this.ask<{
-      snapshot: Snapshot | null;
-      skipped?: SkippedFile[];
-    }>('takeSnapshot', {
-      ...contextOptions,
-      // Nothing was chosen, so all of it is meant.
-      isSelective:
-        contextOptions.isSelective && !!contextOptions.selectedFiles?.length,
-      description,
-      skipUnchanged: contextOptions.tags?.includes('auto') ?? false,
-    });
+    const { snapshot, skipped, deletedByLimit, keptAboveLimit } =
+      await this.ask<{
+        snapshot: Snapshot | null;
+        skipped?: SkippedFile[];
+        deletedByLimit?: number;
+        keptAboveLimit?: number;
+      }>('takeSnapshot', {
+        ...contextOptions,
+        // Nothing was chosen, so all of it is meant.
+        isSelective:
+          contextOptions.isSelective && !!contextOptions.selectedFiles?.length,
+        description,
+        skipUnchanged: contextOptions.tags?.includes('auto') ?? false,
+      });
     if (!snapshot) {
       log('No snapshot taken: nothing changed.');
       return { created: false, reason: 'no-changes' };
@@ -549,8 +554,51 @@ export class SnapshotManager implements vscode.Disposable {
     for (const { path: file, reason } of skipped ?? []) {
       log(`Not in snapshot ${snapshot.id}: ${file} (${reason})`);
     }
+    if (deletedByLimit) {
+      log(`Deleted ${deletedByLimit} old snapshots above the limit.`);
+    }
     await this.refreshAfterChange();
+    if (keptAboveLimit && !this.hasAskedAboutLimit) {
+      this.hasAskedAboutLimit = true;
+      // The snapshot is there, so nobody has to wait for an answer.
+      void this.askAboutLimit();
+    }
     return { created: true, snapshot };
+  }
+
+  /**
+   * The program keeps old snapshots when a save would delete many at once: the
+   * limit may only be different because of another branch.
+   */
+  private async askAboutLimit(): Promise<void> {
+    const remove = 'Delete the Oldest';
+    const change = 'Open Settings';
+    const choice = await vscode.window.showWarningMessage(
+      'There are far more snapshots than the limit in the settings allows. None was deleted, in case the limit was changed by mistake.',
+      remove,
+      change,
+    );
+    if (choice === change) {
+      await vscode.commands.executeCommand(
+        'workbench.action.openSettings',
+        'vscode-snapshots.maxSnapshot',
+      );
+    }
+    if (choice !== remove) {
+      return;
+    }
+    try {
+      const { deletedByLimit } = await this.ask<{ deletedByLimit?: number }>(
+        'cleanUpStore',
+        { toLimit: true },
+      );
+      log(`Deleted ${deletedByLimit ?? 0} old snapshots above the limit.`);
+    } catch (error) {
+      void vscode.window.showErrorMessage(
+        `The old snapshots were not deleted: ${describe(error)}`,
+      );
+    }
+    await this.refreshAfterChange();
   }
 
   public async updateSnapshotContext(

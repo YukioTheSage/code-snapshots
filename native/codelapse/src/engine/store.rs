@@ -1,6 +1,7 @@
 //! The store on disk and the lock around it.
 //!
 //! ```text
+//! .gitignore           keeps all of this out of git
 //! format               version of this layout
 //! lock                 held while a command uses the store
 //! packs/<n>.pack       file contents and folder listings; never changed
@@ -13,6 +14,7 @@
 //! tmp/                 unfinished work, emptied by the next writer
 //! ```
 
+use super::cleanup::Cleaned;
 use super::objects::Objects;
 use super::records::{self, Known};
 use super::snapshot::{Current, Snapshot};
@@ -27,6 +29,8 @@ use std::time::{Duration, Instant};
 
 const FORMAT: &str = "1";
 pub const JOURNAL: &str = "restore.journal";
+/// Everything in the store that is a folder.
+const FOLDERS: [&str; 4] = ["packs", "snapshots", "tmp", "search"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Access {
@@ -47,6 +51,8 @@ pub struct Store {
     /// Records that cannot be read.
     damaged_records: Vec<String>,
     current: Current,
+    /// What the limits did to older snapshots since the store was opened.
+    pub cleaned: Cleaned,
     /// Last, so that it is given back after everything else is closed.
     lock: Option<Lock>,
 }
@@ -70,6 +76,7 @@ impl Store {
             snapshots: Vec::new(),
             damaged_records: Vec::new(),
             current: Current::default(),
+            cleaned: Cleaned::default(),
             lock: None,
         };
         let has_old = !legacy::find_new(&store).is_empty();
@@ -148,6 +155,20 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps the store out of git, since it holds what ignored files once held.
+    /// It is only about the store itself, as snapshotLocation can name a folder
+    /// with other things in it. Somebody who wants the store in git can leave an
+    /// empty file here.
+    fn keep_out_of_git(&self) {
+        if !fs::exists(&self.path(".gitignore"))
+            && let Err(err) = self.write_safely(".gitignore", b"*\n")
+        {
+            warn(format!(
+                "Warning: the snapshots are not kept out of git: {err}"
+            ));
+        }
+    }
+
     fn wait_for_lock(&self, access: Access, timeout: Duration) -> Result<Lock> {
         let path = self.path("lock");
         let mut options = OpenOptions::new();
@@ -217,6 +238,7 @@ impl Store {
             for name in left_over.into_iter().filter_map(|entry| entry.name.ok()) {
                 let _ = fs::remove(&join(&tmp, &name));
             }
+            self.keep_out_of_git();
         }
         self.objects.load()?;
         self.load_records()
@@ -399,9 +421,11 @@ fn check_folders(workspace: &str, dir: &str) -> Result<()> {
     let ends = ends
         .map(|(i, _)| workspace.len() + 1 + i)
         .chain([dir.len()]);
-    for path in ends.map(|end| &dir[..end]) {
-        match fs::lstat(path) {
-            Err(fs::Error::NotFound) => break,
+    let above = ends.map(|end| dir[..end].to_owned());
+    let inside = FOLDERS.map(|name| join(dir, name));
+    for path in above.chain(inside) {
+        match fs::lstat(&path) {
+            Err(fs::Error::NotFound) => {}
             Err(err) => {
                 return Err(err).with_context(|| format!("Cannot open the snapshot folder {path}"));
             }

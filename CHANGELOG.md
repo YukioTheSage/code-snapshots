@@ -15,8 +15,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   **New**, **Open** and **Remove Worktree** and **Keep Worktrees Ready**. See
   [Worktrees](docs/WORKTREES.md).
 
+### Security
+
+- A cloned repository could write files outside its own folder as soon as any
+  command ran in it, through links and a made-up record of a stopped restore.
+- Files that are there to hold secrets, such as `.env` and private keys, are never
+  given to Gemini, also if snapshots have them. A project can no longer turn on
+  `semanticSearch.autoIndex`; only your own settings can.
+- Snapshots leave out what Git leaves out because of `.git/info/exclude`, your
+  own ignore file for all repositories, and `.gitignore` files above the project
+  folder. The snapshot store keeps itself out of Git.
+
 ### Fixed
 
+- A lower limit, for example on another branch, deleted most of the history at the
+  next save without a word. Now a save deletes at most three snapshots. If there
+  are more above the limit, it keeps them and says so, and
+  `codelapse store cleanup --to-limit` deletes them.
+- A restore deleted files that the snapshot had left out because of a
+  `.snapshotignore` that is gone or has changed. Snapshots now remember their
+  ignore rules. Those made before this do not have them.
+- A restore could lose the files of a folder that had been replaced by a link.
+- In a terminal, the home folder was taken for the project if none was found on
+  the way up, because VS Code has a `.vscode` folder there.
 - A worktree inside the project was saved in snapshots, and a restore deleted its
   files. It is now left alone.
 

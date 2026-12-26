@@ -322,3 +322,45 @@ describe('the files of a snapshot', () => {
     expect(listSnapshotFiles).toHaveBeenCalledTimes(2);
   });
 });
+
+describe('more snapshots than the limit allows', () => {
+  const warn = vscode.window.showWarningMessage as jest.Mock;
+  const take = (keptAboveLimit?: number) => ({
+    snapshot: snapshot('new', 9),
+    keptAboveLimit,
+  });
+  const settle = () => new Promise((resolve) => setImmediate(resolve));
+
+  beforeEach(() => warn.mockReset());
+
+  it('says nothing at the limit', async () => {
+    const manager = await managerFor(fakeEngine({ takeSnapshot: take() }));
+    await manager.takeSnapshot('new');
+    expect(warn).not.toHaveBeenCalled();
+  });
+
+  it('asks once, and deletes nothing without a yes', async () => {
+    const engine = fakeEngine({ takeSnapshot: take(17) });
+    const manager = await managerFor(engine);
+    warn.mockResolvedValue(undefined);
+    expect((await manager.takeSnapshot('new')).created).toBe(true);
+    await manager.takeSnapshot('newer');
+    await settle();
+    expect(warn).toHaveBeenCalledTimes(1);
+    expect(asked(engine, 'cleanUpStore')).toEqual([]);
+  });
+
+  it('deletes the oldest after a yes', async () => {
+    const engine = fakeEngine({
+      takeSnapshot: take(17),
+      cleanUpStore: { deletedByLimit: 17 },
+    });
+    const manager = await managerFor(engine);
+    warn.mockResolvedValue('Delete the Oldest');
+    await manager.takeSnapshot('new');
+    await settle();
+    expect(asked(engine, 'cleanUpStore')).toEqual([
+      ['cleanUpStore', { toLimit: true }],
+    ]);
+  });
+});

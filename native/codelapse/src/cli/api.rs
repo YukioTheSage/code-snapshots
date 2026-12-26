@@ -206,6 +206,7 @@ static METHODS: &[Method] = &[
     Method::of_extension("batchAnalyze"),
     Method::of_extension("batchSearch"),
     Method::of_extension("chunkSnapshot"),
+    Method::new("cleanUpStore", "store cleanup").fields(&[option("to-limit", "toLimit")]),
     Method::new("clearLogs", "diagnostics clear-logs").fields(&[option("older-than", "olderThan"), option("level", "level")]),
     Method::new("compareSnapshotFile", "files compare").fields(&[arg(0, "snapshotId1|id1"), arg(1, "snapshotId2|id2"), arg(2, "filePath"), option("context", "contextLines|options.contextLines"), option("ignore-whitespace", "ignoreWhitespace|options.ignoreWhitespace")]),
     Method::new("compareSnapshots", "snapshot compare").pick("comparison").fields(&[arg(0, "snapshotId1|id1"), arg(1, "snapshotId2|id2")]),

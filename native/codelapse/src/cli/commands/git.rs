@@ -254,6 +254,7 @@ fn run_auto_commit(call: &Call) -> Result<Reply> {
             "message",
             format!("Auto-snapshot created before {operation}"),
         )
+        .with_cleaned(&store)
         .with_skipped(&snapshot.skipped))
 }
 

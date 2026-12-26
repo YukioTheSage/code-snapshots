@@ -2,6 +2,7 @@
 //! that say that the file was not there.
 
 use super::ignore::Rules;
+use super::rule_files::RuleFiles;
 use super::{Snapshot, Store};
 use crate::path::{base_name, is_under, join, parent};
 use anyhow::Result;
@@ -23,6 +24,9 @@ pub enum Reason {
 pub struct Absences<'a> {
     store: &'a Store,
     snapshot: &'a Snapshot,
+    /// The rules that held for all of the snapshot.
+    top: Arc<Rules>,
+    use_gitignore: bool,
     /// The rules in the snapshot for each folder.
     rules: HashMap<String, Arc<Rules>>,
     /// Every file in a snapshot of the older version, once it is needed.
@@ -30,13 +34,20 @@ pub struct Absences<'a> {
 }
 
 impl<'a> Absences<'a> {
-    pub fn new(store: &'a Store, snapshot: &'a Snapshot) -> Absences<'a> {
-        Absences {
+    pub fn new(store: &'a Store, snapshot: &'a Snapshot) -> Result<Absences<'a>> {
+        let rule_files = match snapshot.rules() {
+            Some(hash) => RuleFiles::decode(&store.objects.get(&hash)?)?,
+            None => RuleFiles::default(),
+        };
+        let top = rule_files.on_built_in(store.case_insensitive);
+        Ok(Absences {
             store,
             snapshot,
+            top,
+            use_gitignore: !rule_files.replace_git,
             rules: HashMap::new(),
             old_paths: None,
-        }
+        })
     }
 
     /// For a path that is not in the snapshot.
@@ -60,7 +71,7 @@ impl<'a> Absences<'a> {
         Ok(Reason::Gone)
     }
 
-    /// Whether the .gitignore files inside the snapshot leave this path out.
+    /// Whether the rules of that time left this path out.
     fn is_ignored(&mut self, path: &str) -> bool {
         let mut ends = path.match_indices('/').map(|(i, _)| i).chain([path.len()]);
         ends.any(|end| {
@@ -75,14 +86,14 @@ impl<'a> Absences<'a> {
             return rules.clone();
         }
         let mut rules = if folder.is_empty() {
-            Rules::built_in(self.store.case_insensitive)
+            self.top.clone()
         } else {
             self.rules_for(parent(folder))
         };
         let entry = self
             .store
             .find_entry(&self.snapshot.root, &join(folder, ".gitignore"))
-            .filter(|entry| entry.kind.is_regular());
+            .filter(|entry| self.use_gitignore && entry.kind.is_regular());
         if let Some(Ok(text)) = entry.map(|entry| self.store.objects.get(&entry.hash)) {
             rules = rules.with(folder, &text);
         }

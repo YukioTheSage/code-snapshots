@@ -2,12 +2,13 @@
 
 use super::command::Command;
 use crate::dates;
+use crate::engine::cleanup::Cleaned;
 use crate::engine::{Access, Config, Skipped, Store};
 use crate::fs;
 use crate::json::Object;
 use crate::path::{self, from_system, join, parent};
 use crate::settings;
-use crate::util::warn;
+use crate::util::{home, warn};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 use std::cell::OnceCell;
@@ -39,7 +40,7 @@ impl Session {
             );
         }
         Ok(Session {
-            workspace: find_workspace(&folder).to_owned(),
+            workspace: find_workspace(&folder, &homes()).to_owned(),
             folder,
             timeout,
             settings: json!({}),
@@ -67,25 +68,45 @@ pub fn is_top_of_drive(folder: &str) -> bool {
     folder.is_empty() || folder.ends_with(':')
 }
 
-/// The nearest folder that looks like a project, or else start itself.
-fn find_workspace(start: &str) -> &str {
+/// The nearest folder that looks like a project, or else start itself. The home
+/// folder is only the project when the command is run right in it: programs keep
+/// their settings there, and VS Code does so in a folder called .vscode.
+fn find_workspace<'a>(start: &'a str, homes: &[String]) -> &'a str {
     const SIGNS: [&str; 5] = [
         ".git",
         "package.json",
         ".snapshots",
         "tsconfig.json",
-        ".vscode",
+        ".vscode/codelapse.json",
     ];
     const LEVELS: usize = 10;
     std::iter::successors(Some(start), |folder| Some(parent(folder)))
         .take(LEVELS)
-        .take_while(|folder| !folder.is_empty())
+        .take_while(|folder| !folder.is_empty() && !homes.iter().any(|home| is_same(home, folder)))
         .find(|folder| {
             SIGNS
                 .iter()
                 .any(|sign| fs::stat(&join(folder, sign)).is_ok())
         })
         .unwrap_or(start)
+}
+
+/// The home folder, also as the system names it once links are followed.
+fn homes() -> Vec<String> {
+    let home = home();
+    let real = home.as_ref().and_then(|home| {
+        let real = std::fs::canonicalize(home).ok()?;
+        Some(from_system(real.to_str()?))
+    });
+    home.into_iter().chain(real).collect()
+}
+
+fn is_same(a: &str, b: &str) -> bool {
+    if cfg!(windows) {
+        a.trim_start_matches("//?/").eq_ignore_ascii_case(b)
+    } else {
+        a == b
+    }
 }
 
 /// What an option was given.
@@ -244,6 +265,19 @@ impl Reply {
 
     pub fn with(mut self, name: &str, value: impl Into<Value>) -> Reply {
         self.set(name, value);
+        self
+    }
+
+    /// Tells what the limits did to older snapshots, if they did anything.
+    pub fn with_cleaned(mut self, store: &Store) -> Reply {
+        let Cleaned { deleted, too_many } = &store.cleaned;
+        if *deleted > 0 {
+            self.set("deletedByLimit", *deleted);
+        }
+        if let Some(too_many) = too_many {
+            self.set("keptAboveLimit", too_many.count);
+            self.set("warning", too_many.to_string());
+        }
         self
     }
 

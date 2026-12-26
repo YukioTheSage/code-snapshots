@@ -824,6 +824,9 @@ Check every stored byte
 Usage: codelapse store cleanup
 
 Free space no snapshot uses
+
+Options:
+  --to-limit                 Also delete the oldest snapshots above the limits in the settings
 ```
 
 ## search

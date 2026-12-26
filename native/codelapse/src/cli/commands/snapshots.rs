@@ -169,6 +169,7 @@ fn run_create(call: &Call) -> Result<Reply> {
                 "message",
                 format!("Snapshot \"{}\" created successfully", snapshot.description),
             )
+            .with_cleaned(&store)
             .with_skipped(&snapshot.skipped),
     })
 }
@@ -252,7 +253,7 @@ fn run_restore(call: &Call) -> Result<Reply> {
     if let Some(id) = done.backup_id {
         reply.set("backupSnapshot", id);
     }
-    Ok(reply.with_skipped(&done.skipped))
+    Ok(reply.with_cleaned(&store).with_skipped(&done.skipped))
 }
 
 /// Shows what a restore would change.

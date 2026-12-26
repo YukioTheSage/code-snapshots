@@ -19,6 +19,7 @@ pub mod manifest;
 pub mod objects;
 pub mod records;
 pub mod restore;
+pub mod rule_files;
 pub mod save;
 pub mod scan;
 pub mod search;

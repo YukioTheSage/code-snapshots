@@ -27,6 +27,10 @@ pub struct Snapshot {
     pub selected_files: Vec<String>,
     #[serde(with = "as_hex")]
     pub root: Hash,
+    /// The ignore rules that are not in the snapshot itself. See RuleFiles.
+    /// NO_HASH if there were none, or if an earlier version made the snapshot.
+    #[serde(with = "as_hex", skip_serializing_if = "is_no_hash")]
+    pub rules: Hash,
     pub file_count: usize,
     pub total_bytes: i64,
     pub skipped: Vec<Skipped>,
@@ -81,6 +85,10 @@ impl Snapshot {
                 .any(|selected| is_under(path, selected))
     }
 
+    pub fn rules(&self) -> Option<Hash> {
+        (self.rules != NO_HASH).then_some(self.rules)
+    }
+
     pub fn is_whole(&self) -> bool {
         self.root != NO_HASH
     }
@@ -93,6 +101,10 @@ impl From<&Snapshot> for Current {
             sequence: snapshot.sequence,
         }
     }
+}
+
+fn is_no_hash(hash: &Hash) -> bool {
+    *hash == NO_HASH
 }
 
 fn is_false(value: &bool) -> bool {
