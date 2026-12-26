@@ -14,13 +14,16 @@ struct Rule {
     dir_only: bool,
     /// Matches the path from the rule's own folder, not just a name.
     anchored: bool,
+    /// The name that every match has, if an anchored pattern ends in a plain one.
+    last: Option<Box<[u8]>>,
     shape: Shape,
 }
 
 /// Most patterns are plain names or have one star at an end. Those are
 /// compared directly.
 enum Shape {
-    Wild,
+    /// Trying one out takes long, so what every match contains is looked for first.
+    Wild(Option<Box<memmem::Finder<'static>>>),
     Exact,
     Starts,
     Ends,
@@ -95,8 +98,11 @@ fn parse_rule(line: &str, fold_case: bool) -> Option<Rule> {
     } else {
         line
     };
-    let (shape, pattern) = simplify(line, anchored);
+    let (shape, pattern) = simplify(line, anchored, fold_case);
+    let last = pattern.rsplit('/').next().unwrap_or(pattern);
+    let has_plain_end = anchored && !last.contains(WILDCARDS) && !pattern.contains(['[', '\\']);
     Some(Rule {
+        last: has_plain_end.then(|| last.as_bytes().into()),
         pattern: pattern.as_bytes().into(),
         negated,
         dir_only,
@@ -105,14 +111,29 @@ fn parse_rule(line: &str, fold_case: bool) -> Option<Rule> {
     })
 }
 
-fn simplify(pattern: &str, anchored: bool) -> (Shape, &str) {
+/// The longest text that is in everything a pattern matches. What comes after a set
+/// or a backslash is not looked at.
+fn needed(pattern: &str, fold_case: bool) -> Option<Box<memmem::Finder<'static>>> {
+    let plain = pattern.split(['[', '\\']).next().unwrap_or_default();
+    // "**/" also matches no folder at all, and then its slash is not there.
+    let parts = plain.split(['*', '?']).map(|part| part.trim_matches('/'));
+    let longest = parts.max_by_key(|part| part.len())?;
+    let mut text = longest.as_bytes().to_vec();
+    if fold_case {
+        text.make_ascii_lowercase();
+    }
+    let finder = || Box::new(memmem::Finder::new(&text).into_owned());
+    (!text.is_empty()).then(finder)
+}
+
+fn simplify(pattern: &str, anchored: bool, fold_case: bool) -> (Shape, &str) {
     if !pattern.contains(WILDCARDS) {
         return (Shape::Exact, pattern);
     }
     let inner = pattern.strip_prefix('*').unwrap_or(pattern);
     let core = inner.strip_suffix('*').unwrap_or(inner);
     if anchored || core.contains(WILDCARDS) {
-        return (Shape::Wild, pattern);
+        return (Shape::Wild(needed(pattern, fold_case)), pattern);
     }
     match (inner.len() < pattern.len(), core.len() < inner.len()) {
         (true, true) => {
@@ -188,6 +209,13 @@ impl Rules {
                 if rule.dir_only && !is_dir {
                     continue;
                 }
+                if rule
+                    .last
+                    .as_ref()
+                    .is_some_and(|last| **last != *name.as_bytes())
+                {
+                    continue;
+                }
                 let subject = if rule.anchored {
                     let path = path.get_or_insert_with(|| join(folder, name));
                     if set.above.is_empty() {
@@ -228,7 +256,11 @@ impl Rule {
             Shape::Starts => subject.starts_with(&self.pattern),
             Shape::Ends => subject.ends_with(&self.pattern),
             Shape::Contains(finder) => finder.find(subject).is_some(),
-            Shape::Wild => wild_match(&self.pattern, subject, fold_case) == Match::Yes,
+            Shape::Wild(needed) => {
+                let is_possible = |needed: &memmem::Finder| needed.find(subject).is_some();
+                needed.as_deref().is_none_or(is_possible)
+                    && wild_match(&self.pattern, subject, fold_case) == Match::Yes
+            }
         }
     }
 }
@@ -421,5 +453,47 @@ mod tests {
         }
         let rules = Rules::built_in(true).with("SUB", b"/Dir/*.txt");
         assert!(rules.ignores("sub/dir", "A.TXT", false));
+    }
+
+    #[test]
+    fn a_shortcut_finds_what_trying_the_pattern_out_finds() {
+        let mut state = 1u32;
+        let mut pick = |parts: &[&'static str]| {
+            state = state.wrapping_mul(1_103_515_245).wrapping_add(12345);
+            parts[(state >> 16) as usize % parts.len()]
+        };
+        let parts = [
+            "a", "b", "A", "/", "/", "*", "**", "**/", "/**/", "?", "[ab]", "\\a",
+        ];
+        let mut found = 0;
+        for _ in 0..50_000 {
+            let line: String = (0..5).map(|_| pick(&parts)).collect();
+            let folder = pick(&["", "a", "b/a", "a/b"]);
+            let name = pick(&["a", "b", "ab", "ba", "A"]);
+            for fold_case in [false, true] {
+                let Some(rule) = parse_rule(&line, fold_case) else {
+                    continue;
+                };
+                let folded = |text: &str| match fold_case {
+                    true => text.to_lowercase(),
+                    false => text.to_owned(),
+                };
+                let subject = match rule.anchored {
+                    true => folded(&join(folder, name)),
+                    false => folded(name),
+                };
+                let pattern = line.strip_suffix('/').unwrap_or(&line);
+                let pattern = pattern.strip_prefix('/').unwrap_or(pattern);
+                let expected = matches(&folded(pattern), &subject, fold_case);
+                let rules = Rules::none(fold_case).with("", line.as_bytes());
+                assert_eq!(
+                    rules.ignores(folder, name, true),
+                    expected,
+                    "{line} {subject}"
+                );
+                found += usize::from(expected);
+            }
+        }
+        assert!(found > 2_000);
     }
 }

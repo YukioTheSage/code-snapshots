@@ -61,6 +61,7 @@ read are skipped for root.
 
 `bench/race.mjs` races one or more builds of the program against git; how to run it is at its top.
 `bench/worktree.mjs` races worktrees against git.
+`bench/agents.mjs` times the hooks of agents, undoing a step, and copies.
 `bench/commands.mjs` times everything else a program answers, with a long history.
 
 ## Layout
@@ -90,13 +91,15 @@ than 50 packs under 1 MB, the save that notices it puts them together in one.
 
 **Opening** (`engine/store.rs`, `engine/records.rs`). Every snapshot has its own
 record, a small file. `records` holds a copy of all of them, so that a command
-does not open a thousand files; a record that changed since is read again.
+does not open a thousand files; a record that changed since is read again. It is in
+parts, which several threads read while others open the packs.
 
 **Saving** (`engine/scan.rs`, `engine/manifest.rs`). The workspace is read folder by
 folder on several threads. `manifest` remembers each file's size, times and
 hash, in folder order, so only files that changed are read. A folder with no
 changes keeps its hash, so its listing is not built again. A file or folder that cannot
-be read keeps its last saved version and is reported.
+be read keeps its last saved version and is reported. The pack, `current` and `manifest` are
+written side by side, and put in place in that order.
 
 **Restoring** (`engine/restore`). The snapshot and the workspace are compared
 from the top, and folders with equal hashes are stepped over. Edited files are
@@ -112,7 +115,9 @@ the next command undoes it from the journal and the store, but leaves any file
 that was edited in between.
 
 Restored files are made permanent all at once at the end, just before the
-journal is removed. Until then a power cut is undone like any other stop. On
+journal is removed. Until then a power cut is undone like any other stop. On Linux one
+call does that for the whole drive, but it also waits for what other programs have written, so
+up to 24 files are each sent on their own. On
 Windows, restoring 2,000 edited files was slower when the drive confirmed each
 file on its own, and with more than 8 threads.
 
@@ -179,7 +184,9 @@ backup and the journal, and the undo is saved as a step.
 
 **Copies for agents** (`engine/copies.rs`, `engine/bring.rs`). A copy is a folder with a
 store of its own. The packs of the project's store are hard links there, so that only the
-files are written. It is made under a hidden name and renamed when it is complete. The
+files are written. It is made under a hidden name and renamed when it is complete. Nobody
+else knows of the files before that, so they are not read again to get their hashes. They count
+as settled if a file written after them gets a later time from the drive. The
 project has the list of its copies in `store/copies`, each copy names its project in
 `store/copy-of`, and both must agree before anything is read or deleted.
 

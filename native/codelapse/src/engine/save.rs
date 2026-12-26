@@ -2,7 +2,7 @@
 
 use super::scan::{Options, Scan, scan};
 use super::snapshot::Step;
-use super::{Config, Snapshot, Store};
+use super::{Config, Hash, Snapshot, Store};
 use crate::git;
 use crate::util::{drop_later, now_ms, random_hex, warn};
 use anyhow::{Result, bail};
@@ -99,6 +99,28 @@ pub fn back_up(
 /// hold all of this. What could not be saved is always as of now.
 pub fn state(store: &mut Store, config: &Config, details: Details) -> Result<Snapshot> {
     let (now, scan) = prepare(store, config, details, &[])?;
+    state_of(store, config, now, scan)
+}
+
+/// The same right after the whole workspace was written from a listing.
+pub fn state_as_written(
+    store: &mut Store,
+    config: &Config,
+    details: Details,
+    listing: Hash,
+) -> Result<Snapshot> {
+    let options = Options {
+        save: true,
+        written: Some(listing),
+        ..Options::default()
+    };
+    let scan = scan(store, config, options)?;
+    store.objects.check()?;
+    let now = describe(store, config, details, &scan);
+    state_of(store, config, now, scan)
+}
+
+fn state_of(store: &mut Store, config: &Config, now: Snapshot, scan: Scan) -> Result<Snapshot> {
     let last = store.last_full_snapshot();
     if let Some(last) = last.filter(|last| last.root == now.root) {
         let now = Snapshot {
@@ -137,8 +159,13 @@ fn prepare(
         bail!("A selective snapshot needs at least one file. Name them with --files a.txt,b.txt");
     }
     let only = details.is_selective.then_some(&details.selected_files[..]);
-    let save = true;
-    let scan = scan(store, config, Options { save, only, extra })?;
+    let options = Options {
+        save: true,
+        only,
+        extra,
+        ..Options::default()
+    };
+    let scan = scan(store, config, options)?;
     if details.is_selective && scan.file_count == 0 {
         let first = scan
             .skipped
@@ -188,14 +215,27 @@ fn finish(
     scan: Scan,
     protect: &str,
 ) -> Result<Snapshot> {
-    store.objects.finish()?;
-    store.save_record(snapshot.clone())?;
+    // Each of these waits for the drive or takes a while, so they are written side by
+    // side. They are put in place in order, once the snapshot is safe.
+    let next = store.current().moved_to(&snapshot);
+    let (path, tmp_dir) = (store.path("manifest"), store.tmp_dir());
+    let (mut current, mut manifest) = (None, None);
+    let prepare_current = store.preparing_current(next);
+    rayon::in_place_scope(|scope| {
+        scope.spawn(|_| manifest = scan.prepare_manifest(&path, &tmp_dir));
+        scope.spawn(|_| current = Some(prepare_current()));
+        store.objects.finish()?;
+        store.save_record(snapshot.clone())
+    })?;
 
-    // The snapshot is safe from here on, so what follows can only warn.
-    if let Err(err) = store.set_current_soon(store.current().moved_to(&snapshot)) {
+    // From here on, what follows can only warn.
+    let current = current.expect("it has run");
+    if let Err(err) = current.and_then(|current| store.put_current(current)) {
         warn(format!("Warning: {err:#}"));
     }
-    scan.save_manifest(store);
+    if let Some(manifest) = manifest {
+        let _ = manifest.put_in_place();
+    }
     drop_later(scan);
     if let Err(err) = store.prune(config, &snapshot.id, protect) {
         warn(format!(

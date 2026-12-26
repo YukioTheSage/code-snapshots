@@ -43,6 +43,8 @@ pub struct Files<'a> {
     pub store: &'a Store,
     /// Another store that has some of the content.
     other: Option<&'a Store>,
+    /// What was looked at in advance. An error is looked at again.
+    ahead: HashMap<String, Option<Found>>,
     found: BTreeMap<String, Option<Found>>,
     pub wanted: BTreeMap<String, State>,
     /// Text that no snapshot has.
@@ -54,10 +56,23 @@ impl<'a> Files<'a> {
         Files {
             store,
             other,
+            ahead: HashMap::new(),
             found: BTreeMap::new(),
             wanted: BTreeMap::new(),
             made: HashMap::new(),
         }
+    }
+
+    /// Reads files that now will be asked for, on several threads.
+    pub fn look_ahead(&mut self, paths: &[&String]) {
+        const WORTH_SHARING: usize = 8;
+        if paths.len() < WORTH_SHARING {
+            return;
+        }
+        start_threads();
+        let look = |path: &&String| Some(((*path).clone(), look_at(self.store, path).ok()?));
+        let found: Vec<_> = paths.par_iter().filter_map(look).collect();
+        self.ahead = found.into_iter().collect();
     }
 
     /// What is at a path, as far as the changes collected so far go. known has the
@@ -85,8 +100,9 @@ impl<'a> Files<'a> {
         if is_renamed {
             return Ok(self.remember(path, None));
         }
-        let Ok(found) = look_at(self.store, path) else {
-            return Err(InTheWay::Unreadable);
+        let found = match self.ahead.remove(path) {
+            Some(found) => found,
+            None => look_at(self.store, path).map_err(|_| InTheWay::Unreadable)?,
         };
         if found.is_some_and(|found| found.kind == Kind::Dir) {
             let has_known = known

@@ -23,12 +23,12 @@ use super::objects::{Hash, Objects};
 use super::records::{self, Known};
 use super::snapshot::{Current, Snapshot};
 use super::{Config, legacy, restore};
-use crate::fs::{self, Mode};
+use crate::fs::{self, DirEntry, Mode, Prepared, Sync};
 use crate::path::{join, parent};
 use crate::settings::DEFAULT_LOCATION;
 use crate::util::{crash_point, now_ns, warn};
 use anyhow::{Context, Result, bail};
-use std::collections::HashMap;
+use compact_str::CompactString;
 use std::fs::{File, OpenOptions, TryLockError};
 use std::time::{Duration, Instant};
 
@@ -262,34 +262,59 @@ impl Store {
             }
             self.keep_out_of_git();
         }
-        self.objects.load()?;
-        self.load_records()
+        self.load_contents()
     }
 
-    fn load_records(&mut self) -> Result<()> {
+    /// The packs and the records. With a long history they are read side by side.
+    fn load_contents(&mut self) -> Result<()> {
+        const LONG: i64 = 64 * 1024;
         let dir = self.path("snapshots");
-        let entries = match fs::list(&dir) {
+        let copy = self.path("records");
+        let is_long = fs::lstat(&copy).is_ok_and(|stat| stat.size > LONG);
+        let list = || fs::list(&dir);
+        let load = || Known::load(&copy);
+        let (entries, known) = if is_long {
+            std::thread::scope(|scope| {
+                let entries = scope.spawn(list);
+                let known = scope.spawn(load);
+                self.objects.load()?;
+                let entries = entries.join().expect("a panic ends the program");
+                let known = known.join().expect("a panic ends the program");
+                anyhow::Ok((entries, known))
+            })?
+        } else {
+            self.objects.load()?;
+            (list(), load())
+        };
+        let entries = match entries {
             Err(fs::Error::NotFound) => Vec::new(),
             other => other.with_context(|| format!("Cannot read {dir}"))?,
         };
-        let mut known = Known::load(self);
-        let mut stats = HashMap::with_capacity(entries.len());
+        self.load_records(&dir, entries, known);
+        Ok(())
+    }
+
+    fn load_records(&mut self, dir: &str, entries: Vec<DirEntry>, mut known: Known) {
+        let id_of = |entry: DirEntry| {
+            let id = entry.name.ok()?.strip_suffix(".json")?.into();
+            Some((id, entry.stat))
+        };
+        let mut entries: Vec<(CompactString, _)> = entries.into_iter().filter_map(id_of).collect();
+        entries.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+        self.snapshots.reserve(entries.len() + 2);
+        let mut stats = Vec::with_capacity(entries.len());
         let mut read = Vec::new();
         let mut data = Vec::new();
-        for entry in entries {
-            let Ok(name) = entry.name else { continue };
-            let Some(id) = name.strip_suffix(".json") else {
-                continue;
-            };
-            if let Ok(stat) = entry.stat {
-                stats.insert(id.to_owned(), stat);
-                if let Some(snapshot) = known.take(id, &stat) {
+        for (id, stat) in entries {
+            if let Ok(stat) = stat {
+                stats.push((id.clone(), stat));
+                if let Some(snapshot) = known.take(&id, &stat) {
                     self.snapshots.push(snapshot);
                     continue;
                 }
-                read.push(id.to_owned());
+                read.push(id.clone());
             }
-            let path = join(&dir, &name);
+            let path = format!("{dir}/{id}.json");
             let snapshot = fs::read_into(&path, &mut data)
                 .ok()
                 .and_then(|_| serde_json::from_slice::<Snapshot>(&data).ok())
@@ -309,7 +334,6 @@ impl Store {
             .ok()
             .and_then(|data| serde_json::from_slice(&data).ok())
             .unwrap_or_default();
-        Ok(())
     }
 
     /// Packs and records that cannot be read. Cleanup stays off while there are
@@ -422,9 +446,25 @@ impl Store {
 
     /// After a save. A power cut may lose this, and then only the snapshot before
     /// it is shown as the current one, so the save does not wait for the drive.
-    pub fn set_current_soon(&mut self, current: Current) -> Result<()> {
-        let data = serde_json::to_vec(&current)?;
-        fs::write_soon(&self.path("current"), &data, &self.tmp_dir(), Mode::File)
+    ///
+    /// This only writes it down, on whichever thread runs the answer. put_current must
+    /// follow.
+    pub fn preparing_current(
+        &self,
+        current: Current,
+    ) -> impl FnOnce() -> Result<(Prepared, Current)> + use<> {
+        let (path, tmp_dir) = (self.path("current"), self.tmp_dir());
+        move || {
+            let data = serde_json::to_vec(&current)?;
+            let prepared = Prepared::write(&path, &data, &tmp_dir, Mode::File, Sync::Batch)
+                .context("Cannot save the current position")?;
+            Ok((prepared, current))
+        }
+    }
+
+    pub fn put_current(&mut self, (prepared, current): (Prepared, Current)) -> Result<()> {
+        prepared
+            .put_in_place()
             .context("Cannot save the current position")?;
         self.current = current;
         Ok(())

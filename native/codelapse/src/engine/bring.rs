@@ -134,6 +134,7 @@ pub fn plan<'a>(wish: &Wish<'a>) -> Result<Plan<'a>> {
     };
     // The other version of these goes into a file beside them.
     let mut beside = BTreeMap::new();
+    plan.files.look_ahead(&paths.iter().collect::<Vec<_>>());
     for path in &paths {
         plan.bring(
             wish,

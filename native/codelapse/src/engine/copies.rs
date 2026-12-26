@@ -26,10 +26,11 @@ use crate::diff::{as_text, merge};
 use crate::fs::{self, Mode, Sync};
 use crate::path::{base_name, is_full, is_under, join, parent};
 use crate::settings::DEFAULT_LOCATION;
-use crate::util::{crash_point, now_ms, random_hex, warn};
+use crate::util::{crash_point, now_ms, random_hex, start_threads, warn};
 use anyhow::{Context, Result, bail};
+use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 const LIST: &str = "copies";
 const COPY_OF: &str = "copy-of";
@@ -463,7 +464,12 @@ impl Project {
             store,
             config: config.clone(),
         };
-        let state = folder.state(format!("Copy {} began here", copy.name), false)?;
+        let state = save::state_as_written(
+            &mut folder.store,
+            config,
+            details(format!("Copy {} began here", copy.name)),
+            began.root,
+        )?;
         let project = &mut self.folder.store;
         adopt(project, &folder.store, state.root, began.root)?;
         project.objects.finish()?;
@@ -793,32 +799,36 @@ fn adopt(to: &Store, from: &Store, root: Hash, known: Hash) -> Result<()> {
     if root == known || root == NO_HASH {
         return Ok(());
     }
-    let had = if known == NO_HASH {
-        Vec::new()
-    } else {
-        to.read_tree(&known)?
+    start_threads();
+    let known = match known {
+        NO_HASH => Vec::new(),
+        known => to.read_tree(&known)?,
     };
-    let had: BTreeMap<&str, Hash> = had
-        .iter()
-        .map(|entry| (entry.name.as_str(), entry.hash))
-        .collect();
+    adopt_folder(to, from, root, &known)?;
+    to.objects.check()
+}
+
+fn adopt_folder(to: &Store, from: &Store, root: Hash, known: &[TreeEntry]) -> Result<()> {
     let entries = from.read_tree(&root)?;
-    for entry in &entries {
+    entries.par_iter().try_for_each(|entry| {
+        let had = known.binary_search_by(|had| had.name.cmp(&entry.name));
+        let had = had.ok().map(|i| &known[i]);
+        if had.is_some_and(|had| had.hash == entry.hash && had.kind == entry.kind) {
+            return Ok(());
+        }
         if entry.kind == Kind::Dir {
-            // It may stand for a file there.
-            let known = had.get(entry.name.as_str()).copied().unwrap_or(NO_HASH);
-            let known = if to.read_tree(&known).is_ok() {
-                known
-            } else {
-                NO_HASH
-            };
-            adopt(to, from, entry.hash, known)?;
-        } else if !to.objects.has(&entry.hash) {
+            // What is known can be a file there.
+            let had = had.filter(|had| had.kind == Kind::Dir);
+            let had = had.map(|had| to.read_tree(&had.hash)).transpose()?;
+            return adopt_folder(to, from, entry.hash, &had.unwrap_or_default());
+        }
+        if !to.objects.has(&entry.hash) {
             to.objects.put(&from.objects.get(&entry.hash)?);
         }
-    }
+        Ok(())
+    })?;
     to.objects.put_listing(&encode(&entries));
-    to.objects.check()
+    Ok(())
 }
 
 /// Each keeps content in the store that nothing else may need any more.

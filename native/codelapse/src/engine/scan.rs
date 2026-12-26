@@ -3,13 +3,13 @@
 //! changed keeps the hash it had.
 
 use super::ignore::Rules;
-use super::manifest::{Manifest, SavedFolder, is_older};
+use super::manifest::{Manifest, SavedFolder, is_before, settled_before};
 use super::objects::sha256;
 use super::rule_files::RuleFiles;
 use super::{
     CONNECTION_FILE, Config, Hash, Kind, NO_HASH, Skipped, Snapshot, Store, TreeEntry, tree,
 };
-use crate::fs::{self, Stat, StatKind};
+use crate::fs::{self, Mode, Prepared, Stat, StatKind, Sync};
 use crate::git::is_linked_worktree;
 use crate::path::{base_name, is_git_name, is_valid_name, join, parent};
 use crate::util::{now_ns, start_threads};
@@ -70,7 +70,11 @@ pub struct Scan {
     pub manifest_live: bool,
     /// Only some paths were looked at.
     partial: bool,
-    started: i64,
+    /// What the manifest did not tell.
+    files_read: usize,
+    bytes_read: i64,
+    /// Files last changed before this cannot change without a trace.
+    settled_before: i64,
     pub file_count: usize,
     pub total_bytes: i64,
 }
@@ -84,9 +88,13 @@ pub struct Options<'a> {
     pub only: Option<&'a [String]>,
     /// Also look at these, even if they are ignored.
     pub extra: &'a [String],
+    /// The program has just written the workspace from this listing, and nobody else
+    /// knows of it yet. A file that is there with the right size is not read again.
+    pub written: Option<Hash>,
 }
 
 struct Scanner<'a> {
+    settled_before: i64,
     store: &'a Store,
     config: &'a Config,
     manifest: Manifest,
@@ -106,7 +114,10 @@ thread_local! {
 
 pub fn scan(store: &Store, config: &Config, options: Options) -> Result<Scan> {
     start_threads();
-    let started = now_ns();
+    let settled_before = match options.written {
+        Some(_) => time_of_drive(store).unwrap_or(0),
+        None => settled_before(now_ns()),
+    };
     let rule_files = RuleFiles::find(&store.workspace, store.project(), store.case_insensitive)?;
     let rules = rule_files.on_built_in(store.case_insensitive);
     let manifest = Manifest::load(store);
@@ -119,6 +130,7 @@ pub fn scan(store: &Store, config: &Config, options: Options) -> Result<Scan> {
     let manifest_live =
         !store.is_damaged() && manifest.root().is_some_and(|root| is_root(root.hash));
     let scanner = Scanner {
+        settled_before,
         store,
         config,
         manifest_live,
@@ -150,7 +162,10 @@ pub fn scan(store: &Store, config: &Config, options: Options) -> Result<Scan> {
         }
     }
     scanner.settle_problems(&mut root, &mut skipped);
-    scanner.hash_files(&mut root, &mut skipped);
+    if let Some(listing) = &options.written {
+        scanner.trust_written(&mut root, listing)?;
+    }
+    let (files_read, bytes_read) = scanner.hash_files(&mut root, &mut skipped);
     let (mut file_count, mut total_bytes) = (0, 0);
     scanner.hash_folder(&mut root, true, &mut |size| {
         file_count += 1;
@@ -164,24 +179,57 @@ pub fn scan(store: &Store, config: &Config, options: Options) -> Result<Scan> {
         skipped,
         manifest_live,
         partial: options.only.is_some(),
-        started,
+        files_read,
+        bytes_read,
+        settled_before,
         file_count,
         total_bytes,
     })
+}
+
+/// What a file gets as its time that is written now. Unlike the clock of the computer,
+/// this can be compared with the times of files, however coarse they are: one that is
+/// older has a time that no later change can give it.
+fn time_of_drive(store: &Store) -> Option<i64> {
+    let path = fs::temporary_name(&store.tmp_dir());
+    let written = fs::write(&path, b"", Mode::File, Sync::None);
+    let stat = written.and_then(|()| fs::lstat(&path));
+    let _ = fs::remove(&path);
+    stat.ok().map(|stat| stat.mtime)
 }
 
 impl Scan {
     /// Whether a later change to the file is sure to show in its state. One
     /// made in the same moment as the file was read may not.
     pub fn is_settled(&self, item: &Item) -> bool {
-        item.known || (item.settled && is_older(&item.stat, self.started))
+        item.known || (item.settled && is_before(&item.stat, self.settled_before))
     }
 
-    /// Remembers the state of all files for the next scan. Their content must be
-    /// in the store for good by now.
+    /// Writes down the state of all files for the next scan. It may only be put in place
+    /// once their content is in the store for good.
+    pub fn prepare_manifest(&self, path: &str, tmp_dir: &str) -> Option<Prepared> {
+        if self.partial || (self.root.unchanged && self.manifest_live) {
+            return None;
+        }
+        Manifest::prepare(
+            path,
+            tmp_dir,
+            &self.root,
+            self.settled_before,
+            self.file_count,
+        )
+    }
+
+    /// The same when there is no new content. Reading a few files again next time takes
+    /// less than writing down all of them.
     pub fn save_manifest(&self, store: &Store) {
-        if !self.partial && !(self.root.unchanged && self.manifest_live) {
-            Manifest::save(store, &self.root, self.started, self.file_count);
+        const FEW: usize = 32;
+        const LITTLE: i64 = 1 << 20;
+        if self.manifest_live && self.files_read <= FEW && self.bytes_read <= LITTLE {
+            return;
+        }
+        if let Some(prepared) = self.prepare_manifest(&store.path("manifest"), &store.tmp_dir()) {
+            let _ = prepared.put_in_place();
         }
     }
 }
@@ -450,7 +498,33 @@ impl Scanner<'_> {
         Ok(())
     }
 
-    fn hash_files(&self, root: &mut Folder, skipped: &mut Vec<Skipped>) {
+    /// Takes over the hashes of files that were just written from a listing.
+    fn trust_written(&self, folder: &mut Folder, listing: &Hash) -> Result<()> {
+        let entries = self.store.read_tree(listing)?;
+        for item in folder.items.iter_mut().filter(|item| !item.known) {
+            let found = entries.binary_search_by(|entry| entry.name.cmp(&item.name));
+            let Some(entry) = found.ok().map(|i| &entries[i]) else {
+                continue;
+            };
+            if entry.kind != item.kind {
+                continue;
+            }
+            if let Some(child) = &mut item.child {
+                self.trust_written(child, &entry.hash)?;
+            } else if entry.kind != Kind::Dir
+                && entry.size == item.size
+                && is_before(&item.stat, self.settled_before)
+            {
+                item.hash = entry.hash;
+                item.known = true;
+                item.settled = true;
+            }
+        }
+        Ok(())
+    }
+
+    /// Returns how many files it read, and how many bytes.
+    fn hash_files(&self, root: &mut Folder, skipped: &mut Vec<Skipped>) -> (usize, i64) {
         fn collect<'a>(
             scanner: &Scanner,
             folder: &'a mut Folder,
@@ -474,6 +548,7 @@ impl Scanner<'_> {
         }
         let mut work = Vec::new();
         collect(self, root, &mut work);
+        let read = (work.len(), work.iter().map(|(_, item)| item.size).sum());
         let failed: Vec<(String, CompactString, fs::Error)> = work
             .par_iter_mut()
             .with_max_len(1)
@@ -492,6 +567,7 @@ impl Scanner<'_> {
             };
             self.keep_last_version(folder, &problem, skipped);
         }
+        read
     }
 
     fn put(&self, data: &[u8]) -> Hash {
@@ -503,6 +579,8 @@ impl Scanner<'_> {
     }
 
     fn hash_file(&self, folder: &str, item: &mut Item) -> fs::Result<()> {
+        // It may have changed since it was compared with the manifest.
+        item.known = false;
         let path = join(&join(&self.store.workspace, folder), &item.name);
         if item.kind == Kind::Link {
             match fs::read_link(&path) {

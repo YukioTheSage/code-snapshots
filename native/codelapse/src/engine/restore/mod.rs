@@ -27,9 +27,10 @@ pub use undo::{recover, undo};
 use super::save::{self, Details, Source};
 use super::scan::Scan;
 use super::snapshot::Current;
-use super::{Config, Kind, Skipped, Snapshot, Store};
+use super::{Config, Hash, Kind, Skipped, Snapshot, Store};
 use crate::util::{crash_point, drop_later};
 use anyhow::{Context, Error, Result, bail};
+use hashbrown::HashSet;
 
 #[derive(Default)]
 pub struct Restored {
@@ -193,11 +194,18 @@ pub fn keep_unsaved_work(
     let journal = &plan.journal;
     let mut needed = always;
     if !needed && journal.replaced().any(|change| !change.saved) {
-        // If a listing cannot be read, take the backup to be sure.
-        needed = store.restorable().map_or(true, |live| {
-            let mut unsure = journal.replaced().filter(|change| !change.saved);
-            unsure.any(|change| !live.contains(&change.before.hash))
-        });
+        let is_any_missing = |files: Result<HashSet<Hash>>| {
+            // If a listing cannot be read, take the backup to be sure.
+            files.map_or(true, |files| {
+                let mut unsure = journal.replaced().filter(|change| !change.saved);
+                unsure.any(|change| !files.contains(&change.before.hash))
+            })
+        };
+        // Mostly the last snapshot has them all. Looking through a long history takes
+        // many times as long.
+        let last = store.last_full_snapshot().map(|last| last.root);
+        needed = is_any_missing(store.files_under(last.into_iter()))
+            && is_any_missing(store.restorable());
     }
     let mut backup_id = None;
     if needed {

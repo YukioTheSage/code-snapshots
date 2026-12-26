@@ -156,8 +156,8 @@ two versions in it.
   somewhere else. `merge` and `update` have `--dry-run`.
 - A merge puts lines together, but does not know what they mean. Run your tests after it.
 
-With 10,000 small files on Linux with 4 cores, making a copy took 127 ms, and merging 100
-changed files 146 ms (medians of 9). Copies have not been run on Windows and macOS yet.
+With 10,000 small files on Linux with 4 cores, making a copy took 159 ms, and merging 100
+changed files 51 ms (medians of 21). Copies have not been run on Windows and macOS yet.
 
 ## With Git
 
