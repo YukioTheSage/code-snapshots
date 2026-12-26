@@ -2,7 +2,7 @@
 //! files cannot answer the question.
 
 use crate::fs;
-use crate::path::{from_system, is_full, join, parent};
+use crate::path::{base_name, from_system, is_full, join, parent};
 use anyhow::{Context, Result, bail};
 use std::collections::BTreeSet;
 use std::ffi::OsString;
@@ -55,6 +55,16 @@ fn full_path(base: &str, path: String) -> String {
     }
 }
 
+/// Whether dir is a worktree that belongs to a repository somewhere else. A
+/// submodule is not one.
+pub fn is_linked_worktree(dir: &str) -> bool {
+    let link = join(dir, ".git");
+    fs::lstat(&link).is_ok_and(|stat| stat.is_file())
+        && fs::read_text(&link)
+            .strip_prefix("gitdir: ")
+            .is_some_and(|named| base_name(parent(&from_system(named))) == "worktrees")
+}
+
 /// Reads the branch and commit straight from the .git folder, so git does not
 /// have to be installed or started. Either is empty when there is none.
 pub fn read_head(workspace: &str) -> (String, String) {
@@ -70,18 +80,22 @@ pub fn read_head(workspace: &str) -> (String, String) {
         };
     };
     let branch = name.strip_prefix("refs/heads/").unwrap_or(name).to_owned();
-    let common = shared_dir(git_dir);
-    let commit = fs::read_text(&join(&common, name));
+    let commit = read_ref(&shared_dir(git_dir), name);
+    (branch, commit.unwrap_or_default())
+}
+
+/// The commit that a full name such as "refs/heads/main" stands for.
+pub fn read_ref(common: &str, name: &str) -> Option<String> {
+    let commit = fs::read_text(&join(common, name));
     if is_commit(&commit) {
-        return (branch, commit);
+        return Some(commit);
     }
-    let packed = fs::read_text(&join(&common, "packed-refs"));
-    let commit = packed
+    let packed = fs::read_text(&join(common, "packed-refs"));
+    packed
         .lines()
         .filter_map(|line| line.split_once(' '))
         .find(|(commit, of)| *of == name && is_commit(commit))
-        .map(|(commit, _)| commit.to_owned());
-    (branch, commit.unwrap_or_default())
+        .map(|(commit, _)| commit.to_owned())
 }
 
 /// The folder that linked worktrees share.
@@ -171,10 +185,14 @@ fn find_git() -> Option<PathBuf> {
 /// What only reads, and runs nothing but filters.
 const ONLY_READS: &[&str] = &[
     "cat-file",
+    "check-ignore",
+    "config",
+    "diff-index",
     "for-each-ref",
     "ls-files",
     "ls-tree",
     "remote",
+    "rev-parse",
     "status",
 ];
 
@@ -204,7 +222,19 @@ pub struct Git<'a> {
     args: &'a [&'a str],
     input: Option<String>,
     env: &'a [(&'a str, &'a str)],
+    only_folder: bool,
 }
+
+/// What git tells the programs it starts, such as hooks, about where they are.
+const PLACE: [&str; 7] = [
+    "GIT_COMMON_DIR",
+    "GIT_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_NAMESPACE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_PREFIX",
+    "GIT_WORK_TREE",
+];
 
 /// A git that is still working.
 pub struct Running(JoinHandle<Result<Vec<u8>>>);
@@ -225,6 +255,13 @@ impl<'a> Git<'a> {
 
     pub fn env(mut self, env: &'a [(&'a str, &'a str)]) -> Self {
         self.env = env;
+        self
+    }
+
+    /// Only the folder says which repository is meant, also when this program
+    /// was started by a hook of another one.
+    pub fn only_folder(mut self) -> Self {
+        self.only_folder = true;
         self
     }
 
@@ -249,6 +286,11 @@ impl<'a> Git<'a> {
             }
             None => Command::new(git),
         };
+        if self.only_folder {
+            PLACE.iter().for_each(|name| {
+                command.env_remove(name);
+            });
+        }
         command
             .args(self.args)
             .current_dir(if self.folder.is_empty() {

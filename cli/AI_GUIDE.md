@@ -42,24 +42,26 @@ it in `backupSnapshot`, so a restore can be undone by restoring that.
 
 ## Commands you need
 
-| To | Run |
-| --- | --- |
-| See where you are | `codelapse status` |
-| Find snapshots | `codelapse snapshot list --limit 10` |
-| See what changed between two | `codelapse snapshot compare <id1> <id2>` |
-| Read a file as it was | `codelapse files show <id> <path>` |
-| Put one file back | `codelapse files restore <id> <path>` |
-| See when a file changed | `codelapse files history <path>` |
-| Commit a snapshot | `codelapse git commit <id> -m "<message>"` |
+| To                                   | Run                                                                                 |
+| ------------------------------------ | ----------------------------------------------------------------------------------- |
+| See where you are                    | `codelapse status`                                                                  |
+| Find snapshots                       | `codelapse snapshot list --limit 10`                                                |
+| See what changed between two         | `codelapse snapshot compare <id1> <id2>`                                            |
+| Read a file as it was                | `codelapse files show <id> <path>`                                                  |
+| Put one file back                    | `codelapse files restore <id> <path>`                                               |
+| See when a file changed              | `codelapse files history <path>`                                                    |
+| Work in a folder of your own         | `codelapse worktree add ../<name> <branch>`, then work in `path`                    |
+| Remove it when the work is committed | `codelapse worktree remove ../<name>`, never with `--force` unless the user says so |
+| Commit a snapshot                    | `codelapse git commit <id> -m "<message>"`                                          |
 
 [HELP.md](HELP.md) has all commands, and [API.md](API.md) the same as JSON calls:
 `batch` for a list of them and `serve` for a program that stays running.
 
 ## When it fails
 
-| `error` says | Do |
-| --- | --- |
-| A snapshot is not found | List the snapshots and use an id from there |
-| It needs VS Code | Use another command; only the user can open VS Code |
-| Another command is using the store | Wait and try again, or give `--timeout <ms>` |
-| Anything else | Tell the user what it says. Do not delete `.snapshots` |
+| `error` says                       | Do                                                     |
+| ---------------------------------- | ------------------------------------------------------ |
+| A snapshot is not found            | List the snapshots and use an id from there            |
+| It needs VS Code                   | Use another command; only the user can open VS Code    |
+| Another command is using the store | Wait and try again, or give `--timeout <ms>`           |
+| Anything else                      | Tell the user what it says. Do not delete `.snapshots` |

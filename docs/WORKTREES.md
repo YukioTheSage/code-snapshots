@@ -1,0 +1,102 @@
+# Worktrees
+
+A worktree is a second folder of the same Git repository, on a branch of its own.
+Several people, or several AI agents, can work on one project that way without
+changing each other's files. `codelapse worktree` makes them faster than
+`git worktree add`, can bring `node_modules` along, and is careful when it removes
+one. Git registers them, so they are ordinary worktrees for every other tool.
+
+It needs Git 2.36 or newer.
+
+```sh
+codelapse worktree prepare --include node_modules   # once: keep one ready
+codelapse worktree add ../app-login feature/login   # takes the one that is ready
+codelapse worktree list
+codelapse worktree remove ../app-login
+codelapse worktree prepare --count 0                # stop keeping one ready
+```
+
+In VS Code, the commands are **CodeLapse: New Worktree**, **Open Worktree**,
+**Remove Worktree** and **Keep Worktrees Ready**.
+
+- Without a branch, `add` uses the name of the folder. A branch that does not exist
+  is made, from the last commit or from `--from <commit>`.
+- Edits that are not committed stay where they are.
+- After `add`, the next spare is made in the background. For several agents at once,
+  keep several ready: `prepare --count 4`. Each needs as much room as your files.
+- Ignored files can also be named in `.worktreeinclude`, which has the format of
+  `.gitignore`. Only files that Git ignores are copied. Think before you add secrets
+  such as `.env`.
+
+## How fast
+
+10,000 files, medians in milliseconds on Linux with 4 cores and files in memory:
+
+|                                               | ext4 | Btrfs | XFS |
+| --------------------------------------------- | ---: | ----: | --: |
+| `git worktree add`                            |  451 |   783 | 643 |
+| Git with 4 `checkout.workers`                 |  196 |   636 | 315 |
+| `codelapse worktree add`, nothing ready       |   70 |   245 | 159 |
+| `codelapse worktree add`, one ready           |   11 |    13 |  12 |
+| The same, with 10,000 files in `node_modules` |   22 |       |     |
+
+With 50,000 files on ext4 (one round): Git 2,162, Git with 4 workers 958, copied 321,
+and still 12 with one ready.
+
+The first `git status` in the new folder takes about 70 instead of 120 to 220 ms.
+
+These are 5 rounds (XFS 3) of `native/codelapse/bench/worktree.mjs`. `git` on that computer was
+started through a script, which adds a few milliseconds each time.
+
+**Not measured: Windows and macOS.** An earlier prototype, which copied files, lost
+to Git with several workers on NTFS with a virus scanner. So on Windows Git writes
+the files, with one worker per core, and the gain is expected from the spare alone.
+
+## How it works
+
+**A spare** is a folder with all files, and the list Git keeps of them
+(`.git/index`), in `.git/codelapse`. To use one, Git registers an empty worktree, and
+the folder is renamed to take its place. A rename takes as long for ten files as for a
+million. If the branch has another commit, Git then writes only the files that
+differ. Included folders are compared with the originals first, by the size, times
+and number of every file, and copied again if anything was installed since.
+
+**Without a spare**, files are copied from the worktree you are in, on several
+threads. That is faster than Git, which unpacks each one. Btrfs, XFS and APFS let both
+copies share their room until one changes. Only files that Git's list proves to be
+unchanged are copied; Git writes the others. Copies keep their time of change, so
+build tools do not start over, and Git does not have to read them again.
+
+## What can go wrong with worktrees
+
+What we found in Git's documentation and in the bug reports of similar tools, and
+what is done about it.
+
+| Danger                                                                                                                                                                      | What CodeLapse does                                                                                                                                                         |
+| --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Removing one deletes files outside it.** On Windows, `git worktree remove` is reported to follow junctions, such as a linked `node_modules`, and empty the original ([1]) | Deletes links, never what they lead to                                                                                                                                      |
+| **Removing one loses work.** Other tools missed new files, or commits that are in no branch ([2])                                                                           | Refuses for changed and new files, commits in no branch, submodules, snapshots, a lock, or another worktree inside. `--force` is needed, and does not override the last two |
+| **A pool gives away a worktree in use** ([3])                                                                                                                               | A spare is used once. A worktree never goes back                                                                                                                            |
+| **Several at once fail** on `config.lock` or a half-written `commondir`, and leave branches behind ([4])                                                                    | One is registered at a time. If another program is in the way, it tries again. After a failure the folder and the branch are taken back                                     |
+| **A stop in the middle leaves half a worktree** that looks finished                                                                                                         | It stays locked, and `list` shows `unfinished`, until all files are there                                                                                                   |
+| **An edit slips into the copy**                                                                                                                                             | Copies only what is unchanged by size, times and number, and checks again after reading                                                                                     |
+| **Git trusts a wrong list of files** and hides changes                                                                                                                      | The list has the state of the new files. Tests compare the result with what Git makes                                                                                       |
+| **Old packages** in a spare                                                                                                                                                 | Compared each time, see above                                                                                                                                               |
+| **Hooks, sparse checkouts, line endings, LFS and filters** are skipped                                                                                                      | `post-checkout` runs. Whatever changes how files are written is left to Git                                                                                                 |
+| **Snapshots of a project with a worktree inside it.** CodeLapse saved those files, and a restore deleted them                                                               | Fixed: another worktree is never saved, changed or deleted                                                                                                                  |
+
+What stays for you to know:
+
+- Ignored files in a worktree, such as an edited `.env`, go when it is removed, as
+  with Git.
+- A Python environment knows the folder it was made in. It is copied with a warning;
+  make it again. Other build folders may hold full paths too.
+- On Windows, folders with links in them, such as those of pnpm, cannot be included.
+  Run the installation in the new worktree.
+- A worktree separates files only. Ports, databases and global caches are shared.
+- Git advises against several worktrees of a project with submodules.
+
+[1]: https://github.com/git-for-windows/git/issues/6545
+[2]: https://github.com/anthropics/claude-code/issues/35862
+[3]: https://github.com/anthropics/claude-code/issues/77268
+[4]: https://github.com/anthropics/claude-code/issues/104026

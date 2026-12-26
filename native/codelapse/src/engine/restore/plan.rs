@@ -8,7 +8,7 @@ use crate::engine::scan::{Folder, Item, Options, Scan, scan};
 use crate::engine::tree::FileMap;
 use crate::engine::{Config, Hash, Kind, NO_HASH, Skipped, Snapshot, Store, TreeEntry};
 use crate::fs::{self, Stat, StatKind};
-use crate::path::{join, parent};
+use crate::path::{is_under, join, parent};
 use crate::util::{drop_later, now_ns};
 use anyhow::{Context, Result, bail};
 use hashbrown::{HashMap, HashSet};
@@ -50,6 +50,8 @@ pub struct Planner<'a> {
     seen: HashSet<String>,
     skipped: Vec<Skipped>,
     has_unscanned: bool,
+    /// Folders in the workspace that are other worktrees.
+    worktrees: Vec<String>,
 }
 
 impl<'a> Planner<'a> {
@@ -68,6 +70,7 @@ impl<'a> Planner<'a> {
             seen: HashSet::new(),
             skipped: target.skipped.clone(),
             has_unscanned: false,
+            worktrees: Vec::new(),
         }
     }
 
@@ -127,6 +130,7 @@ impl<'a> Planner<'a> {
             ..Options::default()
         };
         let scan = scan(self.store, config, options)?;
+        self.worktrees = scan.worktrees.clone();
         self.compare_folders(&scan, Some(&scan.root), self.target.root, "")?;
         Ok(scan)
     }
@@ -292,6 +296,11 @@ impl<'a> Planner<'a> {
         for (path, entry) in std::mem::take(&mut self.want) {
             if entry.kind == Kind::Link && cfg!(windows) {
                 self.skip(path, NO_LINKS);
+                continue;
+            }
+            // Versions before 3 saved these as well.
+            if self.worktrees.iter().any(|dir| is_under(&path, dir)) {
+                self.skip(path, "it belongs to another worktree");
                 continue;
             }
             let mut change = Change {

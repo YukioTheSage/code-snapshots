@@ -358,6 +358,26 @@
         "category": "CodeLapse"
       },
       {
+        "command": "vscode-snapshots.newWorktree",
+        "title": "New Worktree...",
+        "category": "CodeLapse"
+      },
+      {
+        "command": "vscode-snapshots.openWorktree",
+        "title": "Open Worktree...",
+        "category": "CodeLapse"
+      },
+      {
+        "command": "vscode-snapshots.removeWorktree",
+        "title": "Remove Worktree...",
+        "category": "CodeLapse"
+      },
+      {
+        "command": "vscode-snapshots.prepareWorktrees",
+        "title": "Keep Worktrees Ready...",
+        "category": "CodeLapse"
+      },
+      {
         "command": "vscode-snapshots.openSettings",
         "title": "Open Settings",
         "category": "CodeLapse",
@@ -696,6 +716,22 @@
         },
         {
           "command": "vscode-snapshots.uninstallGitHooks",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "vscode-snapshots.newWorktree",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "vscode-snapshots.openWorktree",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "vscode-snapshots.removeWorktree",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "vscode-snapshots.prepareWorktrees",
           "when": "workspaceFolderCount > 0"
         },
         {

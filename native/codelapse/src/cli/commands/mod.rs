@@ -18,6 +18,7 @@ mod status;
 mod store;
 mod utility;
 mod workspace;
+mod worktree;
 
 use super::command::{Command, Group, Opt};
 
@@ -43,6 +44,12 @@ pub static GROUPS: &[Group] = &[
         filter::COMMANDS,
     ),
     group("git", "g", "Work with git", git::COMMANDS),
+    group(
+        "worktree",
+        "wt",
+        "Git worktrees that are ready at once",
+        worktree::COMMANDS,
+    ),
     group(
         "rules",
         "r",

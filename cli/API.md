@@ -76,6 +76,7 @@ extension answers in the same folder.
 | `compareSnapshotWithGitCommit` | `git compare` | **snapshotId**, **commitHash**, includeFileList |
 | `createBranch` | `git branch` | **name**, checkout |
 | `createGitCommitFromSnapshot` | `git commit` | **snapshotId**, commitMessage, createBranch, includeUntracked |
+| `createWorktree` | `worktree add` | **path**, branch, from, detach, include |
 | `deleteBranch` | `git delete-branch` | **name**, force |
 | `deleteSnapshot` | `snapshot delete` | **id** |
 | `editSnapshotNotes` | `filter edit-notes` | **id**, notes |
@@ -119,10 +120,13 @@ extension answers in the same folder.
 | `listBranches` | `git branches` |  |
 | `listChunks` |  | Answered by VS Code |
 | `listSnapshotFiles` | `files list` | **snapshotId**, changedOnly, includeContent, pattern, sortBy, sortOrder |
+| `listWorktrees` | `worktree list` |  |
 | `navigateSnapshot` | `snapshot navigate` | **direction** |
+| `prepareWorktrees` | `worktree prepare` | count, include |
 | `prepareSearch` |  | snapshotIds |
 | `previewRestore` |  | **id**, selectedFiles |
 | `removeAutoSnapshotRule` | `rules remove` | **ruleId** |
+| `removeWorktree` | `worktree remove` | **path**, force |
 | `resetConfig` | `config reset` | key |
 | `restoreSnapshot` | `snapshot restore` | **id**, backup, selectedFiles |
 | `restoreSnapshotFile` | `files restore` | **snapshotId**, **filePath**, targetPath, createBackup |

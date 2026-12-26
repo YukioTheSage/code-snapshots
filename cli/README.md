@@ -82,6 +82,17 @@ Hooks that are there already are kept and run first. A snapshot that fails never
 stops Git. A pull or merge that only moves the branch forward starts no hook.
 `codelapse git uninstall-hooks` puts everything back.
 
+## Worktrees
+
+```sh
+codelapse worktree prepare --include node_modules # keep one ready from now on
+codelapse worktree add ../app-login feature/login # takes no time then
+codelapse worktree remove ../app-login            # refuses if work would be lost
+```
+
+These are ordinary Git worktrees, made faster.
+[Worktrees](https://github.com/YukioTheSage/code-snapshots/blob/main/docs/WORKTREES.md) has the details.
+
 ## Settings
 
 `codelapse config list` shows the settings, and `codelapse config set <key> <value>`

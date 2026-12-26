@@ -1,7 +1,9 @@
 //! Windows. Files are opened through std, with the flags this program needs;
 //! what std has no function for is called directly.
 
-use super::{DirEntry, Error, Mode, Overwrite, Result, Stat, StatKind, Sync, write_all};
+use super::{
+    DirEntry, Error, Expected, GitStat, Mode, Overwrite, Result, Stat, StatKind, Sync, write_all,
+};
 use compact_str::CompactString;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
@@ -462,4 +464,111 @@ pub fn write_all_at(file: &File, mut data: &[u8], mut offset: u64) -> std::io::R
         offset += n as u64;
     }
     Ok(())
+}
+
+/// A folder and its copy.
+pub struct FolderPair {
+    from: String,
+    to: String,
+}
+
+impl FolderPair {
+    pub fn open(from: &str, to: &str) -> Result<FolderPair> {
+        Ok(FolderPair {
+            from: from.to_owned(),
+            to: to.to_owned(),
+        })
+    }
+
+    /// The folder with this name in both. It is made in the copy.
+    pub fn enter(&self, name: &str) -> Result<FolderPair> {
+        let inside = FolderPair {
+            from: format!("{}/{name}", self.from),
+            to: format!("{}/{name}", self.to),
+        };
+        match mkdir(&inside.to) {
+            Ok(()) | Err(Error::Exists) => Ok(inside),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// Copies a file with its time of change. On a Dev Drive, new versions of
+    /// Windows let both share the same place until one changes. Nothing comes
+    /// back if it is not as expected, or changes meanwhile; there is no copy
+    /// then.
+    pub fn copy_file(
+        &self,
+        name: &str,
+        expected: Expected,
+        _mode: Mode,
+        _buffer: &mut Vec<u8>,
+    ) -> Result<Option<GitStat>> {
+        let Expected::Seen(seen) = expected else {
+            return Ok(None);
+        };
+        let from = format!("{}/{name}", self.from);
+        let to = format!("{}/{name}", self.to);
+        if exists_here(&to) {
+            return Err(Error::Exists);
+        }
+        let copied = std::fs::copy(system_path(&from), system_path(&to)).map_err(Error::from);
+        let is_same = lstat(&from).is_ok_and(|now| now.same_state(seen));
+        match copied {
+            Ok(_) if is_same => Ok(Some(GitStat::default())),
+            other => {
+                let _ = remove(&to);
+                match other {
+                    Ok(_) | Err(Error::NotFound) => Ok(None),
+                    Err(err) => Err(err),
+                }
+            }
+        }
+    }
+
+    pub fn copy_link(&self, _name: &str, _expected: Expected) -> Result<Option<GitStat>> {
+        Err(Error::Denied)
+    }
+}
+
+/// Whether files are created faster by one thread than by several.
+pub fn wants_one_thread(_path: &str) -> bool {
+    false
+}
+
+fn exists_here(path: &str) -> bool {
+    std::fs::symlink_metadata(system_path(path)).is_ok()
+}
+
+/// Makes the file look as if it was written now.
+pub fn touch(path: &str) -> Result<()> {
+    let file = OpenOptions::new().write(true).open(system_path(path))?;
+    Ok(file.set_modified(std::time::SystemTime::now())?)
+}
+
+pub fn remove_all(path: &str) -> Result<()> {
+    Ok(std::fs::remove_dir_all(system_path(path))?)
+}
+
+/// There are no such permissions here.
+pub fn set_mode(_path: &str, _mode: u32) -> Result<()> {
+    Ok(())
+}
+
+/// What a program that goes on after this one needs: no window, and none of
+/// the pipes of this one. Whoever reads those would else wait for it too.
+pub fn detach(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    let pipes = [
+        std::io::stdin().as_raw_handle(),
+        std::io::stdout().as_raw_handle(),
+        std::io::stderr().as_raw_handle(),
+    ];
+    for pipe in pipes {
+        // SAFETY: this only changes a flag of the handle, and one that is not
+        // valid is refused.
+        unsafe { win::SetHandleInformation(pipe, win::HANDLE_FLAG_INHERIT, 0) };
+    }
+    command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
 }

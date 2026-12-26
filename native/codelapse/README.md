@@ -47,6 +47,7 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `git.test.mjs`       | The `git` commands                                                |
 | `commands.test.mjs`  | Single files, filters, rules, checks, exports, git hooks and help |
 | `api.test.mjs`       | `api`, `batch`, `serve` and `watch`                               |
+| `worktree.test.mjs`  | Worktrees, against what git makes, also when stopped midway       |
 | `extension.test.mjs` | What is passed on to the extension, with a stand-in for it        |
 
 The Node CLI is still on npm (`npm install codelapse-cli@2.1.0`). With
@@ -57,15 +58,17 @@ compare the answers of both programs. Tests about files that cannot be
 read are skipped for root.
 
 `bench/race.mjs` races one or more builds of the program against git; how to run it is at its top.
+`bench/worktree.mjs` races worktrees against git.
 `bench/commands.mjs` times everything else a program answers, with a long history.
 
 ## Layout
 
-| Folder       | Holds                                                             |
-| ------------ | ----------------------------------------------------------------- |
-| `src/fs`     | Files, folders and flushing, with one part per kind of system     |
-| `src/engine` | The store, saving, restoring, comparing. Knows nothing of the CLI |
-| `src/cli`    | Commands as tables, the API, `serve`, `watch`, talking to VS Code |
+| Folder         | Holds                                                             |
+| -------------- | ----------------------------------------------------------------- |
+| `src/fs`       | Files, folders and flushing, with one part per kind of system     |
+| `src/engine`   | The store, saving, restoring, comparing. Knows nothing of the CLI |
+| `src/worktree` | Making and removing git worktrees                                 |
+| `src/cli`      | Commands as tables, the API, `serve`, `watch`, talking to VS Code |
 
 `unsafe` is only used in `src/fs/windows.rs` and `src/cli/channel/windows.rs`,
 for calls to Windows itself, and each use says why it is right.
@@ -157,6 +160,9 @@ score is BM25 over words, parts of names and the path, then the rules in `rank.r
 definitions first, files named after the subject up, tests down, one file does not
 take all places. With vectors, closeness in meaning is 0.4 of the first score.
 `bench/search.mjs` measures it on questions with known answers.
+
+**Worktrees** (`worktree`). [docs/WORKTREES.md](../../docs/WORKTREES.md) says how they are
+made and what is done about the known dangers.
 
 **Locks**. Commands that write have the store to themselves. Commands that only
 read can run together.

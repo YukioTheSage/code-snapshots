@@ -20,6 +20,7 @@ Groups, each with its own --help:
   files                                Look at, compare, restore and export single files
   filter, f                            Find snapshots and edit their details
   git, g                               Work with git
+  worktree, wt                         Git worktrees that are ready at once
   rules, r                             Rules for automatic snapshots
   config, cfg                          Settings
   workspace, ws                        The workspace and what is open in the editor
@@ -487,6 +488,60 @@ Options:
 Usage: codelapse git uninstall-hooks
 
 Remove what install-hooks added
+```
+
+## worktree
+
+### worktree add
+
+```text
+Usage: codelapse worktree add <path> [branch]
+
+Make a git worktree, on a new branch unless the branch exists
+
+Options:
+  --from <commit>            Where a new branch starts (default: here)
+  -d, --detach               Use no branch
+  -i, --include <paths>      Also copy these, which git does not track, such as node_modules
+```
+
+### worktree list
+
+```text
+Usage: codelapse worktree list
+
+List the worktrees
+```
+
+### worktree remove
+
+```text
+Usage: codelapse worktree remove <path>
+
+Remove a worktree, but not its branch
+
+Options:
+  -f, --force                Also when work in it would be lost
+```
+
+### worktree prepare
+
+```text
+Usage: codelapse worktree prepare
+
+Keep worktrees ready, so that the next ones take no time
+
+Options:
+  -c, --count <number>       How many; 0 stops it (default 1)
+  -i, --include <paths>      Also copy these, which git does not track, such as node_modules
+```
+
+### worktree tidy
+
+```text
+Usage: codelapse worktree tidy
+
+Delete removed worktrees and make missing spares now
 ```
 
 ## rules
