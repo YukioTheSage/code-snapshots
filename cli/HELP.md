@@ -836,7 +836,7 @@ Options:
 ```text
 Usage: codelapse search query <query>
 
-Search by meaning
+Search the code of all snapshots
 
 Options:
   -l, --limit <number>       Limit results (default 20)
@@ -938,7 +938,7 @@ Options:
 ```text
 Usage: codelapse search-enhanced query <query>
 
-Search by meaning
+Search the code of all snapshots
 
 Options:
   -l, --limit <number>       Limit results (default 20)

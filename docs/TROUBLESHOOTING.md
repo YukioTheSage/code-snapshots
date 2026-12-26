@@ -1,949 +1,209 @@
-# CodeLapse Troubleshooting Guide
-
-This comprehensive troubleshooting guide helps you resolve common issues with both the CodeLapse VS Code extension and CLI. Issues are organized by category with step-by-step solutions, diagnostic procedures, and escalation paths.
+# Troubleshooting
 
-## Quick Diagnostic Checklist
-
-Before diving into specific issues, run these quick checks:
+Find what you see, and try what is next to it. First check these two:
 
-1. **Extension Status**: Ensure CodeLapse extension is installed and enabled
-2. **Workspace**: Verify a folder/workspace is open in VS Code
-3. **Permissions**: Check file system permissions for the workspace
-4. **Storage**: Confirm adequate disk space for snapshots
-5. **Version**: Ensure you're running compatible versions
-
-### Quick Diagnostic Commands
-
-```bash
-# In VS Code, from the Command Palette:
-# CodeLapse: Check Snapshots for Damage
-
-# CLI diagnostics
-codelapse status --verbose --json
-codelapse --version
-```
-
----
-
-## Extension Issues
-
-### Installation and Activation
-
-#### Problem: Extension not appearing in VS Code
-**Symptoms**: CodeLapse not visible in Extensions panel or Activity Bar
-
-**Solutions**:
-1. **Verify Installation**:
-   - Open Extensions panel (`Ctrl+Shift+X`)
-   - Search for "CodeLapse" 
-   - Ensure it shows "Installed" status
-   - If not found, install from VS Code Marketplace
+- In VS Code, run **CodeLapse: Check Snapshots for Damage** and **CodeLapse: Show Logs**.
+- In a terminal, run `codelapse diagnostics run` in your project folder.
 
-2. **Check Extension Status**:
-   - Look for any error badges on the extension
-   - Click on CodeLapse extension to view details
-   - Check if it requires VS Code restart
-
-3. **Manual Activation**:
-   - Open Command Palette (`Ctrl+Shift+P`)
-   - Run "Developer: Reload Window"
-   - Try running "CodeLapse: Get Started"
-
-4. **Compatibility Check**:
-   - Verify VS Code version ≥ 1.85.0 (the floor declared in `engines.vscode`)
-   - Check system requirements (Windows/macOS/Linux)
-
-#### Problem: Extension installed but not working
-**Symptoms**: Extension visible but commands don't work, no Activity Bar icon
-
-**Solutions**:
-1. **Workspace Requirement**:
-   - Open a folder in VS Code (File → Open Folder)
-   - Extension requires an active workspace to function
-   - Verify folder contains files (not empty)
-
-2. **Reload Extension**:
-   - Command Palette → "Developer: Reload Window"
-   - Or restart VS Code completely
-
-3. **Check Extension Host**:
-   - Command Palette → "Developer: Show Running Extensions"
-   - Verify CodeLapse is listed and running
-   - Look for any error messages
-
-4. **Reset Extension**:
-   - Disable CodeLapse extension
-   - Restart VS Code
-   - Re-enable extension
-
-### Snapshot Creation Issues
-
-#### Problem: "Take Snapshot" command not working
-**Symptoms**: Command appears but nothing happens, no progress notification
-
-**Solutions**:
-1. **Check File Changes**:
-   - Ensure files have been modified since last snapshot
-   - Save any unsaved changes (`Ctrl+S`)
-   - Verify workspace contains files
-
-2. **Permissions Check**:
-   ```bash
-   # Check workspace permissions
-   ls -la /path/to/workspace
-   
-   # Check .snapshots directory
-   ls -la /path/to/workspace/.snapshots
-   ```
-
-3. **Storage Space**:
-   - Verify adequate disk space (at least 100MB recommended)
-   - Check if `.snapshots` directory is writable
-
-4. **File Exclusions**:
-   - Review `.snapshotignore` if present, otherwise what Git ignores: `git check-ignore -v <file>` names the rule. The two are not combined
-   - Ensure not all files are being excluded
-   - Temporarily rename ignore files to test
-
-**Diagnostic Steps**:
-1. Run "CodeLapse: Check Snapshots for Damage"
-2. Check Output panel → "CodeLapse" channel
-3. Enable verbose logging in settings
-4. Attempt snapshot creation again
-
-#### Problem: Snapshots created but files missing
-**Symptoms**: Snapshot appears in list but doesn't include expected files
-
-**Solutions**:
-1. **Check File Exclusions**:
-   - Review `.gitignore` patterns
-   - Check `.snapshotignore` for snapshot-specific exclusions
-
-2. **Large File Limits**:
-   - Files over certain size may be skipped
-   - Check logs for "file too large" messages
-
-4. **Selective Snapshot Verification**:
-   - If using selective snapshots, verify correct files were selected
-   - Check snapshot details in Snapshot Explorer
-
-### Snapshot Restoration Issues
-
-#### Problem: Restore operation fails
-**Symptoms**: Error messages during restore, files not updated
-
-**Solutions**:
-1. **File Lock Check**:
-   - Close files that might be locked by other applications
-   - Ensure VS Code isn't preventing file writes
-   - Check for running processes using workspace files
-
-2. **Permissions Verification**:
-   ```bash
-   # Check file permissions
-   ls -la /path/to/workspace/problematic-file
-   
-   # Fix permissions if needed (Unix/Mac)
-   chmod 644 /path/to/workspace/problematic-file
-   ```
-
-3. **Disk Space**:
-   - Ensure adequate space for file restoration
-   - Clean up temporary files if needed
-
-4. **Conflict Resolution**:
-   - Handle unsaved changes before restore
-   - Use "Take Snapshot & Restore" option when prompted
-   - Or save/discard changes manually first
-
-**Recovery Steps**:
-1. Create backup snapshot before attempting restore
-2. Try restoring individual files instead of entire snapshot
-3. Use file comparison to verify expected changes
-4. Check Output panel for detailed error messages
-
-#### Problem: Restored files don't match expected content
-**Symptoms**: Files restored but content is incorrect or outdated
-
-**Solutions**:
-1. **Snapshot Verification**:
-   - Use "Compare with Current File" to verify snapshot content
-   - Check snapshot timestamp and description
-   - Ensure restoring correct snapshot ID
-
-2. **Differential Storage Issues**:
-   - Run "CodeLapse: Check Snapshots for Damage" to check storage integrity
-   - Look for corruption warnings in logs
-   - Consider re-creating snapshots if corruption detected
-
-3. **File Encoding**:
-   - Check for encoding issues (UTF-8 vs other formats)
-   - Verify line ending consistency (LF vs CRLF)
-
-### Navigation and UI Issues
-
-#### Problem: Snapshot Explorer not showing snapshots
-**Symptoms**: Empty Snapshot Explorer despite having snapshots
-
-**Solutions**:
-1. **Refresh Views**:
-   - The list follows changes by itself. Run "Developer: Reload Window" if it does not
-   - If it says that the snapshots could not be read, click "Show Logs"
-
-2. **Filter Check**:
-   - A line below the filter says what is filtered
-   - Click "Clear" there, or run "CodeLapse: Clear Filter"
-
-3. **Storage Location**:
-   - Verify `.snapshots` directory exists in workspace root
-   - Check if custom snapshot location is configured correctly
-   - Run `codelapse store stats` to see how many snapshots there are
-
-4. **View Expansion**:
-   - Expand collapsed time groups (Today, Yesterday, etc.)
-   - Check if snapshots exist in expected time ranges
-
-#### Problem: Keyboard shortcuts not working
-**Symptoms**: `Ctrl+Alt+S`, `Ctrl+Alt+B`, `Ctrl+Alt+N` don't respond
-
-**Solutions**:
-1. **Shortcut Conflicts**:
-   - Check for conflicting keybindings in VS Code
-   - File → Preferences → Keyboard Shortcuts
-   - Search for "snapshot" to see current bindings
-
-2. **Focus Issues**:
-   - Ensure VS Code window has focus
-   - Try clicking in editor area first
-   - Some shortcuts require editor focus
-
-3. **Platform Differences**:
-   - Mac: Use `Cmd` instead of `Ctrl`
-   - Linux: Verify window manager doesn't intercept shortcuts
-
-4. **Custom Keybindings**:
-   - Set custom shortcuts if defaults don't work
-   - File → Preferences → Keyboard Shortcuts
-   - Search for "CodeLapse" commands
-
-### Performance Issues
-
-#### Problem: Extension running slowly
-**Symptoms**: Long delays for snapshot operations, UI lag
-
-**Solutions**:
-1. **Snapshot Cleanup**:
-   - The number of snapshots (default limit: 1,000) hardly matters for speed
-   - Look for large files that change often, and ignore them
-   - Check total snapshot storage size
-
-2. **File Exclusions**:
-   - Ensure `node_modules/`, `.git/`, build directories are excluded
-   - Add large directories to `.snapshotignore`
-   - Review and optimize ignore patterns
-
-3. **System Resources**:
-   - Check available RAM and CPU usage
-   - Close unnecessary VS Code extensions
-   - Restart VS Code to clear memory
-
-4. **Storage Optimization**:
-   - Move `.snapshots` to faster storage (SSD vs HDD)
-   - Ensure adequate free disk space
-   - Consider workspace location (local vs network drive)
-
----
-
-## CLI Issues
-
-### Installation and Connection
-
-#### Problem: CLI not found or command not recognized
-**Symptoms**: `codelapse: command not found` or similar errors
-
-**Solutions**:
-1. **Installation Verification**:
-   ```bash
-   # Check if installed globally
-   npm list -g codelapse-cli
-   
-   # Install if missing
-   npm install -g codelapse-cli
-   
-   # Verify installation
-   codelapse --version
-   ```
-
-2. **PATH Issues**:
-   ```bash
-   # Check npm global path
-   npm config get prefix
-   
-   # Add to PATH if needed (Unix/Mac)
-   export PATH=$PATH:$(npm config get prefix)/bin
-   
-   # Windows
-   set PATH=%PATH%;%APPDATA%\npm
-   ```
-
-3. **Node.js Version**:
-   - Ensure Node.js version ≥ 18.15.0
-   - Update Node.js if needed
-   - Verify npm is working: `npm --version`
-
-#### Problem: "The package codelapse-cli-... is missing"
-**Symptoms**: `codelapse` is found, but says that a package is missing
-
-**Solution**: npm was told to leave out optional packages, and the program is in
-one. Install again with `npm install -g codelapse-cli --include=optional`.
-
-#### Problem: The extension cannot find its program
-**Symptoms**: Every snapshot command in VS Code fails and names the CodeLapse program
-
-**Solution**: The package of another system was installed. Install the extension
-from the Marketplace, which picks the right one, or take the `.vsix` for your
-system from the release.
-
-#### Problem: "This needs VS Code"
-**Symptoms**: A command that needs the running extension fails with "This needs VS Code".
-
-**Solutions**:
-1. **Extension Status**:
-   - Ensure VS Code is running
-   - Verify CodeLapse extension is installed and enabled
-   - Open a workspace folder in VS Code
-   - Only `analyze`, `chunk`, `workspace state` and `workspace files` need this. All other commands work without VS Code.
-
-2. **Connection Diagnostics**:
-   ```bash
-   # Test basic connectivity
-   codelapse status --verbose
-   
-   # Extended timeout test
-   codelapse diagnostics run
-   
-   # Check workspace info
-   codelapse workspace info --json
-   ```
-
-3. **Port/Socket Issues**:
-   - Restart VS Code to reset connection
-   - Check for firewall blocking local connections
-   - Verify no other applications using same port
-
-4. **Multiple VS Code Instances**:
-   - Ensure connecting to correct VS Code window
-   - Close unnecessary VS Code instances
-   - Focus the workspace window you want to use
-
-### Command Execution Issues
-
-#### Problem: Commands hang or timeout
-**Symptoms**: A command waits, or says that another one is using the store
-
-**Solutions**:
-1. **Increase Timeout**:
-   ```bash
-   # Use longer timeout for slow operations
-   codelapse snapshot create "Test" --timeout 30000 --json
-   
-   # Set global timeout
-   codelapse --timeout 15000 status
-   ```
-
-2. **System Performance**:
-   - Check CPU and memory usage
-   - Close resource-intensive applications
-   - Ensure adequate system resources
-
-3. **Large Workspace Handling**:
-   ```bash
-   # Use selective operations for large workspaces
-   codelapse snapshot create "Selective" --selective --files "src/app.ts,tests/app.test.ts" --json
-   
-   # Limit result sets
-   codelapse snapshot list --limit 10 --json
-   ```
-
-#### Problem: JSON parsing errors in automation
-**Symptoms**: Scripts fail with "Invalid JSON" errors, usually because the captured output is empty
-
-**Solutions**:
-1. **Proper Flag Usage**:
-   `--silent` prints nothing at all, also together with `--json`, and `jq` then
-   fails on the empty input.
-   ```bash
-   # Use --json alone for automation
-   codelapse snapshot list --json
-   
-   # Validate JSON before parsing
-   RESULT=$(codelapse status --json)
-   if echo "$RESULT" | jq empty 2>/dev/null; then
-     echo "Valid JSON"
-   else
-     echo "Invalid JSON: $RESULT"
-   fi
-   ```
-
-2. **Error Handling**:
-   ```bash
-   # Robust error handling
-   RESULT=$(codelapse snapshot create "Test" --json 2>/dev/null || echo '{"success":false,"error":"Command failed"}')
-   SUCCESS=$(echo "$RESULT" | jq -r '.success')
-   
-   if [ "$SUCCESS" = "true" ]; then
-     echo "Success"
-   else
-     ERROR=$(echo "$RESULT" | jq -r '.error')
-     echo "Failed: $ERROR"
-   fi
-   ```
-
-### Search Issues
-
-#### Problem: Something is not found
-
-- Try a name from the code, or other words. Without a Gemini API key, search only finds words that are in the code or in its path.
+**If you are afraid to lose work:** do not delete or change anything in `.snapshots`. Copy
+the whole folder somewhere else first, then go on reading.
+
+- [Snapshots](#snapshots)
+- [Restoring](#restoring)
+- [VS Code](#vs-code)
+- [The command line](#the-command-line)
+- [Git and worktrees](#git-and-worktrees)
+- [Search](#search)
+- [Report a problem](#report-a-problem)
+
+## Snapshots
+
+### A file is not in a snapshot
+
+1. Save the file. Snapshots have what is on the disk.
+2. See if it is ignored: `git check-ignore -v <file>` names the rule. If your project has a
+   `.snapshotignore`, only that file counts, and Git's ignore files do not.
+3. See if it is larger than 100 MB. `maxFileBytes` in `.vscode/codelapse.json` changes the
+   limit.
+
+`codelapse snapshot create` names files it could not save in `skipped`, and
+`codelapse diagnostics run` names files that Git tracks but an ignore rule keeps out.
+
+On Windows, links are not saved.
+
+### Older snapshots are gone
+
+CodeLapse keeps 1,000 snapshots. Above that, a save deletes the oldest: first automatic ones,
+then those you made. Raise `vscode-snapshots.maxSnapshots`, or make the important ones a
+favorite. Favorites are never deleted by a limit.
+
+### "There are far more snapshots than the limit …"
+
+A save deletes at most three snapshots. If more are above the limit, it keeps all of them,
+because the limit may have been changed by mistake, for example on another branch. Raise the
+limit, or delete the oldest with the button in the message or with
+`codelapse store cleanup --to-limit`.
+
+### Snapshots take much space
+
+`codelapse store stats` shows how much. The usual reason is a large file that changes often,
+such as a database or a video. Add it to your ignore file, or set
+`vscode-snapshots.maxSnapshotStoreBytes`. Deleting snapshots by hand frees their space too.
+
+### A snapshot is damaged
+
+`codelapse store verify` reads every stored byte and names what is damaged. Copy `.snapshots`
+to a safe place, and [report it](#report-a-problem). The other snapshots can still be used:
+none depends on another.
+
+### The snapshots of an older version are missing
+
+They are moved in when the store is first used, and the old folders stay as they were. If one
+could not be read, a warning names it. In VS Code, the warning is in the log.
+
+## Restoring
+
+### I restored the wrong snapshot
+
+Run **CodeLapse: Undo Last Restore**. In a terminal, the answer of the restore names a
+`backupSnapshot`; restore that one. It also has the tag `backup` in the list. If there is no
+backup, everything you had was already in another snapshot.
+
+### A restore failed or was stopped
+
+What it had changed is put back, at once or by the next command. Files that you edited in
+between are left as they are. Close programs that hold the files open, look at the message, and
+try again.
+
+### A file was not restored or not deleted
+
+Restores leave alone what is ignored, too large or unreadable, and list it. A restore of only
+some files, or of a snapshot of only some files, deletes nothing.
+
+### An open file still shows the old text
+
+It has unsaved edits, which CodeLapse keeps. Save it, or close it without saving to see the
+restored version.
+
+## VS Code
+
+### The panel is empty
+
+- Open a folder, not a single file.
+- If the line below the filter says that something is filtered, click **Clear**.
+- If you changed `vscode-snapshots.snapshotLocation`, the snapshots are still in the old folder.
+
+### Every command fails and names the CodeLapse program
+
+The package for another system is installed. Install the extension from the Marketplace, which
+picks the right one, or take the `.vsix` for your system.
+
+### A shortcut does nothing
+
+Another extension may use it. Open the Keyboard Shortcuts of VS Code and search for `CodeLapse`.
+
+### Automatic snapshots do not come
+
+- They are off until you turn them on with **CodeLapse: Automatic Snapshots...**.
+- Nothing is saved when nothing changed.
+- To see which files a pattern matches, run `codelapse rules test "src/**/*.ts"`.
+- The log says what was checked. `vscode-snapshots.verboseLogging` adds more.
+
+### A setting has no effect
+
+What is set in VS Code wins over `.vscode/codelapse.json`, and a workspace setting wins over
+your user setting. `codelapse` in a terminal does not see the settings of VS Code, only the
+file.
+
+## The command line
+
+### `codelapse` is not found
+
+Run `npm install -g codelapse-cli`. If it is still not found, the folder of npm's programs is not
+in your `PATH`: it is `$(npm config get prefix)/bin`, or `%APPDATA%\npm` on Windows.
+
+### "The package codelapse-cli-… is missing"
+
+npm was told to leave out optional packages, and the program is in one. Install again with
+`npm install -g codelapse-cli --include=optional`.
+
+### The wrong folder is used
+
+`codelapse status` shows the folder. It is the nearest one above you with a `.git`,
+`package.json`, `tsconfig.json`, `.snapshots` or `.vscode/codelapse.json`.
+
+### "This needs VS Code"
+
+`analyze`, `chunk`, `workspace state`, `workspace files`, and search options that judge code, such
+as `--quality-min`, are answered by the extension. Open the same folder in VS Code. If it is open,
+run **Developer: Reload Window**.
+
+### "The snapshot store is busy"
+
+Another command is still running. Wait and try again, or give it more time with
+`--timeout 60000`, in milliseconds.
+
+### A script cannot read the answer
+
+- Leave out `--silent`. It prints nothing, also with `--json`.
+- An unknown command or option prints plain text on standard error and no JSON. Check the exit
+  code first.
+
+## Git and worktrees
+
+### No snapshot before a pull, merge or rebase
+
+Install the hooks with `codelapse git install-hooks`. Git runs no hook for a `pull` or `merge` that
+only moves the branch forward, and none with `--no-verify`. Take a snapshot yourself then.
+
+If your project is a folder in a larger repository, install them in that folder.
+
+### "Refusing to write the snapshot over a dirty working tree"
+
+`codelapse git commit` would touch changes that are not committed. Commit or stash them first.
+
+### "Invalid commit hash"
+
+`codelapse git compare` takes a hash, not a name: `"$(git rev-parse main)"`.
+
+### A worktree cannot be removed
+
+The message says which work would be lost. Commit or copy it first. `--force` deletes it for good.
+See [Worktrees](WORKTREES.md).
+
+## Search
+
+### Something is not found
+
+- Try a name from the code, or other words. Without a Gemini API key, search only finds words that
+  are in the code or its path.
 - Remove the language filter.
-- Binary files, and files that snapshots leave out, are not searched. `codelapse files list <snapshot-id>` shows what a snapshot has.
-- If the index seems wrong, delete `store/search` in the snapshot folder. The next search makes it again. This also removes what an AI model made, which then has to read the code again.
+- Binary files, and files that are in no snapshot, are not searched.
+- If the index seems wrong, delete `store/search` in the snapshot folder. The next search makes it
+  again. What an AI model made is deleted too, and it then has to read the code again.
 
-#### Problem: "Search works by words only for now"
+### "Search works by words only for now"
 
-The Gemini API key is set, but Google did not answer the question. The message says why. Results are still shown.
+Google did not answer, and the message says why. Results are still shown.
 
-- "400" or "403": the key is wrong or may not be used for this. Enter it again with "CodeLapse: Set AI Search Key...".
-- "404": the model is retired. Change `vscode-snapshots.semanticSearch.embedding.model`; see the [list of retired models](https://ai.google.dev/gemini-api/docs/deprecations).
-- "429": the limit of your Google account is reached.
+| Code | Do |
+| --- | --- |
+| 400 or 403 | The key is wrong or not allowed. Enter it again with **CodeLapse: Set AI Search Key...** |
+| 404 | The model is retired. Change `vscode-snapshots.semanticSearch.embedding.model`, see [Google's list](https://ai.google.dev/gemini-api/docs/deprecations) |
+| 429 | The limit of your Google account is reached. Wait, or raise it there |
 
-#### Problem: Preparing snapshots takes long or stops
+### Preparing the code takes long or stops
 
-This only concerns the Gemini model. If Google says it is asked too often, CodeLapse waits and tries again some times. What was read already is kept, so run "CodeLapse: Prepare Code Search" again to go on.
+This is only about the Gemini model. What it has read is kept. Run **CodeLapse: Prepare Code Search**
+again to go on.
 
----
+## Report a problem
 
-## Configuration Issues
+[Open an issue](https://github.com/YukioTheSage/code-snapshots/issues) with:
 
-### Settings Not Applying
+- what you did, what you expected and what happened
+- the version of CodeLapse, VS Code and your system
+- the log from **CodeLapse: Show Logs**, or the answer of `codelapse diagnostics run`
 
-#### Problem: Changed settings don't take effect
-**Symptoms**: Modified settings appear to be ignored
-
-**Solutions**:
-1. **Settings Scope**:
-   - Check if setting is workspace vs user-level
-   - Workspace settings override user settings
-   - Verify correct `settings.json` file
-
-2. **Setting Format**:
-   ```json
-   // Correct format in settings.json
-   {
-     "vscode-snapshots.maxSnapshots": 100,
-     "vscode-snapshots.autoSnapshotInterval": 30,
-     "vscode-snapshots.snapshotLocation": ".snapshots"
-   }
-   ```
-
-3. **Reload Required**:
-   - Some settings require VS Code restart
-   - Use "Developer: Reload Window" command
-   - Check if setting description mentions restart requirement
-
-#### Problem: Auto-snapshot rules not working
-**Symptoms**: Rule-based auto-snapshots not triggering
-
-**Solutions**:
-1. **Rule Configuration**:
-   ```json
-   // Example auto-snapshot rules
-   {
-     "vscode-snapshots.autoSnapshot.rules": [
-       {
-         "pattern": "src/**/*.ts",
-         "intervalMinutes": 15
-       },
-       {
-         "pattern": "config/*.json",
-         "intervalMinutes": 30
-       }
-     ]
-   }
-   ```
-
-2. **Pattern Verification**:
-   - Test glob patterns with file matching
-   - Ensure patterns match intended files
-   - Check for typos in file extensions
-
-3. **Timing Issues**:
-   - Verify interval has elapsed since last auto-snapshot
-   - Check Output panel for rule processing logs
-   - Enable verbose logging for detailed rule execution
-
----
-
-## Storage and File System Issues
-
-### Snapshot Storage Problems
-
-#### Problem: ".snapshots directory not writable"
-**Symptoms**: Permission errors when creating snapshots
-
-**Solutions**:
-1. **Permission Fix (Unix/Mac)**:
-   ```bash
-   # Fix directory permissions
-   chmod 755 /path/to/workspace/.snapshots
-   
-   # Fix file permissions
-   find /path/to/workspace/.snapshots -type f -exec chmod 644 {} \;
-   ```
-
-2. **Windows Permissions**:
-   - Right-click `.snapshots` folder → Properties → Security
-   - Ensure current user has "Full Control"
-   - Check if folder is read-only
-
-3. **Ownership Issues**:
-   ```bash
-   # Fix ownership (Unix/Mac)
-   sudo chown -R $USER:$USER /path/to/workspace/.snapshots
-   ```
-
-#### Problem: Snapshot corruption or invalid data
-**Symptoms**: Snapshots appear but can't be restored, data integrity errors
-
-**Solutions**:
-1. **Integrity Check**:
-   ```bash
-   # CLI integrity validation
-   codelapse utility validate snapshot-123 --json
-   ```
-
-2. **Manual Verification**:
-   - `codelapse store verify` checks every stored byte and names what is damaged
-
-3. **Recovery Options**:
-   - Restore from backup if available
-   - Re-create snapshots from Git history
-   - Clean up corrupted snapshots and start fresh
-
-### Disk Space Issues
-
-#### Problem: "Insufficient disk space" errors
-**Symptoms**: Snapshot creation fails due to space limitations
-
-**Solutions**:
-1. **Space Analysis**:
-   ```bash
-   # Check available space
-   df -h /path/to/workspace
-   
-   # Check snapshot directory size
-   du -sh /path/to/workspace/.snapshots
-   ```
-
-2. **Cleanup Strategies**:
-   - Set a size limit with `maxSnapshotStoreBytes`, or reduce `maxSnapshots`. Then run `codelapse store cleanup --to-limit`
-   - Delete old snapshots manually
-   - Move workspace to drive with more space
-
-3. **Storage Optimization**:
-   - Review `.snapshotignore` to exclude unnecessary files
-   - Consider external storage for `.snapshots` directory
-   - Implement regular cleanup procedures
-
----
-
-## Integration Issues
-
-### Git Integration Problems
-
-#### Problem: "Create Git Commit from Snapshot" not working
-**Symptoms**: Command fails or doesn't appear in context menu
-
-**Solutions**:
-1. **Feature Enablement**:
-   - Verify `vscode-snapshots.git.commitFromSnapshotEnabled` is `true`
-   - Check if Git is installed and accessible
-   - Ensure workspace is a Git repository
-
-2. **Git Status Check**:
-   ```bash
-   # Verify Git repository
-   git status
-   
-   # Check Git configuration
-   git config --list
-   ```
-
-3. **Staging Issues**:
-   - Ensure Git working directory is clean
-   - Handle any merge conflicts first
-   - Check for uncommitted changes
-
-#### Problem: No snapshot is taken before a Git pull/merge/rebase
-**Symptoms**: You ran `git pull`, `git merge` or `git rebase` and no snapshot appeared
-
-**Explanation**: for `rebase`, `merge` and `push` this means the Git hooks are
-not installed in this repository; for a fast-forward `pull` or `merge` it is
-expected, because Git runs no hook for an operation that creates no commit.
-
-1. **Why**: VS Code exposes no pre-operation hook for the built-in Git extension,
-   and re-registering a command id in another extension does not take over its
-   execution path. The setting that claimed to do this
-   (`vscode-snapshots.git.autoSnapshotBeforeOperation`) never fired, and both it
-   and its dead registration have been removed. Git's own hooks do work, and
-   CodeLapse writes them:
-   `codelapse git install-hooks`, or **CodeLapse: Install Git Hooks**.
-   `pre-rebase`, `pre-merge-commit` and `pre-push` then snapshot by themselves,
-   including for operations started from the VS Code Git UI.
-   `git status`-visible results: run `codelapse snapshot list --json` and look
-   for the `['auto', 'git']` tags.
-
-2. **What to do instead**:
-   - Install the hooks once: `codelapse git install-hooks`. A fast-forward
-     `pull`/`merge` and `--no-verify` are the two cases nothing fires for.
-   - Press `Ctrl+Alt+S` before the Git operation.
-   - Or run `codelapse git auto-commit pull` from a terminal: it works in
-     either mode, with or without the extension running. It creates a snapshot
-     checkpoint; it does not run `git pull` or create a Git commit.
-   - External `git` commands run from a terminal have never triggered CodeLapse;
-     only the extension's own change detection does.
-
-### CI/CD Integration Issues
-
-#### Problem: CLI fails in automated environments
-**Symptoms**: Scripts work locally but fail in CI/CD pipelines
-
-**Solutions**:
-1. **Environment Setup**:
-   ```yaml
-   # GitHub Actions example
-   - name: Setup Node.js
-     uses: actions/setup-node@v4
-     with:
-       node-version: '20'
-   
-   - name: Install CodeLapse CLI
-     run: npm install -g codelapse-cli
-   
-   - name: Verify installation
-     run: codelapse --version
-   ```
-
-2. **Headless Operation**:
-   - Use `--json` alone: `--silent` suppresses the JSON payload too, so
-     combining the two prints nothing. Reach for `--silent`
-     only when the exit code is the whole result
-   - No command asks a question
-   - Handle timeouts appropriately
-
-3. **Permission Issues**:
-   ```bash
-   # Fix npm permissions in CI
-   npm config set prefix ~/.npm-global
-   export PATH=~/.npm-global/bin:$PATH
-   ```
-
----
-
-## Diagnostic Procedures
-
-### Extension Diagnostics
-
-#### Comprehensive Health Check
-1. **Run Built-in Diagnostics**:
-   - Command: "CodeLapse: Check Snapshots for Damage"
-   - Review all diagnostic results
-   - Note any warnings or errors
-
-2. **Log Analysis**:
-   - Open Output panel (`Ctrl+Shift+U`)
-   - Select "CodeLapse" from dropdown
-   - Enable verbose logging if needed
-   - Look for error patterns or warnings
-
-3. **Settings Verification**:
-   - Check all CodeLapse settings for invalid values
-   - Verify file paths exist and are accessible
-   - Test with default settings if issues persist
-
-#### Performance Diagnostics
-1. **Resource Usage**:
-   - Monitor VS Code memory usage
-   - Check CPU usage during snapshot operations
-   - Measure snapshot creation/restoration times
-
-2. **Storage Analysis**:
-   ```bash
-   # Analyze snapshot storage
-   du -sh .snapshots/
-   codelapse store stats
-   ```
-
-### CLI Diagnostics
-
-#### Connection Testing
-```bash
-# Basic connectivity
-codelapse status --verbose
-
-# Extended diagnostics
-codelapse status --timeout 30000 --json
-
-# Workspace verification
-codelapse workspace info --json
-
-# API method testing
-codelapse api getSnapshots --data '{"limit": 1}' --json
-```
-
-#### Performance Testing
-```bash
-# Measure command execution time
-time codelapse snapshot list --json
-
-# Test with different timeouts
-codelapse snapshot create "Performance test" --timeout 10000 --json
-
-# Batch operation testing (batch reads a JSON file)
-printf '%s\n' '[{"method": "getSnapshots", "data": {"limit": 5}}]' > commands.json
-codelapse batch commands.json --json
-```
-
----
-
-## Self-Help Procedures
-
-### Quick Fixes Checklist
-
-Before seeking help, try these common solutions:
-
-1. **Restart VS Code**: Solves many temporary issues
-2. **Reload Window**: `Ctrl+Shift+P` → "Developer: Reload Window"
-3. **Check Workspace**: Ensure folder is open and contains files
-4. **Verify Permissions**: Check file system permissions
-5. **Clear Filters**: Remove any active snapshot filters
-6. **Update Extension**: Ensure latest version is installed
-7. **Check Settings**: Verify configuration values are correct
-
-### Information Gathering
-
-When issues persist, collect this information:
-
-#### System Information
-```bash
-# Operating system and version
-uname -a  # Unix/Mac
-systeminfo  # Windows
-
-# VS Code version
-code --version
-
-# Extension version
-# Check in VS Code Extensions panel
-
-# Node.js and npm versions (for CLI)
-node --version
-npm --version
-```
-
-#### Extension Information
-- Run "CodeLapse: Check Snapshots for Damage" and save output
-- Check Output panel → "CodeLapse" for recent logs
-- Note any error messages or warnings
-- Document steps to reproduce the issue
-
-#### CLI Information
-```bash
-# CLI version and status
-codelapse --version
-codelapse status --verbose --json
-
-# Environment details
-echo $PATH  # Unix/Mac
-echo %PATH%  # Windows
-
-# Workspace information
-codelapse workspace info --json
-```
-
----
-
-## Escalation Paths
-
-### Community Support
-
-1. **Documentation Review**:
-   - [User Guide](USER_GUIDE.md) - Comprehensive usage instructions
-   - [Git Integration Guide](GIT_COMPANION.md) - Git integration workflows
-   - [Developer Guide](DEVELOPER_GUIDE.md) - Technical details and contribution info
-
-2. **GitHub Repository**:
-   - Search existing issues for similar problems
-   - Review closed issues for solutions
-   - Check project wiki and documentation
-
-### Bug Reporting
-
-When reporting issues, include:
-
-#### Required Information
-- **Environment**: OS, VS Code version, extension version
-- **Steps to Reproduce**: Exact sequence that causes the issue
-- **Expected Behavior**: What should happen
-- **Actual Behavior**: What actually happens
-- **Error Messages**: Complete error text and stack traces
-- **Diagnostic Output**: Results from diagnostic commands
-
-#### Issue Template
-```markdown
-**Environment:**
-- OS: [Windows 10/macOS 12.0/Ubuntu 20.04]
-- VS Code: [version]
-- CodeLapse Extension: [version]
-- CodeLapse CLI: [version if applicable]
-
-**Description:**
-[Clear description of the issue]
-
-**Steps to Reproduce:**
-1. [First step]
-2. [Second step]
-3. [Third step]
-
-**Expected Behavior:**
-[What should happen]
-
-**Actual Behavior:**
-[What actually happens]
-
-**Error Messages:**
-```
-[Complete error messages]
-```
-
-**Diagnostic Information:**
-```
-[Output from diagnostic commands]
-```
-
-**Additional Context:**
-[Any other relevant information]
-```
-
-### Feature Requests
-
-For feature requests:
-1. Check existing feature requests to avoid duplicates
-2. Provide clear use case and business justification
-3. Include mockups or examples if applicable
-4. Consider implementation complexity and maintenance burden
-
-### Emergency Procedures
-
-#### Data Recovery
-If snapshots are corrupted or lost:
-
-1. **Immediate Actions**:
-   - Stop using the extension to prevent further data loss
-   - Create backup of current `.snapshots` directory
-   - Document what was lost and when
-
-2. **Recovery Attempts**:
-   ```bash
-   # Check every stored byte
-   codelapse store verify
-
-   # List all snapshots, backups included
-   codelapse snapshot list
-   ```
-
-3. **Alternative Recovery**:
-   - Check Git history for recoverable states
-   - Look for temporary files or editor backups
-   - Consider file system recovery tools if necessary
-
-#### Critical System Issues
-For system-wide problems:
-
-1. **Isolation Testing**:
-   - Test with minimal VS Code setup (disable other extensions)
-   - Try different workspace/project
-   - Test on different user account if possible
-
-2. **Safe Mode**:
-   - Start VS Code with `code --disable-extensions`
-   - Enable only CodeLapse extension
-   - Test basic functionality
-
-3. **Clean Installation**:
-   - Uninstall CodeLapse extension completely
-   - Clear extension data and settings
-   - Reinstall from marketplace
-   - Reconfigure with minimal settings
-
----
-
-## Prevention and Best Practices
-
-### Proactive Maintenance
-
-1. **Regular Cleanup**:
-   - Review and delete old snapshots monthly
-   - Monitor `.snapshots` directory size
-   - Update ignore files as project evolves
-
-2. **Configuration Management**:
-   - Document custom settings and their purposes
-   - Back up workspace settings
-   - Test setting changes in non-critical environments
-
-3. **Monitoring**:
-   - Enable logging for early issue detection
-   - Monitor extension performance regularly
-   - Watch for VS Code and extension updates
-
-### Risk Mitigation
-
-1. **Backup Strategies**:
-   - Regular Git commits for important changes
-   - External backup of `.snapshots` directory
-   - Document critical snapshots and their purposes
-
-2. **Testing Procedures**:
-   - Test new extension versions in development environments
-   - Validate critical workflows after updates
-   - Maintain rollback procedures for configuration changes
-
-3. **Team Coordination**:
-   - Share troubleshooting knowledge with team members
-   - Document common issues and solutions
-   - Establish escalation procedures for critical issues
-
----
-
-## Additional Resources
-
-### Documentation Links
-- [User Guide](USER_GUIDE.md) - Complete usage documentation
-- [Git Companion Guide](GIT_COMPANION.md) - Git integration workflows
-- [Developer Guide](DEVELOPER_GUIDE.md) - Technical implementation details
-- [CLI README](../cli/README.md) - Command-line interface documentation
-
-### External Resources
-- VS Code Extension Development Documentation
-- Node.js and npm troubleshooting guides
-- Git documentation and troubleshooting
-- File system permission guides for your operating system
-
-### Community
-- GitHub Issues for bug reports and feature requests
-- Extension marketplace reviews and ratings
-- Developer community forums and discussions
-
----
-
-*This troubleshooting guide is regularly updated based on user feedback and common issues. If you encounter problems not covered here, please report them so we can improve this documentation.*
+Look through them before you post: they can have names of your folders and files. Report a security
+problem [in private](../SECURITY.md) instead.

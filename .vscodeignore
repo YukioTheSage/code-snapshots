@@ -57,3 +57,7 @@ security-reports/**
 out/**
 test-out/**
 native/**
+
+# Instructions for AI agents that work on this repository.
+AGENTS.md
+CLAUDE.md

@@ -15,6 +15,7 @@ checkpoints, and commits are the history you share.
 - [In the editor and the status bar](#in-the-editor-and-the-status-bar)
 - [Working with Git](#working-with-git)
 - [Using Semantic Search](#using-semantic-search)
+- [Working with an AI agent](#working-with-an-ai-agent)
 - [What is in a snapshot](#what-is-in-a-snapshot)
 - [Settings reference](#settings-reference)
 - [Shortcuts and commands](#shortcuts-and-commands)
@@ -232,6 +233,19 @@ What to know first:
 
 Earlier versions kept vectors in an index called `codelapse-snapshots` in your Pinecone account. CodeLapse does not use it any more and has forgotten the key. You can delete the index there.
 
+## Working with an AI agent
+
+An AI agent can change many files at once, and Git does not have them yet. With a
+snapshot you can look at all it did, and take it back.
+
+- **By yourself:** press `Ctrl+Alt+S` before you give the agent a task. Afterwards,
+  **Compare with Current Files** shows everything it changed.
+- **By the agent:** paste [this prompt](../cli/AI_GUIDE.md#a-prompt-to-paste) into the
+  file with its instructions, such as `AGENTS.md` or `CLAUDE.md`. It then takes the
+  snapshots itself.
+- **Several agents at once:** give each a folder of its own with **CodeLapse: New
+  Worktree**.
+
 ## What is in a snapshot
 
 All files of the project folder as they are on the disk, binary ones too. They
@@ -254,7 +268,8 @@ they left out, and lists them. Snapshots made before this version do not know wh
 their `.snapshotignore` said.
 
 The store has a `.gitignore` of its own, so it does not get into a commit. If you
-do want it in Git, leave an empty `.gitignore` in `.snapshots/store`.
+do want it in Git, leave an empty `.gitignore` in `.snapshots/store`. Exports in
+`.snapshots/exports` are not ignored.
 
 ## Settings reference
 
@@ -274,6 +289,8 @@ do want it in Git, leave an empty `.gitignore` in `.snapshots/store`.
 | `vscode-snapshots.git.commitFromSnapshotEnabled` | Offer to commit a snapshot | `true` |
 | `vscode-snapshots.semanticSearch.enabled` | Search the code of all snapshots | `true` |
 | `vscode-snapshots.semanticSearch.autoIndex` | Prepare new snapshots for search in the background | `false` |
+| `vscode-snapshots.semanticSearch.embedding.model` | The Gemini model that reads the code. Only used with a key. After a change it reads all code again | `gemini-embedding-2` |
+| `vscode-snapshots.semanticSearch.embedding.dimension` | How many numbers it describes a piece of code with. After a change it reads all code again | `768` |
 | `vscode-snapshots.semanticSearch.chunkSize` | Most lines in a chunk, for the chunk commands | `200` |
 | `vscode-snapshots.semanticSearch.chunkOverlap` | Lines that two chunks share | `50` |
 | `vscode-snapshots.loggingEnabled` | Write a log | `true` |
