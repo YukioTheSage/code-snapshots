@@ -42,12 +42,12 @@ older ones.
 
 A line runs through the snapshots, with a mark for each:
 
-| Mark                     | Means                                                           |
-| ------------------------ | --------------------------------------------------------------- |
-| Blue dot, or a blue ring | Your files are at this snapshot                                 |
-| Yellow star              | A favorite                                                      |
-| Clock                    | Taken automatically. These take one line, so your own stand out |
-| Empty circle             | Any other                                                       |
+| Mark | Means |
+| --- | --- |
+| Blue dot, or a blue ring | Your files are at this snapshot |
+| Yellow star | A favorite |
+| Clock | Taken automatically. These take one line, so your own stand out |
+| Empty circle | Any other |
 
 Below the name are how many files changed, a bar, and the tags. More blocks of the
 bar are filled when more files changed, in the colors of Source Control: added,
@@ -161,11 +161,11 @@ each time: [leave them out](#file-exclusion), or set
 
 Nothing is saved when nothing changed. Patterns:
 
-| Pattern         | Files                                            |
-| --------------- | ------------------------------------------------ |
-| `src/**/*.ts`   | TypeScript files in `src` and the folders in it  |
+| Pattern | Files |
+| --- | --- |
+| `src/**/*.ts` | TypeScript files in `src` and the folders in it |
 | `*.{json,yaml}` | JSON and YAML files in the project folder itself |
-| `docs/**`       | Everything in `docs`                             |
+| `docs/**` | Everything in `docs` |
 
 ## In the editor and the status bar
 
@@ -246,24 +246,24 @@ These are left out:
 
 **Open Settings** in the **...** menu of the list shows them all.
 
-| Setting                                          | What it does                                                 | Default      |
-| ------------------------------------------------ | ------------------------------------------------------------ | ------------ |
-| `vscode-snapshots.maxSnapshots`                  | How many snapshots to keep. Favorites always stay            | `1000`       |
-| `vscode-snapshots.maxSnapshotStoreBytes`         | How many bytes they may take together. `0` is no limit       | `0`          |
-| `vscode-snapshots.snapshotLocation`              | Their folder, seen from the project                          | `.snapshots` |
-| `vscode-snapshots.showOnlyChangedFiles`          | List only the files that changed in a snapshot               | `true`       |
-| `vscode-snapshots.editor.showChanges`            | Mark changed lines in the editor                             | `true`       |
-| `vscode-snapshots.ux.confirmRestoreOperations`   | Ask before a restore. Unsaved edits are always asked about   | `true`       |
-| `vscode-snapshots.autoSnapshotInterval`          | Minutes between automatic snapshots of all files. `0` is off | `0`          |
-| `vscode-snapshots.autoSnapshot.rules`            | Automatic snapshots of some files                            | `[]`         |
-| `vscode-snapshots.git.addCommitInfo`             | Save the Git branch and commit with a snapshot               | `true`       |
-| `vscode-snapshots.git.commitFromSnapshotEnabled` | Offer to commit a snapshot                                   | `true`       |
-| `vscode-snapshots.semanticSearch.enabled`        | Search the code of all snapshots                             | `true`       |
-| `vscode-snapshots.semanticSearch.autoIndex`      | Prepare new snapshots for search in the background           | `false`      |
-| `vscode-snapshots.semanticSearch.chunkSize`      | Most lines in a chunk, for the chunk commands                | `200`        |
-| `vscode-snapshots.semanticSearch.chunkOverlap`   | Lines that two chunks share                                  | `50`         |
-| `vscode-snapshots.loggingEnabled`                | Write a log                                                  | `true`       |
-| `vscode-snapshots.verboseLogging`                | Write more into it                                           | `false`      |
+| Setting | What it does | Default |
+| --- | --- | --- |
+| `vscode-snapshots.maxSnapshots` | How many snapshots to keep. Favorites always stay | `1000` |
+| `vscode-snapshots.maxSnapshotStoreBytes` | How many bytes they may take together. `0` is no limit | `0` |
+| `vscode-snapshots.snapshotLocation` | Their folder, seen from the project | `.snapshots` |
+| `vscode-snapshots.showOnlyChangedFiles` | List only the files that changed in a snapshot | `true` |
+| `vscode-snapshots.editor.showChanges` | Mark changed lines in the editor | `true` |
+| `vscode-snapshots.ux.confirmRestoreOperations` | Ask before a restore. Unsaved edits are always asked about | `true` |
+| `vscode-snapshots.autoSnapshotInterval` | Minutes between automatic snapshots of all files. `0` is off | `0` |
+| `vscode-snapshots.autoSnapshot.rules` | Automatic snapshots of some files | `[]` |
+| `vscode-snapshots.git.addCommitInfo` | Save the Git branch and commit with a snapshot | `true` |
+| `vscode-snapshots.git.commitFromSnapshotEnabled` | Offer to commit a snapshot | `true` |
+| `vscode-snapshots.semanticSearch.enabled` | Search the code of all snapshots | `true` |
+| `vscode-snapshots.semanticSearch.autoIndex` | Prepare new snapshots for search in the background | `false` |
+| `vscode-snapshots.semanticSearch.chunkSize` | Most lines in a chunk, for the chunk commands | `200` |
+| `vscode-snapshots.semanticSearch.chunkOverlap` | Lines that two chunks share | `50` |
+| `vscode-snapshots.loggingEnabled` | Write a log | `true` |
+| `vscode-snapshots.verboseLogging` | Write more into it | `false` |
 
 A rule in `settings.json` looks like this:
 
@@ -277,14 +277,14 @@ A rule in `settings.json` looks like this:
 
 ## Shortcuts and commands
 
-| Shortcut              | Command                  |
-| --------------------- | ------------------------ |
-| `Ctrl+Alt+S`          | Take Snapshot            |
-| `Ctrl+Alt+V`          | Restore Snapshot         |
-| `Ctrl+Alt+B`          | Go to Previous Snapshot  |
-| `Ctrl+Alt+N`          | Go to Next Snapshot      |
-| `Ctrl+Alt+Shift+F`    | Search Code in Snapshots |
-| `Delete`, in the list | Delete Snapshot          |
+| Shortcut | Command |
+| --- | --- |
+| `Ctrl+Alt+S` | Take Snapshot |
+| `Ctrl+Alt+V` | Restore Snapshot |
+| `Ctrl+Alt+B` | Go to Previous Snapshot |
+| `Ctrl+Alt+N` | Go to Next Snapshot |
+| `Ctrl+Alt+Shift+F` | Search Code in Snapshots |
+| `Delete`, in the list | Delete Snapshot |
 
 Type `CodeLapse` in the Command Palette for all commands. The ones about a
 snapshot let you pick it.
@@ -295,13 +295,13 @@ see the [CLI Guide](../cli/README.md).
 
 ## When something is wrong
 
-| Problem                                      | Try                                                                           |
-| -------------------------------------------- | ----------------------------------------------------------------------------- |
-| The list is empty                            | Open a folder, not a single file. If the list says so, clear the filter       |
-| A file is missing in a snapshot              | Save it before. See [what is left out](#file-exclusion)                       |
-| Snapshots take much space                    | Leave out large files that change often, such as databases and videos         |
-| An automatic snapshot does not come          | Nothing changed, or the pattern does not match. The log says what was checked |
-| You want to know if all snapshots are intact | Run **CodeLapse: Check Snapshots for Damage**                                 |
+| Problem | Try |
+| --- | --- |
+| The list is empty | Open a folder, not a single file. If the list says so, clear the filter |
+| A file is missing in a snapshot | Save it before. See [what is left out](#file-exclusion) |
+| Snapshots take much space | Leave out large files that change often, such as databases and videos |
+| An automatic snapshot does not come | Nothing changed, or the pattern does not match. The log says what was checked |
+| You want to know if all snapshots are intact | Run **CodeLapse: Check Snapshots for Damage** |
 
 **CodeLapse: Show Logs** opens the log. The [Troubleshooting Guide](TROUBLESHOOTING.md)
 goes further. If you [report a problem](https://github.com/YukioTheSage/code-snapshots/issues),
