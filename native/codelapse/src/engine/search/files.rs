@@ -155,6 +155,75 @@ fn is_searched(entry: &TreeEntry) -> bool {
         && !OTHER_ENDINGS.contains(&ending(&name))
 }
 
+/// Whether a file is there to hold passwords or keys, by its name.
+pub fn may_hold_secrets(path: &str) -> bool {
+    const FOLDERS: [&str; 5] = [".ssh", ".aws", ".gnupg", ".kube", ".docker"];
+    const NAMES: [&str; 16] = [
+        ".envrc",
+        ".npmrc",
+        ".yarnrc.yml",
+        ".pypirc",
+        ".netrc",
+        "_netrc",
+        ".pgpass",
+        ".htpasswd",
+        ".git-credentials",
+        ".dockercfg",
+        ".vault-token",
+        "id_rsa",
+        "id_dsa",
+        "id_ecdsa",
+        "id_ed25519",
+        "kubeconfig",
+    ];
+    const ENDINGS: [&str; 19] = [
+        "env", "pem", "key", "p8", "p12", "pfx", "ppk", "jks", "keystore", "kdbx", "asc", "gpg",
+        "crt", "cer", "der", "ovpn", "tfvars", "tfstate", "secret",
+    ];
+    /// Of files that hold settings, where the rest of the name tells more.
+    const SETTINGS: [&str; 10] = [
+        "",
+        "json",
+        "yml",
+        "yaml",
+        "toml",
+        "ini",
+        "cfg",
+        "conf",
+        "properties",
+        "xml",
+    ];
+    const WORDS: [&str; 7] = [
+        "secret",
+        "secrets",
+        "credential",
+        "credentials",
+        "passwords",
+        "service-account",
+        "serviceaccount",
+    ];
+    let path = path.to_ascii_lowercase();
+    let name = base_name(&path);
+    if name.starts_with(".env.") {
+        // These are there to be shared.
+        return !matches!(ending(name), "example" | "sample" | "template");
+    }
+    let is_settings = SETTINGS.contains(&ending(name));
+    let mut parts = name.split('.').filter(|part| !part.is_empty());
+    has_folder(&path, &FOLDERS)
+        || NAMES.contains(&name)
+        || ENDINGS.contains(&ending(name))
+        || (is_settings && parts.any(|part| WORDS.iter().any(|word| is_about(part, word))))
+}
+
+/// "client_secret" and "secrets-prod" are about secrets, "secretary" is not.
+fn is_about(name: &str, word: &str) -> bool {
+    let is_edge = |c: Option<char>| c.is_none_or(|c| !c.is_alphanumeric());
+    name.match_indices(word).any(|(at, _)| {
+        is_edge(name[..at].chars().next_back()) && is_edge(name[at + word.len()..].chars().next())
+    })
+}
+
 /// What is after the last dot, or nothing.
 pub fn ending(path: &str) -> &str {
     let name = base_name(path);
@@ -307,6 +376,36 @@ fn is_test(path: &str, lower: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn files_with_secrets_are_known_by_name() {
+        for path in [
+            ".env",
+            "a/.env.production",
+            "prod.env",
+            "a/id_rsa",
+            "certs/server.PEM",
+            "credentials",
+            "config/secrets.prod.yml",
+            "client_secret.json",
+            "my-service-account.json",
+            ".aws/config",
+            "infra/main.tfvars",
+        ] {
+            assert!(may_hold_secrets(path), "{path}");
+        }
+        for path in [
+            "src/env.ts",
+            ".env.example",
+            "src/secrets.rs",
+            "secretary.json",
+            "src/credentials/form.tsx",
+            "keys.json",
+            "environment.yml",
+        ] {
+            assert!(!may_hold_secrets(path), "{path}");
+        }
+    }
 
     #[test]
     fn files_are_told_apart_by_name() {

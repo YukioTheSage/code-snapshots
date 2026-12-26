@@ -824,6 +824,9 @@ Check every stored byte
 Usage: codelapse store cleanup
 
 Free space no snapshot uses
+
+Options:
+  --to-limit                 Also delete old snapshots above the limits in the settings
 ```
 
 ## search
@@ -1086,11 +1089,7 @@ Split a file of a snapshot into chunks
 
 Options:
   -s, --snapshot <text>      Snapshot id
-  --strategy <text>          semantic, syntactic, fixed or adaptive (default semantic)
-  --max-size <number>        Most lines in a chunk (default 1000)
-  --min-size <number>        Fewest lines in a chunk (default 50)
-  --overlap <number>         Lines two chunks share (default 0)
-  --no-preserve-structure    Cut through functions if needed
+  --strategy <text>          semantic, hierarchical or contextAware (default semantic)
   --no-context               Leave out the surroundings
 ```
 
@@ -1102,14 +1101,8 @@ Usage: codelapse chunk snapshot <snapshot-id>
 Split a whole snapshot into chunks
 
 Options:
-  --strategy <text>          semantic, syntactic, fixed or adaptive (default semantic)
-  --max-size <number>        Most lines in a chunk (default 1000)
-  --min-size <number>        Fewest lines in a chunk (default 50)
-  --overlap <number>         Lines two chunks share (default 0)
-  --no-preserve-structure    Cut through functions if needed
-  --no-context               Leave out the surroundings
+  --strategy <text>          semantic, hierarchical or contextAware (default semantic)
   --patterns <text>          Only files that match these comma-separated patterns
-  --no-exclude-binary        Also binary files
   --exclude-tests            Leave out tests
 ```
 

@@ -262,6 +262,41 @@ check('a hard-linked copy elsewhere is not changed by a restore', (w) => {
   assert.equal(w.read('b.txt'), 'two');
 });
 
+check(
+  'a restore that turns a link into a folder can be stopped anywhere',
+  (w, t) => {
+    if (windows) {
+      t.skip('links need special rights on Windows');
+      return;
+    }
+    w.write('a/b/c.txt', 'c');
+    w.write('a/d.txt', 'd');
+    const id = w.create();
+    const after = w.files();
+    w.remove('a');
+    w.write('other/d.txt', 'not the same');
+    fs.symlinkSync('other', w.path('a'));
+    w.create();
+    const before = w.files();
+    let stopped = 0;
+    for (let n = 1; ; n++) {
+      const { code } = crashAt(w, n, 'snapshot', 'restore', id);
+      if (code !== 99) {
+        break;
+      }
+      stopped += 1;
+      w.ok('status');
+      assert.equal(w.exists('.snapshots/store/restore.journal'), false);
+      const now = w.files();
+      assert.deepEqual(now, 'other/d.txt' in now ? before : after);
+      if (!('other/d.txt' in now)) {
+        break;
+      }
+    }
+    assert.ok(stopped > 3, `${stopped}`);
+  },
+);
+
 check('saving, deleting and cleaning up can be stopped anywhere', (w) => {
   w.config({ maxSnapshots: 4 });
   fill(w, 3, 9);

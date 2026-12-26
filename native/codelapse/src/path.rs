@@ -36,7 +36,13 @@ pub fn is_valid_name(name: &str) -> bool {
         && !(cfg!(windows) && name.contains(['\\', ':']))
 }
 
+/// Windows opens ".git" under other names too: it drops dots and spaces at the
+/// end, and "GIT~1" is the short name.
 pub fn is_git_name(name: &str) -> bool {
+    if cfg!(windows) {
+        let name = name.trim_end_matches(['.', ' ']);
+        return name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case("git~1");
+    }
     name.eq_ignore_ascii_case(".git")
 }
 
@@ -104,6 +110,14 @@ mod tests {
             "a\0",
         ] {
             assert_eq!(inside("/w", outside), None, "{outside:?}");
+        }
+    }
+
+    #[test]
+    fn git_is_known_by_all_its_names() {
+        assert!(is_git_name(".git") && is_git_name(".GIT") && !is_git_name(".github"));
+        for name in ["GIT~1", ".git.", ".git "] {
+            assert_eq!(is_git_name(name), cfg!(windows), "{name:?}");
         }
     }
 

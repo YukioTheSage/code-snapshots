@@ -78,7 +78,7 @@ Confirm the checkpoint command succeeded and record its returned ID so you can r
 
 They are **off by default**. Run **CodeLapse: Automatic Snapshots...** to take one of all files every so many minutes, or of some files when they change. In the list they have a clock.
 
-CodeLapse keeps up to 1,000 snapshots by default, and deletes the oldest ones above that. The `maxSnapshots` setting changes the limit. Snapshots marked as a favorite are never deleted by a limit.
+CodeLapse keeps up to 1,000 snapshots by default, and deletes older ones above that: first those made automatically, then those you made. The `maxSnapshots` setting changes the limit. Snapshots marked as a favorite are never deleted by a limit. If you lower the limit by a lot, the next save keeps the older snapshots and asks first.
 
 Files that did not change are stored once, so a long history of source code stays small: the last 1,000 commits of Django, saved as 1,000 snapshots, take about 70 MB. Large files that change often are stored whole each time. If your project has some, ignore them or set a size limit with `maxSnapshotStoreBytes`.
 
@@ -90,7 +90,7 @@ Type above the list to filter by name, tag, note or task. The buttons next to it
 
 Take a snapshot before a risky refactor or Git operation, then make normal Git commits for history you want to share. Install the Git hooks (`codelapse git install-hooks`, or **CodeLapse: Install Git Hooks**) and Git itself takes a snapshot before `rebase`, `merge` and `push`, whichever tool starts them. Two gaps remain: a fast-forward `pull` or `merge` creates no merge commit, so nothing fires for it, and `--no-verify` bypasses hooks. Without the hooks, take the snapshot yourself; `codelapse git auto-commit <operation>` records a checkpoint and does not run the Git operation.
 
-The extension's **Commit Snapshot to Git** command restores the chosen snapshot before committing changes to tracked files. It does not include files Git has never tracked; the CLI refuses such a run instead of committing nothing, naming the files and the `-u, --include-untracked` remedy. Review the result before pushing. See the [Git Companion Guide](docs/GIT_COMPANION.md) for the full workflow.
+The extension's **Commit Snapshot to Git** command restores the chosen snapshot and commits its files. Other changes stay out, staged or not. Files Git has never tracked are left out too, until you say otherwise: the extension offers to commit them, and the CLI has `-u, --include-untracked`. Review the result before pushing. See the [Git Companion Guide](docs/GIT_COMPANION.md) for the full workflow.
 
 ## Search in snapshots
 
@@ -109,7 +109,7 @@ See the [User Guide](docs/USER_GUIDE.md#using-semantic-search) for more.
 
 - Snapshots are stored in `.snapshots/` inside the workspace by default. You can change the location with `vscode-snapshots.snapshotLocation`.
 - Snapshot contents come from saved files, binary ones included. Files over 100 MB are left out and reported; `maxFileBytes` in `.vscode/codelapse.json` changes that limit.
-- Default exclusions include the snapshot store, `.git`, `node_modules`, and Python virtual environments. If a `.snapshotignore` file exists, its patterns take the place of `.gitignore` patterns for snapshots; otherwise CodeLapse reads `.gitignore`.
+- Default exclusions include the snapshot store, `.git`, `node_modules`, and Python virtual environments. If a `.snapshotignore` file exists, its patterns take the place of `.gitignore` patterns for snapshots; otherwise CodeLapse leaves out what Git ignores: `.gitignore` files, also those above the project folder, `.git/info/exclude`, and your own ignore file for all repositories.
 - Snapshots and search are local. Only with a Gemini API key, code and questions are sent to Google. The key is held in VS Code SecretStorage.
 - When the extension starts, it writes `.vscode/codelapse-connection.json` for CLI communication. That file contains a session token. Keep it out of version control and treat a committed copy as a leaked credential.
 

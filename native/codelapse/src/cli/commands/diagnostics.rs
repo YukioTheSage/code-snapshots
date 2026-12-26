@@ -6,12 +6,13 @@ use crate::cli::command::{Command, Opt};
 use crate::cli::extension::{self, Failure};
 use crate::dates;
 use crate::engine::check::{BrokenFile, check};
+use crate::engine::left_out::find_left_out;
 use crate::engine::{Access, Store};
 use crate::git::read_head;
 use crate::json::Object;
 use crate::path::shown;
 use crate::settings::{self, DEFAULT_LOCATION};
-use crate::util::now_ms;
+use crate::util::{name_some, now_ms};
 use anyhow::Result;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -125,6 +126,8 @@ struct Report {
     /// Unless it cannot be opened.
     store: Option<Store>,
     config_error: Option<String>,
+    /// Files that git tracks and snapshots do not have.
+    left_out: Vec<String>,
 }
 
 impl Report {
@@ -155,12 +158,25 @@ impl Report {
             }
         }
         let config_error = config.err();
+        let mut left_out = Vec::new();
         if parts.config {
             let valid = || Ok("configuration is valid".into());
             add("config", config_error.clone().map_or_else(valid, Err));
         }
         if parts.git {
-            add("git", Ok(describe_git(call.workspace())));
+            // Without good settings or a store there is no telling.
+            if let (Ok(store), Ok(config)) = (&store, call.config()) {
+                left_out = find_left_out(store, config).unwrap_or_default();
+            }
+            let mut text = describe_git(call.workspace());
+            if !left_out.is_empty() {
+                text += &format!(
+                    "; snapshots leave out {} file(s) that git tracks, as an ignore rule names them: {}",
+                    left_out.len(),
+                    name_some(&left_out)
+                );
+            }
+            add("git", Ok(text));
         }
         add("workspace", Ok(shown(call.workspace())));
         Report {
@@ -168,6 +184,7 @@ impl Report {
             broken,
             store: store.ok(),
             config_error,
+            left_out,
         }
     }
 
@@ -269,6 +286,7 @@ fn run_all(call: &Call) -> Result<Reply> {
         if !branch.is_empty() {
             git["branch"] = branch.into();
         }
+        git["leftOut"] = report.left_out.clone().into();
         reply.set("git", git);
     }
     reply.set("version", VERSION);
@@ -279,7 +297,7 @@ fn run_all(call: &Call) -> Result<Reply> {
     let good = report.checks.len() - failed;
     Ok(reply.with(
         "summary",
-        json!({ "info": good, "warnings": 0, "errors": failed }),
+        json!({ "info": good, "warnings": !report.left_out.is_empty() as u8, "errors": failed }),
     ))
 }
 

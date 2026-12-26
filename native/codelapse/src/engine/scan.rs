@@ -5,6 +5,7 @@
 use super::ignore::Rules;
 use super::manifest::{Manifest, SavedFolder, is_older};
 use super::objects::sha256;
+use super::rule_files::RuleFiles;
 use super::{
     CONNECTION_FILE, Config, Hash, Kind, NO_HASH, Skipped, Snapshot, Store, TreeEntry, tree,
 };
@@ -59,6 +60,8 @@ struct Problem {
 
 pub struct Scan {
     pub root: Folder,
+    /// The rules that are not in the workspace, or NO_HASH.
+    pub rules: Hash,
     pub skipped: Vec<Skipped>,
     /// Folders that are other worktrees, which are never touched.
     pub worktrees: Vec<String>,
@@ -104,15 +107,8 @@ thread_local! {
 pub fn scan(store: &Store, config: &Config, options: Options) -> Result<Scan> {
     start_threads();
     let started = now_ns();
-    let mut rules = Rules::built_in(store.case_insensitive);
-    let use_gitignore = match fs::read(&join(&store.workspace, ".snapshotignore")) {
-        Ok(text) => {
-            rules = rules.with("", &text);
-            false
-        }
-        Err(fs::Error::NotFound) => true,
-        Err(err) => return Err(err).context("Cannot read .snapshotignore"),
-    };
+    let rule_files = RuleFiles::find(&store.workspace, store.case_insensitive)?;
+    let rules = rule_files.on_built_in(store.case_insensitive);
     let manifest = Manifest::load(store);
     let is_root = |hash| {
         store
@@ -128,7 +124,7 @@ pub fn scan(store: &Store, config: &Config, options: Options) -> Result<Scan> {
         manifest_live,
         previous: store.newest_full_snapshot(),
         save: options.save,
-        use_gitignore,
+        use_gitignore: !rule_files.replace_git,
         manifest,
         location: if store.case_insensitive {
             config.location.to_lowercase()
@@ -160,9 +156,11 @@ pub fn scan(store: &Store, config: &Config, options: Options) -> Result<Scan> {
         file_count += 1;
         total_bytes += size;
     });
+    let rules = rule_files.encode()?;
     Ok(Scan {
         worktrees: root.worktrees(),
         root,
+        rules: rules.map_or(NO_HASH, |rules| scanner.put(&rules)),
         skipped,
         manifest_live,
         partial: options.only.is_some(),
@@ -611,6 +609,19 @@ impl Folder {
         }
         let children = self.items.iter().filter_map(|item| item.child.as_ref());
         children.flat_map(|child| child.worktrees()).collect()
+    }
+
+    /// Whether the scan found a file there.
+    pub fn has(&self, path: &str) -> bool {
+        let (name, rest) = path.split_once('/').unwrap_or((path, ""));
+        let mut items = self.items.iter().filter(|item| !item.gone);
+        items.any(|item| {
+            item.name == name
+                && match &item.child {
+                    Some(child) => !rest.is_empty() && child.has(rest),
+                    None => rest.is_empty(),
+                }
+        })
     }
 
     /// The folder at path, which must be one that was scanned.

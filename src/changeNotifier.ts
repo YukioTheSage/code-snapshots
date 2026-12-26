@@ -142,6 +142,7 @@ export class ChangeNotifier implements vscode.Disposable {
 
     // Process each rule
     for (const rule of rules) {
+      if (rule.enabled === false) continue;
       try {
         const lastSnapshotTime = this.ruleSchedule.get(rule.pattern);
         const minutesSinceLastSnapshot = (now - lastSnapshotTime) / (1000 * 60);
@@ -331,6 +332,7 @@ export class ChangeNotifier implements vscode.Disposable {
 
     // Process each rule
     for (const rule of rules) {
+      if (rule.enabled === false) continue;
       try {
         // Check if file matches this rule's pattern using pathMatchesPattern helper
         if (this.pathMatchesPattern(relativePath, rule.pattern)) {

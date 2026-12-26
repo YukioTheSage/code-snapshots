@@ -9,7 +9,7 @@ use std::fmt;
 
 pub struct BrokenFile {
     pub snapshot: String,
-    /// Empty when a folder cannot be read.
+    /// Empty when a folder or the ignore rules cannot be read.
     pub path: String,
     pub reason: String,
     pub missing: bool,
@@ -38,8 +38,9 @@ pub fn check<'a>(
         has_bad_folder = true;
         Ok(())
     });
-    let files: Vec<Hash> =
-        found.map_or_else(|_| Vec::new(), |(_, files)| files.into_iter().collect());
+    let mut files = found.map_or_else(|_| Default::default(), |(_, files)| files);
+    files.extend(snapshots.iter().filter_map(|snapshot| snapshot.rules()));
+    let files: Vec<Hash> = files.into_iter().collect();
     start_threads();
     let bad: BTreeMap<Hash, String> = files
         .par_iter()
@@ -61,6 +62,16 @@ pub fn check<'a>(
 
 fn broken_in(store: &Store, snapshot: &Snapshot, bad: &BTreeMap<Hash, String>) -> Vec<BrokenFile> {
     let mut broken = Vec::new();
+    if let Some(hash) = snapshot.rules()
+        && let Some(reason) = bad.get(&hash)
+    {
+        broken.push(BrokenFile {
+            snapshot: snapshot.id.clone(),
+            path: String::new(),
+            reason: format!("the ignore rules: {reason}"),
+            missing: !store.objects.is_stored(&hash),
+        });
+    }
     let read = store.each_file(&snapshot.root, "", &mut |path, entry| {
         if let Some(reason) = bad.get(&entry.hash) {
             broken.push(BrokenFile {

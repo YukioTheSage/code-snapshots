@@ -46,8 +46,8 @@ pub struct Planner<'a> {
     journal: Journal,
     /// Paths in journal.deletes, for quick lookup.
     leaving: HashSet<String>,
-    /// Folders that check_parents is done with.
-    seen: HashSet<String>,
+    /// Folders that check_parents is done with, and whether they are there now.
+    seen: HashMap<String, bool>,
     skipped: Vec<Skipped>,
     has_unscanned: bool,
     /// Folders in the workspace that are other worktrees.
@@ -67,7 +67,7 @@ impl<'a> Planner<'a> {
                 ..Journal::default()
             },
             leaving: HashSet::new(),
-            seen: HashSet::new(),
+            seen: HashMap::new(),
             skipped: target.skipped.clone(),
             has_unscanned: false,
             worktrees: Vec::new(),
@@ -249,7 +249,8 @@ impl<'a> Planner<'a> {
             .map(|(path, file)| (path.clone(), *file))
             .collect();
         extra.sort_unstable_by(|a, b| a.0.cmp(&b.0));
-        let mut absences = Absences::new(self.store, self.target);
+        let mut absences = Absences::new(self.store, self.target)
+            .context("Nothing was changed. The ignore rules of the snapshot cannot be read")?;
         for (path, file) in extra {
             match absences.reason(&path)? {
                 Reason::Gone => self.add_delete(&path, &file),
@@ -312,8 +313,12 @@ impl<'a> Planner<'a> {
                 path,
                 ..Change::default()
             };
+            // Behind a link that is about to go there is another file, not this one.
+            let has_parents = self.check_parents(&change.path)?;
             if let Some(file) = self.have.get(&change.path) {
                 change.set_before(file);
+            } else if !has_parents {
+                // Nothing can be there.
             } else if folded.is_empty() || !folded.contains(&change.path.to_lowercase()) {
                 // Ignored, skipped or absent.
                 match look_at(self.store, &change.path)? {
@@ -335,7 +340,6 @@ impl<'a> Planner<'a> {
                 change.after.kind = Kind::Exec;
                 change.after.mode = change.before.mode;
             }
-            self.check_parents(&change.path)?;
             self.journal.writes.push(change);
         }
         self.journal
@@ -345,16 +349,30 @@ impl<'a> Planner<'a> {
     }
 
     /// Every folder above path must be a real folder. Following a link here
-    /// would write outside the workspace.
-    fn check_parents(&mut self, path: &str) -> Result<()> {
+    /// would write outside the workspace. Returns whether they are all there now.
+    fn check_parents(&mut self, path: &str) -> Result<bool> {
         let folder = parent(path);
-        if folder.is_empty() || self.seen.contains(folder) {
-            return Ok(());
+        if folder.is_empty() {
+            return Ok(true);
         }
-        self.check_parents(folder)?;
-        self.seen.insert(folder.to_owned());
+        if let Some(is_there) = self.seen.get(folder) {
+            return Ok(*is_there);
+        }
+        let mut is_there = self.check_parents(folder)?;
+        if is_there {
+            is_there = self.is_folder_now(folder)?;
+        }
+        if !is_there {
+            self.journal.folders.push(folder.to_owned());
+        }
+        self.seen.insert(folder.to_owned(), is_there);
+        Ok(is_there)
+    }
+
+    /// Whether folder is one. A file or link in its place has to go.
+    fn is_folder_now(&mut self, folder: &str) -> Result<bool> {
         match fs::lstat(&self.full(folder)) {
-            Ok(stat) if stat.is_dir() => return Ok(()),
+            Ok(stat) if stat.is_dir() => return Ok(true),
             Ok(_) => {
                 if !self.leaving.contains(folder)
                     && let Some(file) = look_at(self.store, folder)?
@@ -366,8 +384,7 @@ impl<'a> Planner<'a> {
             Err(fs::Error::NotFound) => {}
             Err(err) => return Err(err).with_context(|| cannot_open(folder)),
         }
-        self.journal.folders.push(folder.to_owned());
-        Ok(())
+        Ok(false)
     }
 
     /// A file is to take the place of a folder. That is only right when

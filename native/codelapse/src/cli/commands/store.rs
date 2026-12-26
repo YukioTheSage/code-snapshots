@@ -1,7 +1,7 @@
 //! The folder all snapshots are kept in.
 
 use crate::cli::call::{Call, Reply};
-use crate::cli::command::Command;
+use crate::cli::command::{Command, Opt};
 use crate::engine::Access;
 use crate::engine::check::check;
 use anyhow::{Result, bail};
@@ -19,7 +19,11 @@ pub static COMMANDS: &[Command] = &[
         "",
         "Free space no snapshot uses",
         run_cleanup,
-    ),
+    )
+    .options(&[Opt::flag(
+        "to-limit",
+        "Also delete old snapshots above the limits in the settings",
+    )]),
 ];
 
 fn run_stats(call: &Call) -> Result<Reply> {
@@ -69,9 +73,13 @@ fn run_verify(call: &Call) -> Result<Reply> {
 fn run_cleanup(call: &Call) -> Result<Reply> {
     let mut store = call.open(Access::Write)?;
     let before = store.objects.total_bytes();
+    if call.has("to-limit") {
+        store.delete_above_limits(call.config()?)?;
+    }
     store.collect_garbage()?;
     let after = store.objects.total_bytes();
     Ok(Reply::new()
         .with("freedBytes", before as i64 - after as i64)
-        .with("storeBytes", after))
+        .with("storeBytes", after)
+        .with_cleaned(&store))
 }

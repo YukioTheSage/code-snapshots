@@ -484,3 +484,157 @@ test(
     same('git', 'branch', 'a..b;');
   },
 );
+
+/** Only what the last commit holds, sorted. */
+const committed = (w) =>
+  w
+    .git('show', '-z', '--name-only', '--format=')
+    .split('\0')
+    .filter(Boolean)
+    .sort();
+
+check('commit after a restore holds the snapshot and no other work', (w) => {
+  const id = changed(w);
+  w.write('other.log', 'mine');
+  w.git('add', '-f', 'other.log');
+  w.ok('snapshot', 'restore', id, '--files', `a.txt,${PATTERN}`);
+  w.remove('d/b.txt');
+  w.write('d/late.txt', 'late');
+  const answer = w.ok('git', 'commit', id, '-m', 'after');
+  assert.deepEqual(committed(w), ['a.txt', 'd/b.txt']);
+  assert.deepEqual(
+    answer.skipped.map(({ path }) => path),
+    [PATTERN],
+  );
+  assert.equal(w.git('diff', '--cached', '--name-only').trim(), 'other.log');
+  assert.equal(w.read('other.log'), 'mine');
+  w.ok('git', 'commit', id, '-u', '-b', 'side', '-m', 'new too');
+  assert.deepEqual(committed(w), [PATTERN]);
+  assert.equal(w.git('diff', '--cached', '--name-only').trim(), 'other.log');
+  assert.match(fails(w, 'git', 'commit', id, '-u'), /nothing to commit/);
+});
+
+check('a failed commit after a restore leaves git as it was', (w) => {
+  const id = changed(w);
+  w.ok('snapshot', 'restore', id);
+  w.write(
+    '.git/hooks/pre-commit',
+    '#!/bin/sh\necho "lint says no" >&2\nexit 1\n',
+  );
+  fs.chmodSync(w.path('.git/hooks/pre-commit'), 0o755);
+  const before = [head(w), w.git('status', '--porcelain'), w.files()];
+  const error = fails(w, 'git', 'commit', id, '-u', '-b', 'side');
+  assert.match(error, /Nothing was committed .* lint says no/);
+  const after = [head(w), w.git('status', '--porcelain'), w.files()];
+  assert.deepEqual(after, before);
+  assert.deepEqual(w.ok('git', 'branches').branches, ['main']);
+});
+
+check('commit after a restore stays in its folder', (_, t) => {
+  const w = repository(t, undefined, 'packages/p');
+  fs.writeFileSync(path.join(w.top, 'top.txt'), 'one');
+  w.git('add', path.join(w.top, 'top.txt'));
+  w.git('commit', '-q', '-m', 'top');
+  const id = changed(w);
+  w.ok('snapshot', 'restore', id);
+  fs.writeFileSync(path.join(w.top, 'top.txt'), 'two');
+  w.ok('git', 'commit', id);
+  assert.deepEqual(committed(w), ['packages/p/a.txt', 'packages/p/d/b.txt']);
+});
+
+test('compare sees what became a program', { skip: windows }, (t) => {
+  const w = repository(t);
+  fs.chmodSync(w.path('a.txt'), 0o755);
+  const id = w.create();
+  const compare = () => w.ok('git', 'compare', id, head(w)).differences;
+  assert.deepEqual(
+    compare().map(({ file, changeType }) => [file, changeType]),
+    [['a.txt', 'modified']],
+  );
+  // As on a disk that shows every file as a program.
+  w.git('config', 'core.fileMode', 'false');
+  assert.deepEqual(compare(), []);
+});
+
+check('auto-commit makes no second snapshot of the same files', (w) => {
+  const first = w.ok('git', 'auto-commit', 'rebase').snapshot;
+  const again = w.ok('git', 'auto-commit', 'push');
+  assert.deepEqual(again.snapshot, first);
+  assert.match(again.message, /the last snapshot has everything/);
+  assert.equal(w.list().length, 1);
+});
+
+check('hooks are for the project they were installed in', (_, t) => {
+  const w = repository(t, undefined, "packages/it's p");
+  const other = path.join(w.top, 'other');
+  fs.mkdirSync(other);
+  const inside = (dir, body) => {
+    const before = w.dir;
+    w.dir = dir;
+    try {
+      return body();
+    } finally {
+      w.dir = before;
+    }
+  };
+  const actions = (command) =>
+    w.ok('git', command).results.map(({ action }) => action);
+  assert.deepEqual(actions('install-hooks'), Array(3).fill('installed'));
+  inside(other, () => {
+    fs.writeFileSync(path.join(other, 'package.json'), '{}');
+    assert.deepEqual(actions('install-hooks'), Array(3).fill('upgraded'));
+  });
+  w.write('a.txt', 'more');
+  w.git('commit', '-qam', 'second');
+  w.git('rebase', '-q', '--force-rebase', 'HEAD~1');
+  assert.equal(w.list().length, 1);
+  assert.equal(inside(other, () => w.list()).length, 1);
+  assert.equal(fs.existsSync(path.join(w.top, '.snapshots')), false);
+
+  assert.deepEqual(
+    inside(other, () => actions('uninstall-hooks')),
+    Array(3).fill('kept for other projects'),
+  );
+  const hook = path.join(w.top, '.git/hooks/pre-rebase');
+  const text = fs.readFileSync(hook, 'utf8');
+  assert.match(text, /packages\/it'\\''s p/);
+  assert.doesNotMatch(text, /other'/);
+  assert.deepEqual(actions('uninstall-hooks'), Array(3).fill('removed'));
+  assert.equal(fs.existsSync(hook), false);
+});
+
+check('hooks are not put where other repositories use them', (w, t) => {
+  const shared = workspace(t);
+  w.git('config', 'core.hooksPath', shared.dir.replaceAll('\\', '/'));
+  assert.match(fails(w, 'git', 'install-hooks'), /outside this repository/);
+  assert.equal(shared.exists('pre-push'), false);
+  w.git('config', 'core.hooksPath', '.husky');
+  w.ok('git', 'install-hooks');
+  assert.equal(w.exists('.husky/pre-push'), true);
+  // Those of an earlier version can still be renewed and removed.
+  fs.cpSync(w.path('.husky'), shared.dir, { recursive: true });
+  w.git('config', 'core.hooksPath', shared.dir.replaceAll('\\', '/'));
+  w.ok('git', 'install-hooks', '--upgrade');
+  w.ok('git', 'uninstall-hooks');
+  assert.equal(shared.exists('pre-push'), false);
+});
+
+check('diagnostics names files git has and snapshots do not', (w) => {
+  const leftOut = () => w.ok('diagnostics', 'run').git.leftOut;
+  w.write('.vscode/codelapse.json', '{}');
+  w.git('add', '-A');
+  assert.deepEqual(leftOut(), []);
+  w.write('kept.log', 'x');
+  w.write('node_modules/mine/index.js', 'x');
+  w.write('gone.log', 'x');
+  w.git('add', '-f', 'kept.log', 'node_modules', 'gone.log');
+  w.remove('gone.log');
+  assert.deepEqual(leftOut(), ['kept.log', 'node_modules/mine/index.js']);
+  const { checks, summary, healthy } = w.ok('diagnostics', 'run');
+  assert.match(
+    checks.find(({ name }) => name === 'git').detail,
+    /leave out 2 file\(s\) that git tracks.*kept\.log/,
+  );
+  assert.equal(summary.warnings, 1);
+  assert.equal(healthy, true);
+});

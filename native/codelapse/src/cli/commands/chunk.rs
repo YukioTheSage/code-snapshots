@@ -4,32 +4,12 @@ use super::analyze::{INCLUDED, LINKS, SNAPSHOT};
 use crate::cli::ask::{Ask, Field, Part, Source, run};
 use crate::cli::command::Command;
 
-const CHUNKING: &[Field] = &[
-    Field::text(
-        "strategy",
-        "strategy",
-        "semantic, syntactic, fixed or adaptive",
-    )
-    .default("semantic"),
-    Field::whole("max-size", "options.maxChunkSize", "Most lines in a chunk").default("1000"),
-    Field::whole(
-        "min-size",
-        "options.minChunkSize",
-        "Fewest lines in a chunk",
-    )
-    .default("50"),
-    Field::whole("overlap", "options.overlap", "Lines two chunks share").default("0"),
-    Field::unless(
-        "no-preserve-structure",
-        "options.preserveStructure",
-        "Cut through functions if needed",
-    ),
-    Field::unless(
-        "no-context",
-        "options.includeContext",
-        "Leave out the surroundings",
-    ),
-];
+const STRATEGIES: Field = Field::text(
+    "strategy",
+    "strategy",
+    "semantic, hierarchical or contextAware",
+)
+.default("semantic");
 
 const CHUNK_ID: Part = Part("chunkId", Source::Arg);
 const SNAPSHOT_ID: Part = Part("snapshotId", Source::Arg);
@@ -48,7 +28,17 @@ pub static COMMANDS: &[Command] = &[
         method: "enhancedChunkFile",
         arg: "filePath",
         needs_snapshot: "file chunking",
-        fields: &[SNAPSHOT, CHUNKING],
+        fields: &[
+            SNAPSHOT,
+            &[
+                STRATEGIES,
+                Field::unless(
+                    "no-context",
+                    "options.includeContext",
+                    "Leave out the surroundings",
+                ),
+            ],
+        ],
         reply: &[
             Part("filePath", Source::Arg),
             Part("snapshotId", Source::Sent("snapshotId")),
@@ -72,22 +62,15 @@ pub static COMMANDS: &[Command] = &[
     .ask(&Ask {
         method: "chunkSnapshot",
         arg: "snapshotId",
-        fields: &[
-            CHUNKING,
-            &[
-                Field::list(
-                    "patterns",
-                    "filePatterns",
-                    "Only files that match these comma-separated patterns",
-                ),
-                Field::unless(
-                    "no-exclude-binary",
-                    "options.excludeBinary",
-                    "Also binary files",
-                ),
-                Field::flag("exclude-tests", "options.excludeTests", "Leave out tests"),
-            ],
-        ],
+        fields: &[&[
+            STRATEGIES,
+            Field::list(
+                "patterns",
+                "filePatterns",
+                "Only files that match these comma-separated patterns",
+            ),
+            Field::flag("exclude-tests", "options.excludeTests", "Leave out tests"),
+        ]],
         reply: &[
             SNAPSHOT_ID,
             STRATEGY,

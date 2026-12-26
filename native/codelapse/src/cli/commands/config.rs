@@ -2,6 +2,7 @@
 
 use crate::cli::call::{Call, Reply};
 use crate::cli::command::{Command, Opt};
+use crate::engine::store::check_holds_nothing_else;
 use crate::fs::{self, Mode, StatKind};
 use crate::json::{self, Object, get_path, remove_path, set_path};
 use crate::path::{join, parent, shown};
@@ -95,7 +96,8 @@ fn run_set(call: &Call) -> Result<Reply> {
     let mut warning = None;
     if key == "snapshotLocation" {
         let new = value.as_str().unwrap_or_default();
-        check_location(call.workspace(), new)?;
+        let location = check_location(call.workspace(), new)?;
+        check_holds_nothing_else(call.workspace(), &location)?;
         let old = if old_location.is_empty() {
             DEFAULT_LOCATION
         } else {
@@ -231,7 +233,8 @@ fn run_import(call: &Call) -> Result<Reply> {
         bail!(problems.join("; "));
     }
     if let Some(location) = given.get("snapshotLocation").and_then(Value::as_str) {
-        check_location(call.workspace(), location)?;
+        let location = check_location(call.workspace(), location)?;
+        check_holds_nothing_else(call.workspace(), &location)?;
     }
     let merge = call.has("merge");
     let mut file = File::read(call.workspace())?;

@@ -1,5 +1,6 @@
 //! Small things every part of the program needs.
 
+use crate::path::from_system;
 use std::fmt::Display;
 use std::sync::Once;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,6 +41,14 @@ pub fn start_threads() {
 /// it, and the program can end before it is done.
 pub fn drop_later(value: impl Send + 'static) {
     rayon::spawn(move || drop(value));
+}
+
+/// The home folder of the user.
+pub fn home() -> Option<String> {
+    let home = std::env::home_dir()?;
+    let home = from_system(home.to_str()?);
+    let home = home.trim_end_matches('/');
+    (!home.is_empty()).then(|| home.to_owned())
 }
 
 fn since_1970() -> Duration {

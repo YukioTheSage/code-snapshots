@@ -32,19 +32,26 @@ enum Shape {
 pub struct Rules {
     up: Option<Arc<Rules>>,
     base: String,
+    /// For a file further up than the workspace: the way from its folder down to
+    /// the workspace. base is empty then.
+    above: String,
     rules: Vec<Rule>,
     /// Whether names that differ only in case are the same.
     fold_case: bool,
 }
 
+/// These hold settings of CodeLapse, so a restore must not change them.
+pub const OWN_FILES: [&str; 2] = [".snapshotignore", ".vscode/codelapse.json"];
+
 /// Lowest priority, so a project can bring any of these back with "!".
+/// "files restore" names its copies like app.ts.backup-2026-01-31T10-00-00-000Z.
 const BUILT_IN: &str = "node_modules
 venv
 .venv
 .snapshotignore
 .vscode/codelapse.json
 **/.vscode/codelapse.json
-*.backup-*
+*.backup-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*
 *.codelapse-tmp*
 ";
 
@@ -122,7 +129,18 @@ impl Rules {
         Arc::new(Rules {
             up: None,
             base: String::new(),
+            above: String::new(),
             rules: parse(BUILT_IN.as_bytes(), fold_case),
+            fold_case,
+        })
+    }
+
+    pub fn none(fold_case: bool) -> Arc<Rules> {
+        Arc::new(Rules {
+            up: None,
+            base: String::new(),
+            above: String::new(),
+            rules: Vec::new(),
             fold_case,
         })
     }
@@ -132,6 +150,22 @@ impl Rules {
         Arc::new(Rules {
             up: Some(self.clone()),
             base: base.to_owned(),
+            above: String::new(),
+            rules: parse(text, self.fold_case),
+            fold_case: self.fold_case,
+        })
+    }
+
+    /// These rules with those of a file further up than the workspace on top.
+    pub fn with_above(self: &Arc<Rules>, above: &str, text: &[u8]) -> Arc<Rules> {
+        Arc::new(Rules {
+            up: Some(self.clone()),
+            base: String::new(),
+            above: if self.fold_case {
+                above.to_lowercase()
+            } else {
+                above.to_owned()
+            },
             rules: parse(text, self.fold_case),
             fold_case: self.fold_case,
         })
@@ -149,13 +183,19 @@ impl Rules {
         let mut path = None;
         let mut next = Some(self);
         while let Some(set) = next {
+            let mut longer = None;
             for rule in set.rules.iter().rev() {
                 if rule.dir_only && !is_dir {
                     continue;
                 }
                 let subject = if rule.anchored {
                     let path = path.get_or_insert_with(|| join(folder, name));
-                    below(path, &set.base, set.fold_case)
+                    if set.above.is_empty() {
+                        below(path, &set.base, set.fold_case)
+                    } else {
+                        let longer = longer.get_or_insert_with(|| join(&set.above, path));
+                        longer.as_bytes()
+                    }
                 } else {
                     name.as_bytes()
                 };

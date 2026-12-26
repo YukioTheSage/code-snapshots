@@ -1,6 +1,7 @@
 //! The store on disk and the lock around it.
 //!
 //! ```text
+//! .gitignore           keeps all of this out of git
 //! format               version of this layout
 //! lock                 held while a command uses the store
 //! packs/<n>.pack       file contents and folder listings; never changed
@@ -13,12 +14,14 @@
 //! tmp/                 unfinished work, emptied by the next writer
 //! ```
 
+use super::cleanup::Cleaned;
 use super::objects::Objects;
 use super::records::{self, Known};
 use super::snapshot::{Current, Snapshot};
 use super::{Config, legacy, restore};
 use crate::fs::{self, Mode};
 use crate::path::{join, parent};
+use crate::settings::DEFAULT_LOCATION;
 use crate::util::{crash_point, now_ns, warn};
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
@@ -27,6 +30,8 @@ use std::time::{Duration, Instant};
 
 const FORMAT: &str = "1";
 pub const JOURNAL: &str = "restore.journal";
+/// Everything in the store that is a folder.
+const FOLDERS: [&str; 4] = ["packs", "snapshots", "tmp", "search"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Access {
@@ -47,6 +52,8 @@ pub struct Store {
     /// Records that cannot be read.
     damaged_records: Vec<String>,
     current: Current,
+    /// What the limits did to older snapshots since the store was opened.
+    pub cleaned: Cleaned,
     /// Last, so that it is given back after everything else is closed.
     lock: Option<Lock>,
 }
@@ -62,6 +69,7 @@ impl Store {
     pub fn open(workspace: &str, config: &Config, access: Access) -> Result<Store> {
         let dir = join(&join(workspace, &config.location), "store");
         check_folders(workspace, &dir)?;
+        check_holds_nothing_else(workspace, &config.location)?;
         let mut store = Store {
             workspace: workspace.to_owned(),
             objects: Objects::new(&dir),
@@ -70,6 +78,7 @@ impl Store {
             snapshots: Vec::new(),
             damaged_records: Vec::new(),
             current: Current::default(),
+            cleaned: Cleaned::default(),
             lock: None,
         };
         let has_old = !legacy::find_new(&store).is_empty();
@@ -148,6 +157,20 @@ impl Store {
         Ok(())
     }
 
+    /// Keeps the store out of git, since it holds what ignored files once held.
+    /// It is only about the store itself, as snapshotLocation can name a folder
+    /// with other things in it. Somebody who wants the store in git can leave an
+    /// empty file here.
+    fn keep_out_of_git(&self) {
+        if !fs::exists(&self.path(".gitignore"))
+            && let Err(err) = self.write_safely(".gitignore", b"*\n")
+        {
+            warn(format!(
+                "Warning: the snapshots are not kept out of git: {err}"
+            ));
+        }
+    }
+
     fn wait_for_lock(&self, access: Access, timeout: Duration) -> Result<Lock> {
         let path = self.path("lock");
         let mut options = OpenOptions::new();
@@ -217,6 +240,7 @@ impl Store {
             for name in left_over.into_iter().filter_map(|entry| entry.name.ok()) {
                 let _ = fs::remove(&join(&tmp, &name));
             }
+            self.keep_out_of_git();
         }
         self.objects.load()?;
         self.load_records()
@@ -393,15 +417,46 @@ impl Store {
     }
 }
 
+/// Nothing in the snapshot folder is saved, so a folder such as "src" would
+/// disappear from all snapshots. A store that is there already is used, also
+/// with other things beside it.
+pub fn check_holds_nothing_else(workspace: &str, location: &str) -> Result<()> {
+    const KNOWN: [&str; 8] = [
+        "store",
+        "exports",
+        "quarantine",
+        "index.json",
+        ".gitignore",
+        ".gitkeep",
+        ".DS_Store",
+        "desktop.ini",
+    ];
+    let folder = join(workspace, location);
+    if location == DEFAULT_LOCATION || fs::exists(&join(&folder, "store/format")) {
+        return Ok(());
+    }
+    let is_known = |name: &str| KNOWN.contains(&name) || name.starts_with("snapshot-");
+    let others = fs::list(&folder).unwrap_or_default().into_iter();
+    let mut others = others.map(|entry| entry.name.unwrap_or_else(|shown| shown.into()));
+    if let Some(other) = others.find(|name| !is_known(name)) {
+        bail!(
+            "Refusing to keep snapshots in {location} (snapshotLocation): it holds other files, such as {other}, and they would be in no snapshot. Name a new or an empty folder."
+        );
+    }
+    Ok(())
+}
+
 /// A cloned repository must not be able to point the store elsewhere.
 fn check_folders(workspace: &str, dir: &str) -> Result<()> {
     let ends = dir[workspace.len() + 1..].match_indices('/');
     let ends = ends
         .map(|(i, _)| workspace.len() + 1 + i)
         .chain([dir.len()]);
-    for path in ends.map(|end| &dir[..end]) {
-        match fs::lstat(path) {
-            Err(fs::Error::NotFound) => break,
+    let above = ends.map(|end| dir[..end].to_owned());
+    let inside = FOLDERS.map(|name| join(dir, name));
+    for path in above.chain(inside) {
+        match fs::lstat(&path) {
+            Err(fs::Error::NotFound) => {}
             Err(err) => {
                 return Err(err).with_context(|| format!("Cannot open the snapshot folder {path}"));
             }

@@ -40,7 +40,10 @@ function autoItems(): AutoItem[] {
     },
     ...rules.map((rule, index) => ({
       label: `$(file) ${rule.pattern}`,
-      description: `at most ${every(rule.intervalMinutes)}`,
+      description:
+        rule.enabled === false
+          ? 'off'
+          : `at most ${every(rule.intervalMinutes)}`,
       buttons: [REMOVE],
       run: () => editRule(rules, index),
       remove: () => saveRules(rules.filter((_, other) => other !== index)),

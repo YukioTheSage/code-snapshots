@@ -15,6 +15,7 @@ use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
 use sha1::{Digest, Sha1};
 use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 pub struct Difference {
     pub path: String,
@@ -32,6 +33,7 @@ pub struct Difference {
 #[derive(Clone, Default)]
 struct Blob {
     is_link: bool,
+    is_program: bool,
     id: String,
 }
 
@@ -59,7 +61,9 @@ pub fn compare_with_commit(
     let commit = Commit::parse(&files.finish()?);
     let files = store.flatten(&snapshot.root)?;
     let mut differences = find_deleted(store, config, snapshot, &files, &commit)?;
-    differences.extend(find_changed(store, files, &commit)?);
+    // The older version did not keep what is a program, and Windows cannot tell.
+    let has_modes = !snapshot.imported && !cfg!(windows);
+    differences.extend(find_changed(store, files, &commit, has_modes)?);
     differences.sort_unstable_by(|a, b| a.path.cmp(&b.path));
 
     if with_lines {
@@ -84,6 +88,7 @@ impl Commit {
                 [mode, "blob", id] => {
                     let blob = Blob {
                         is_link: mode == "120000",
+                        is_program: mode == "100755",
                         id: id.to_owned(),
                     };
                     commit.files.insert(path.to_owned(), blob);
@@ -96,14 +101,29 @@ impl Commit {
 }
 
 /// Files that are only in the snapshot, or are different there.
-fn find_changed(store: &Store, mut files: FileMap, commit: &Commit) -> Result<Vec<Difference>> {
+fn find_changed(
+    store: &Store,
+    mut files: FileMap,
+    commit: &Commit,
+    has_modes: bool,
+) -> Result<Vec<Difference>> {
     files.retain(|path, _| !commit.modules.iter().any(|module| is_under(path, module)));
     start_threads();
+    // Where a disk shows every file as a program, git is told not to look.
+    // Few comparisons get this far.
+    let modes_count = LazyLock::new(|| {
+        let args = ["config", "--type=bool", "core.fileMode"];
+        let answer = git(&store.workspace, &args).run();
+        has_modes && answer.map_or(true, |answer| answer.trim() != "false")
+    });
+    let has_same_mode = |old: &Blob, new: &TreeEntry| {
+        old.is_link || old.is_program == (new.kind == Kind::Exec) || !*modes_count
+    };
     let compare = |(path, new): (String, TreeEntry)| {
         let old = commit.files.get(&path).cloned();
         let status = match &old {
             None => Status::Added,
-            Some(old) if is_same(store, old, &new)? => return Ok(None),
+            Some(old) if is_same(store, old, &new)? && has_same_mode(old, &new) => return Ok(None),
             Some(_) => Status::Modified,
         };
         Ok(Some(Difference::new(
@@ -170,7 +190,7 @@ fn find_deleted(
     files: &FileMap,
     commit: &Commit,
 ) -> Result<Vec<Difference>> {
-    let mut absences = Absences::new(store, snapshot);
+    let mut absences = Absences::new(store, snapshot)?;
     let mut deleted = Vec::new();
     for (path, old) in &commit.files {
         if !files.contains_key(path)

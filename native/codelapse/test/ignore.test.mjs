@@ -6,10 +6,10 @@ import fs from 'node:fs';
 import { test } from 'node:test';
 import { windows, workspace } from './engine.mjs';
 
-/** What git leaves out, by its own rules, without a global ignore file. */
+/** What git leaves out, by its own rules. */
 function gitKeeps(w) {
   const git = (...args) =>
-    spawnSync('git', ['-c', 'core.excludesFile=', ...args], {
+    spawnSync('git', args, {
       cwd: w.dir,
       encoding: 'utf8',
       maxBuffer: 1 << 28,
@@ -191,40 +191,96 @@ test('a name followed by two stars', (t) => {
   ]);
 });
 
-test('random rules match git', (t) => {
+/** The same "random" choices in every run. */
+function chooser() {
   let state = 7;
-  const pick = (list) => {
+  return (list) => {
     state = (Math.imul(state, 1103515245) + 12345) & 0x7fffffff;
     return list[(state >> 8) % list.length];
   };
-  const parts = ['a', 'b', 'ab', 'a.b', 'ba', 'c'];
-  const pieces = ['a', 'b', '*', '?', '**', '/', '.', '[ab]', '[!a]', 'c', '/'];
-  const w = workspace(t);
+}
+
+const PARTS = ['a', 'b', 'ab', 'a.b', 'ba', 'c'];
+
+/** Makes files in random folders under base. */
+function scatter(w, pick, base = '') {
   const made = new Set();
   for (let i = 0; i < 250; i++) {
     const depth = pick([1, 2, 3, 4]);
-    const path = Array.from({ length: depth }, () => pick(parts)).join('/');
+    const path = Array.from({ length: depth }, () => pick(PARTS)).join('/');
     const clash = [...made].some(
       (m) => m.startsWith(`${path}/`) || path.startsWith(`${m}/`),
     );
     if (!clash) {
       made.add(path);
-      w.write(path, 'x');
+      w.write(base + path, 'x');
     }
   }
   assert.ok(made.size > 40);
+}
+
+function randomRules(pick) {
+  const pieces = ['a', 'b', '*', '?', '**', '/', '.', '[ab]', '[!a]', 'c', '/'];
+  return Array.from({ length: pick([1, 1, 2, 3, 4]) }, () => {
+    const length = pick([1, 2, 3, 4, 5, 6]);
+    const text = Array.from({ length }, () => pick(pieces)).join('');
+    return pick(['', '', '', '!', '/']) + text + pick(['', '', '/']);
+  });
+}
+
+test('random rules match git', (t) => {
+  const pick = chooser();
+  const w = workspace(t);
+  scatter(w, pick);
   for (let round = 0; round < 250; round++) {
-    const lines = Array.from({ length: pick([1, 1, 2, 3, 4]) }, () => {
-      const length = pick([1, 2, 3, 4, 5, 6]);
-      const text = Array.from({ length }, () => pick(pieces)).join('');
-      return pick(['', '', '', '!', '/']) + text + pick(['', '', '/']);
-    });
+    const lines = randomRules(pick);
     if (oldGit && lines.some(readDifferently)) {
       continue;
     }
     w.write('.gitignore', lines.join('\n'));
     compare(w, `round ${round}: ${JSON.stringify(lines)}`);
   }
+});
+
+test('random rules above the workspace match git', (t) => {
+  const pick = chooser();
+  const top = workspace(t);
+  const git = (...args) =>
+    spawnSync('git', args, { cwd: top.dir, encoding: 'utf8' });
+  assert.equal(git('init', '-q').status, 0);
+  scatter(top, pick, 'a/b/');
+  top.write('a/b/package.json', '{}');
+  const w = Object.create(top, { dir: { value: top.path('a/b') } });
+  let compared = 0;
+  for (let round = 0; round < 250; round++) {
+    const places = [
+      '.git/info/exclude',
+      '.gitignore',
+      'a/.gitignore',
+      'a/b/.gitignore',
+    ];
+    const rules = places.map((place) => [
+      place,
+      pick([true, false]) ? randomRules(pick) : [],
+    ]);
+    for (const [place, lines] of rules) {
+      top.write(place, lines.join('\n'));
+    }
+    const isDifferent =
+      oldGit && rules.some(([, lines]) => lines.some(readDifferently));
+    // Git then has nothing to say about what is in the workspace.
+    const isIgnored = git('check-ignore', '-q', 'a/b/').status === 0;
+    if (!isDifferent && !isIgnored) {
+      const kept = git('ls-files', '-z', '-o', '--exclude-standard', 'a/b');
+      const expected = kept.stdout
+        .split('\0')
+        .filter((f) => f && !f.includes('.snapshots/'))
+        .map((f) => f.slice('a/b/'.length));
+      assert.deepEqual(saved(w).sort(), expected.sort(), JSON.stringify(rules));
+      compared += 1;
+    }
+  }
+  assert.ok(compared > 60, `${compared}`);
 });
 
 test('.snapshotignore replaces .gitignore', (t) => {

@@ -453,18 +453,13 @@ export class TerminalApiService implements TerminalApiInterface {
    * Get a specific snapshot by ID
    */
   async getSnapshot(id: string): Promise<SnapshotWithFiles | null> {
-    try {
-      const snapshot = this.snapshotManager.getSnapshotById(id);
-      return snapshot
-        ? {
-            ...snapshot,
-            files: await this.snapshotManager.getSnapshotFiles(id),
-          }
-        : null;
-    } catch (error) {
-      log(`TerminalApiService: Error getting snapshot ${id}: ${error}`);
-      return null;
-    }
+    const snapshot = this.snapshotManager.getSnapshotById(id);
+    return snapshot
+      ? {
+          ...snapshot,
+          files: await this.snapshotManager.getSnapshotFiles(id),
+        }
+      : null;
   }
 
   /**
@@ -605,12 +600,7 @@ export class TerminalApiService implements TerminalApiInterface {
     id: string,
     options?: { skipConfirm?: boolean; force?: boolean },
   ): Promise<boolean> {
-    try {
-      return await this.snapshotManager.deleteSnapshot(id, options);
-    } catch (error) {
-      log(`TerminalApiService: Error deleting snapshot ${id}: ${error}`);
-      return false;
-    }
+    return await this.snapshotManager.deleteSnapshot(id, options);
   }
 
   /**
@@ -675,29 +665,18 @@ export class TerminalApiService implements TerminalApiInterface {
    * Get changes summary for a snapshot
    */
   async getSnapshotChanges(snapshotId: string): Promise<ChangesSummary> {
-    try {
-      const { added, modified, deleted } = await this.snapshotManager.ask<{
-        added: string[];
-        modified: string[];
-        deleted: string[];
-      }>('getSnapshotChanges', { id: snapshotId });
-      return {
-        snapshotId,
-        added,
-        modified,
-        deleted,
-        totalChanges: added.length + modified.length + deleted.length,
-      };
-    } catch (error) {
-      log(`TerminalApiService: Error getting snapshot changes: ${error}`);
-      return {
-        snapshotId,
-        added: [],
-        modified: [],
-        deleted: [],
-        totalChanges: 0,
-      };
-    }
+    const { added, modified, deleted } = await this.snapshotManager.ask<{
+      added: string[];
+      modified: string[];
+      deleted: string[];
+    }>('getSnapshotChanges', { id: snapshotId });
+    return {
+      snapshotId,
+      added,
+      modified,
+      deleted,
+      totalChanges: added.length + modified.length + deleted.length,
+    };
   }
 
   /**
@@ -707,50 +686,37 @@ export class TerminalApiService implements TerminalApiInterface {
     snapshotId1: string,
     snapshotId2: string,
   ): Promise<ComparisonResult> {
-    try {
-      const [{ addedFiles, deletedFiles, modifiedFiles, diffs }, before] =
-        await Promise.all([
-          this.snapshotManager.ask<{
-            addedFiles: string[];
-            deletedFiles: string[];
-            modifiedFiles: string[];
-            diffs: Record<string, string>;
-          }>('compareSnapshots', { snapshotId1, snapshotId2 }),
-          this.snapshotManager.getSnapshotFiles(snapshotId1),
-        ]);
-      const filesDiff: ComparisonResult['filesDiff'] = {};
-      for (const filePath of modifiedFiles) {
-        filesDiff[filePath] = { changeType: 'modified', diff: diffs[filePath] };
-      }
-      for (const filePath of deletedFiles) {
-        filesDiff[filePath] = { changeType: 'removed' };
-      }
-      for (const filePath of addedFiles) {
-        filesDiff[filePath] = { changeType: 'added' };
-      }
-      return {
-        snapshotId1,
-        snapshotId2,
-        addedFiles,
-        removedFiles: deletedFiles,
-        modifiedFiles,
-        identicalFiles: Object.keys(before).filter(
-          (filePath) => !before[filePath].deleted && !filesDiff[filePath],
-        ),
-        filesDiff,
-      };
-    } catch (error) {
-      log(`TerminalApiService: Error comparing snapshots: ${error}`);
-      return {
-        snapshotId1,
-        snapshotId2,
-        addedFiles: [],
-        removedFiles: [],
-        modifiedFiles: [],
-        identicalFiles: [],
-        filesDiff: {},
-      };
+    const [{ addedFiles, deletedFiles, modifiedFiles, diffs }, before] =
+      await Promise.all([
+        this.snapshotManager.ask<{
+          addedFiles: string[];
+          deletedFiles: string[];
+          modifiedFiles: string[];
+          diffs: Record<string, string>;
+        }>('compareSnapshots', { snapshotId1, snapshotId2 }),
+        this.snapshotManager.getSnapshotFiles(snapshotId1),
+      ]);
+    const filesDiff: ComparisonResult['filesDiff'] = {};
+    for (const filePath of modifiedFiles) {
+      filesDiff[filePath] = { changeType: 'modified', diff: diffs[filePath] };
     }
+    for (const filePath of deletedFiles) {
+      filesDiff[filePath] = { changeType: 'removed' };
+    }
+    for (const filePath of addedFiles) {
+      filesDiff[filePath] = { changeType: 'added' };
+    }
+    return {
+      snapshotId1,
+      snapshotId2,
+      addedFiles,
+      removedFiles: deletedFiles,
+      modifiedFiles,
+      identicalFiles: Object.keys(before).filter(
+        (filePath) => !before[filePath].deleted && !filesDiff[filePath],
+      ),
+      filesDiff,
+    };
   }
 
   /**
@@ -945,39 +911,10 @@ export class TerminalApiService implements TerminalApiInterface {
    * Validate a snapshot
    */
   async validateSnapshot(id: string): Promise<ValidationResult> {
-    try {
-      const snapshot = this.snapshotManager.getSnapshotById(id);
-
-      if (!snapshot) {
-        return {
-          isValid: false,
-          exists: false,
-          hasIntegrityIssues: false,
-          missingFiles: [],
-          corruptedFiles: [],
-          errors: [`Snapshot ${id} not found`],
-        };
-      }
-
-      // Basic validation - could be enhanced
-      return {
-        isValid: true,
-        exists: true,
-        hasIntegrityIssues: false,
-        missingFiles: [],
-        corruptedFiles: [],
-        errors: [],
-      };
-    } catch (error) {
-      return {
-        isValid: false,
-        exists: false,
-        hasIntegrityIssues: true,
-        missingFiles: [],
-        corruptedFiles: [],
-        errors: [error instanceof Error ? error.message : String(error)],
-      };
-    }
+    return await this.snapshotManager.ask<ValidationResult>(
+      'validateSnapshot',
+      { id },
+    );
   }
 
   /**
@@ -985,38 +922,14 @@ export class TerminalApiService implements TerminalApiInterface {
    */
   async exportSnapshot(
     id: string,
-    format: 'json' | 'zip',
+    format: 'json' | 'zip' = 'json',
+    outputPath?: string,
   ): Promise<ExportResult> {
-    try {
-      const snapshot = this.snapshotManager.getSnapshotById(id);
-
-      if (!snapshot) {
-        return {
-          success: false,
-          format,
-          size: 0,
-          error: `Snapshot ${id} not found`,
-        };
-      }
-
-      // This would need proper implementation based on storage service
-      const exportData = JSON.stringify(snapshot, null, 2);
-      const size = Buffer.byteLength(exportData, 'utf8');
-
-      return {
-        success: true,
-        exportPath: `/tmp/snapshot-${id}.${format}`,
-        format,
-        size,
-      };
-    } catch (error) {
-      return {
-        success: false,
-        format,
-        size: 0,
-        error: error instanceof Error ? error.message : String(error),
-      };
-    }
+    return await this.snapshotManager.ask<ExportResult>('exportSnapshot', {
+      id,
+      format,
+      ...(outputPath ? { outputPath } : {}),
+    });
   }
 
   /**

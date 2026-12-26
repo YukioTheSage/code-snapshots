@@ -244,7 +244,14 @@ fn run_auto_commit(call: &Call) -> Result<Reply> {
         ..Details::default()
     };
     let mut store = call.open(Access::Write)?;
-    let snapshot = save::create(&mut store, call.config()?, details)?;
+    let Some(snapshot) = save::create_if_changed(&mut store, call.config()?, details)? else {
+        let last = store.last_full_snapshot();
+        let last = last.map(|last| json!({ "id": last.id, "description": last.description }));
+        return Ok(reply.with("snapshot", last).with(
+            "message",
+            format!("No auto-snapshot needed before {operation}: the last snapshot has everything"),
+        ));
+    };
     Ok(reply
         .with(
             "snapshot",
@@ -254,6 +261,7 @@ fn run_auto_commit(call: &Call) -> Result<Reply> {
             "message",
             format!("Auto-snapshot created before {operation}"),
         )
+        .with_cleaned(&store)
         .with_skipped(&snapshot.skipped))
 }
 

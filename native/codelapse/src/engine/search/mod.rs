@@ -21,7 +21,7 @@ pub use index::Added;
 use super::{Hash, Snapshot, Store};
 use crate::util::hex;
 use anyhow::{Context, Result};
-use files::{FileState, is_language, list_states};
+use files::{FileState, is_language, list_states, may_hold_secrets};
 use hashbrown::{HashMap, HashSet};
 use index::Index;
 use question::Question;
@@ -191,15 +191,17 @@ pub struct Unreads {
     pub first: Vec<Unread>,
 }
 
-/// What to give to an AI model, newest first.
+/// What to give to an AI model, newest first. That can be one on somebody else's
+/// computer, so files that are there to hold secrets are left out.
 pub fn list_without_vector(
     store: &Store,
     snapshots: &[&Snapshot],
     model: &str,
     limit: usize,
 ) -> Result<Unreads> {
-    let states = list_states(store, snapshots);
+    let mut states = list_states(store, snapshots);
     let (index, _) = Index::open(store, &hashes(&states))?;
+    states.retain(|state| !may_hold_secrets(&state.path));
     let vectors = Vectors::open(store, model);
     let mut seen = HashSet::new();
     let mut wanted = Vec::new();

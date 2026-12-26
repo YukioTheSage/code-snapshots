@@ -59,7 +59,11 @@ export interface TerminalApiInterface {
 
   // Utility operations
   validateSnapshot(id: string): Promise<ValidationResult>;
-  exportSnapshot(id: string, format: 'json' | 'zip'): Promise<ExportResult>;
+  exportSnapshot(
+    id: string,
+    format?: 'json' | 'zip',
+    outputPath?: string,
+  ): Promise<ExportResult>;
 
   // Event subscriptions
   onSnapshotsChanged(
