@@ -144,10 +144,10 @@ Right-click a snapshot to rename it, to change its tags, notes or task, or to ma
 it a favorite. Press Delete to delete the selected snapshots. `Ctrl` and `Shift`
 select more than one.
 
-CodeLapse keeps 1,000 snapshots and deletes the oldest ones above that. Favorites
-are never deleted by a limit. Files that did not change are stored only once, so
-many snapshots take little space. Large files that change often are stored whole
-each time: [leave them out](#file-exclusion), or set
+CodeLapse keeps 1,000 snapshots and deletes older ones above that. Those that a
+timer, a rule or a Git hook made go first, then those you made. Favorites are never
+deleted by a limit. Files that did not change are stored only once, so many
+snapshots take little space. Large files that change often are stored whole each time: [leave them out](#file-exclusion), or set
 `vscode-snapshots.maxSnapshotStoreBytes`.
 
 A save deletes at most three snapshots. If more are above the limit, somebody has
@@ -185,8 +185,9 @@ files are and for links to the main actions, and click it to open the list.
 ## Working with Git
 
 **Commit Snapshot to Git...** restores a snapshot, after the usual questions, and
-commits all changes of files that Git knows. New files are not in the commit: add
-them yourself.
+commits its files. Other changes stay out of the commit, also if you had staged
+them. If the snapshot has files that are new to Git, CodeLapse names them and offers
+to commit them too.
 
 **CodeLapse: Install Git Hooks** makes Git take a snapshot before each `rebase`,
 `merge` and `push`, whichever tool starts them. A `pull` or `merge` that only

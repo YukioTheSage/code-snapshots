@@ -14,6 +14,7 @@ pub mod compare_commit;
 pub mod find;
 pub mod history;
 pub mod ignore;
+pub mod left_out;
 pub mod legacy;
 pub mod manifest;
 pub mod objects;

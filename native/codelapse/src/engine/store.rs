@@ -21,6 +21,7 @@ use super::snapshot::{Current, Snapshot};
 use super::{Config, legacy, restore};
 use crate::fs::{self, Mode};
 use crate::path::{join, parent};
+use crate::settings::DEFAULT_LOCATION;
 use crate::util::{crash_point, now_ns, warn};
 use anyhow::{Context, Result, bail};
 use std::collections::HashMap;
@@ -68,6 +69,7 @@ impl Store {
     pub fn open(workspace: &str, config: &Config, access: Access) -> Result<Store> {
         let dir = join(&join(workspace, &config.location), "store");
         check_folders(workspace, &dir)?;
+        check_holds_nothing_else(workspace, &config.location)?;
         let mut store = Store {
             workspace: workspace.to_owned(),
             objects: Objects::new(&dir),
@@ -413,6 +415,35 @@ impl Store {
         let _ = fs::remove(&self.path("current"));
         self.current = Current::default();
     }
+}
+
+/// Nothing in the snapshot folder is saved, so a folder such as "src" would
+/// disappear from all snapshots. A store that is there already is used, also
+/// with other things beside it.
+pub fn check_holds_nothing_else(workspace: &str, location: &str) -> Result<()> {
+    const KNOWN: [&str; 8] = [
+        "store",
+        "exports",
+        "quarantine",
+        "index.json",
+        ".gitignore",
+        ".gitkeep",
+        ".DS_Store",
+        "desktop.ini",
+    ];
+    let folder = join(workspace, location);
+    if location == DEFAULT_LOCATION || fs::exists(&join(&folder, "store/format")) {
+        return Ok(());
+    }
+    let is_known = |name: &str| KNOWN.contains(&name) || name.starts_with("snapshot-");
+    let others = fs::list(&folder).unwrap_or_default().into_iter();
+    let mut others = others.map(|entry| entry.name.unwrap_or_else(|shown| shown.into()));
+    if let Some(other) = others.find(|name| !is_known(name)) {
+        bail!(
+            "Refusing to keep snapshots in {location} (snapshotLocation): it holds other files, such as {other}, and they would be in no snapshot. Name a new or an empty folder."
+        );
+    }
+    Ok(())
 }
 
 /// A cloned repository must not be able to point the store elsewhere.

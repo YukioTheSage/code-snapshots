@@ -22,7 +22,7 @@ pub static COMMANDS: &[Command] = &[
     )
     .options(&[Opt::flag(
         "to-limit",
-        "Also delete the oldest snapshots above the limits in the settings",
+        "Also delete old snapshots above the limits in the settings",
     )]),
 ];
 

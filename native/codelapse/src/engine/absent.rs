@@ -56,7 +56,10 @@ impl<'a> Absences<'a> {
         if !self.snapshot.covers(path) || skipped.any(|skipped| is_under(path, &skipped.path)) {
             return Ok(Reason::NotSaved);
         }
-        if self.is_ignored(path) {
+        // Earlier versions left out every name like this, so also those that
+        // are saved now. No snapshot says which version made it.
+        let was_built_in = path.split('/').any(|name| name.contains(".backup-"));
+        if was_built_in || self.is_ignored(path) {
             return Ok(Reason::Ignored);
         }
         if self.snapshot.imported {

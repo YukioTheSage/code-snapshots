@@ -611,6 +611,19 @@ impl Folder {
         children.flat_map(|child| child.worktrees()).collect()
     }
 
+    /// Whether the scan found a file there.
+    pub fn has(&self, path: &str) -> bool {
+        let (name, rest) = path.split_once('/').unwrap_or((path, ""));
+        let mut items = self.items.iter().filter(|item| !item.gone);
+        items.any(|item| {
+            item.name == name
+                && match &item.child {
+                    Some(child) => !rest.is_empty() && child.has(rest),
+                    None => rest.is_empty(),
+                }
+        })
+    }
+
     /// The folder at path, which must be one that was scanned.
     fn inside(&mut self, path: &str) -> &mut Folder {
         let mut folder = self;

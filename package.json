@@ -46,20 +46,20 @@
             "type": "number",
             "default": 1000,
             "minimum": 1,
-            "description": "How many snapshots to keep. When there are more, the oldest are deleted, except favorites.",
+            "description": "How many snapshots to keep. When there are more, older ones are deleted: first automatic ones, then others, but never favorites.",
             "order": 1
           },
           "vscode-snapshots.maxSnapshotStoreBytes": {
             "type": "number",
             "default": 0,
             "minimum": 0,
-            "description": "How many bytes all snapshots together may take. 0 means no limit. Above it the oldest snapshots are deleted, except favorites. Set one if large files, such as databases or videos, change often in your project.",
+            "description": "How many bytes all snapshots together may take. 0 means no limit. Above it older snapshots are deleted: first automatic ones, then others, but never favorites. Set one if large files, such as databases or videos, change often in your project.",
             "order": 2
           },
           "vscode-snapshots.snapshotLocation": {
             "type": "string",
             "default": ".snapshots",
-            "description": "The folder for the snapshots, seen from the project folder.",
+            "description": "The folder for the snapshots, seen from the project folder. It must be new or empty, as nothing in it is saved.",
             "order": 3
           },
           "vscode-snapshots.showOnlyChangedFiles": {
@@ -104,6 +104,11 @@
                   "type": "number",
                   "description": "Minutes between auto-snapshots when matching files change",
                   "minimum": 1
+                },
+                "enabled": {
+                  "type": "boolean",
+                  "default": true,
+                  "description": "Whether this rule is in use"
                 }
               }
             },

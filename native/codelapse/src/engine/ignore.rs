@@ -40,14 +40,18 @@ pub struct Rules {
     fold_case: bool,
 }
 
+/// These hold settings of CodeLapse, so a restore must not change them.
+pub const OWN_FILES: [&str; 2] = [".snapshotignore", ".vscode/codelapse.json"];
+
 /// Lowest priority, so a project can bring any of these back with "!".
+/// "files restore" names its copies like app.ts.backup-2026-01-31T10-00-00-000Z.
 const BUILT_IN: &str = "node_modules
 venv
 .venv
 .snapshotignore
 .vscode/codelapse.json
 **/.vscode/codelapse.json
-*.backup-*
+*.backup-[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T*
 *.codelapse-tmp*
 ";
 

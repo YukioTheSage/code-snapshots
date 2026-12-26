@@ -36,10 +36,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `.snapshotignore` that is gone or has changed. Snapshots now remember their
   ignore rules. Those made before this do not have them.
 - A restore could lose the files of a folder that had been replaced by a link.
+- Above the limit, automatic snapshots now go before those you made yourself. A day
+  of automatic ones could push out everything you had saved on purpose.
+- **Commit Snapshot to Git** committed every changed file Git knows, and all that
+  was staged. Now it commits the files of the snapshot, and offers to add its new
+  files. `codelapse git commit` also does this when the files are already as in the
+  snapshot, where it used to refuse.
+- Git hooks: they are no longer installed in a folder that other repositories use
+  too, they know the project when it is a folder in a larger repository (install
+  them again there), and they make no snapshot if nothing changed.
+- `codelapse git compare` shows files that only became, or no longer are, a program.
+- Files such as `app.backup-plan.md` were in no snapshot. Only the copies that
+  `codelapse files restore` makes are left out now. `codelapse diagnostics run`
+  names files that Git tracks and an ignore rule keeps out of snapshots.
+- `snapshotLocation` could name a folder with code in it, such as `src`, which then
+  was in no snapshot. It must be new or empty now. A store that is in use stays.
+- `autoSnapshotInterval` above 35,791 minutes took a snapshot every millisecond, and
+  a slow snapshot could overlap the next one.
+- Rules for automatic snapshots with `"enabled": false` were used all the same.
+- For tools that connect to VS Code: a request could run twice, and letters outside
+  ASCII could be damaged, when data came in pieces; a batch counted a failed retry
+  as a success; exporting, checking and comparing snapshots gave made-up or empty
+  answers instead of errors.
+- Splitting a large file into chunks could stop VS Code for seconds. It is about
+  seven times faster, and lets others work in between.
+- `codelapse chunk`: sorting by quality, complexity or type, patterns such as
+  `*.ts`, `--exclude-tests`, `--no-context` and indirect dependencies did nothing.
 - In a terminal, the home folder was taken for the project if none was found on
   the way up, because VS Code has a `.vscode` folder there.
 - A worktree inside the project was saved in snapshots, and a restore deleted its
   files. It is now left alone.
+
+### Removed
+
+- Options of `codelapse chunk` that never did anything: `--max-size`, `--min-size`,
+  `--overlap`, `--no-preserve-structure` and `--no-exclude-binary`, and `--no-context`
+  of `chunk snapshot`. An unknown `--strategy` is now an error; there are `semantic`,
+  `hierarchical` and `contextAware`.
 
 ### Changed
 

@@ -355,3 +355,72 @@ test('files with secrets are not offered to an AI model', (t) => {
   assert.equal(result.total, paths.length);
   assert.ok(!JSON.stringify(result).includes('SECRET'));
 });
+
+test('automatic snapshots go before those made by hand', (t) => {
+  const w = workspace(t);
+  w.config({ maxSnapshots: 4 });
+  const save = (name, ...more) => {
+    w.write('a.txt', name);
+    return w.create(name, ...more);
+  };
+  const names = () =>
+    w.ok('snapshot', 'list').snapshots.map((s) => s.description);
+  save('hand 1');
+  save('auto 1', '--tags', 'auto,timed');
+  save('hand 2');
+  save('auto 2', '--tags', 'auto');
+  save('auto 3', '--tags', 'auto');
+  assert.deepEqual(names().sort(), ['auto 2', 'auto 3', 'hand 1', 'hand 2']);
+  save('hand 3');
+  save('hand 4');
+  assert.deepEqual(names().sort(), ['hand 1', 'hand 2', 'hand 3', 'hand 4']);
+  save('auto 4', '--tags', 'auto');
+  assert.deepEqual(names().sort(), ['auto 4', 'hand 2', 'hand 3', 'hand 4']);
+});
+
+test('a folder with other files is not taken for snapshots', (t) => {
+  const w = workspace(t);
+  w.write('src/a.ts', 'a');
+  w.write('src/store/index.ts', 'a');
+  const refusal = /src \(snapshotLocation\): it holds other files/;
+  const refused = (...args) => {
+    const { code, out } = w.run([...args, '--json']);
+    assert.equal(code, 1);
+    assert.match(out.error, refusal);
+  };
+  refused('config', 'set', 'snapshotLocation', 'src');
+  w.config({ snapshotLocation: 'src' });
+  for (const args of [['create', 'x'], ['list']]) {
+    refused('snapshot', ...args);
+  }
+  assert.deepEqual(fs.readdirSync(w.path('src/store')), ['index.ts']);
+
+  // Empty, with leftovers, and with a store in it that is in use.
+  fs.mkdirSync(w.path('saved/exports'), { recursive: true });
+  w.write('saved/.gitignore', '*');
+  w.config({ snapshotLocation: 'saved' });
+  w.create();
+  w.write('saved/notes.txt', 'mine');
+  w.create();
+  assert.equal(w.list().length, 2);
+});
+
+test('files with backup in their name are saved', (t) => {
+  const w = workspace(t);
+  const mine = ['app.backup-plan.md', 'db.backup-2024.sql', 'x.backup-notes/a'];
+  mine.forEach((name) => w.write(name, 'mine'));
+  w.write('a.txt', 'one');
+  const id = w.create();
+  w.write('a.txt', 'two');
+  w.ok('files', 'restore', id, 'a.txt');
+  const copy = fs.readdirSync(w.dir).find((name) => name.startsWith('a.txt.'));
+  assert.match(copy, /^a\.txt\.backup-\d{4}-\d\d-\d\dT/);
+  const next = w.create();
+  const files = Object.keys(w.ok('snapshot', 'show', next).snapshot.files);
+  assert.deepEqual(files.sort(), ['a.txt', ...mine, 'package.json'].sort());
+
+  // A snapshot of an earlier version did not have them, and did not say so.
+  w.write('late.backup-plan.md', 'mine');
+  w.ok('snapshot', 'restore', id);
+  assert.equal(w.read('late.backup-plan.md'), 'mine');
+});

@@ -1,6 +1,5 @@
 import * as vscode from 'vscode';
-import type { CommitOptions } from '../types/git.d';
-import { nameOf } from '../ui/describeSnapshot';
+import { count, nameOf } from '../ui/describeSnapshot';
 import { showDone } from '../ui/messages';
 import {
   register,
@@ -39,30 +38,69 @@ async function commitSnapshot(
   if (!snapshot) {
     return;
   }
-  if (snapshot.isSelective) {
-    // The commit has all changed files, so it would have others too.
-    throw new Error('it has only some of the files');
-  }
   const message = await vscode.window.showInputBox({
     title: 'Commit Snapshot',
     prompt: 'Commit message. Your files are first restored to this snapshot.',
     value: nameOf(snapshot),
     validateInput: (text) => (text.trim() ? undefined : 'Type a message.'),
   });
-  if (message && (await restoreSnapshot(deps, snapshot))) {
-    await stageAndCommit(repo, message);
-    showDone(`Committed: ${message}`);
+  if (!message || !(await restoreSnapshot(deps, snapshot))) {
+    return;
   }
+  const commit = (withNew: boolean) =>
+    commitFiles(snapshotManager, snapshot.id, message, withNew);
+  let offer = '';
+  try {
+    const left = await commit(false);
+    if (left.length > 0) {
+      offer = `Committed without ${count(left.length, 'new file')}: ${listSome(
+        left,
+      )}`;
+    }
+  } catch (error) {
+    if (!/git has not tracked/.test(String(error))) {
+      throw error;
+    }
+    offer = 'Nothing committed: the snapshot only has new files';
+  }
+  if (offer) {
+    const choice = await vscode.window.showInformationMessage(
+      `${offer}. Git does not track new files until they are added.`,
+      'Commit New Files Too',
+    );
+    if (!choice) {
+      return;
+    }
+    await commit(true);
+  }
+  showDone(`Committed: ${message}`);
 }
 
 /**
- * Commits all changes of files that Git knows. `add([])` would add nothing, so
- * the commit would only have what was staged before. New files are not in it:
- * they would have to be named.
+ * Commits the files of a snapshot that was just restored. The program sees to
+ * it that nothing else gets in, such as changes of files the snapshot does not
+ * have, or what was staged before.
+ * @returns new files of the snapshot that are not in the commit
  */
-export async function stageAndCommit(
-  repo: { commit: (message: string, opts?: CommitOptions) => Promise<void> },
-  message: string,
-): Promise<void> {
-  await repo.commit(message, { all: true });
+async function commitFiles(
+  snapshotManager: CommandDependencies['snapshotManager'],
+  snapshotId: string,
+  commitMessage: string,
+  includeUntracked: boolean,
+): Promise<string[]> {
+  const { skipped } = await snapshotManager.ask<{
+    skipped?: { path: string; reason: string }[];
+  }>('createGitCommitFromSnapshot', {
+    snapshotId,
+    commitMessage,
+    includeUntracked,
+  });
+  return (skipped ?? [])
+    .filter(({ reason }) => reason.startsWith('git does not track'))
+    .map(({ path }) => path);
+}
+
+function listSome(paths: string[]): string {
+  const shown = paths.slice(0, 3).join(', ');
+  return paths.length > 3 ? `${shown} and ${paths.length - 3} more` : shown;
 }

@@ -2,6 +2,9 @@ import * as vscode from 'vscode';
 import { log } from './logger';
 import type { SnapshotManager } from './snapshotManager';
 
+/** The longest `setTimeout` can wait; it fires at once for more. */
+const LONGEST_WAIT_MS = 2 ** 31 - 1;
+
 /** Takes a snapshot every so many minutes, if the setting says so. */
 export class IntervalSnapshots implements vscode.Disposable {
   private timer?: NodeJS.Timeout;
@@ -17,19 +20,38 @@ export class IntervalSnapshots implements vscode.Disposable {
   }
 
   dispose(): void {
-    clearInterval(this.timer);
+    clearTimeout(this.timer);
+    this.timer = undefined;
     this.settings.dispose();
   }
 
   private start(): void {
-    clearInterval(this.timer);
+    clearTimeout(this.timer);
     const minutes = vscode.workspace
       .getConfiguration('vscode-snapshots')
       .get<number>('autoSnapshotInterval', 0);
     if (minutes > 0) {
       log(`Automatic snapshots every ${minutes} minutes`);
-      this.timer = setInterval(() => void this.take(minutes), minutes * 60_000);
+      this.wait(minutes, Date.now() + minutes * 60_000);
     }
+  }
+
+  /** Waits in steps if it has to, and starts anew only after the snapshot. */
+  private wait(minutes: number, until: number): void {
+    const left = Math.max(0, until - Date.now());
+    const timer = setTimeout(() => {
+      if (left > LONGEST_WAIT_MS) {
+        this.wait(minutes, until);
+        return;
+      }
+      void this.take(minutes).then(() => {
+        // Not after a change of the setting, which has its own timer.
+        if (this.timer === timer) {
+          this.wait(minutes, Date.now() + minutes * 60_000);
+        }
+      });
+    }, Math.min(left, LONGEST_WAIT_MS));
+    this.timer = timer;
   }
 
   private async take(minutes: number): Promise<void> {

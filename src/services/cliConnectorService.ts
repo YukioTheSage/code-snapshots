@@ -5,6 +5,7 @@ import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
 import { toRatio } from './qualityScale';
+import { filePathMatchesPattern } from '../utils/pathMatching';
 import { resolveSetting } from '../configSource';
 import { TerminalApiService } from './terminalApiService';
 import { SemanticSearchService } from './semanticSearchService';
@@ -57,6 +58,18 @@ interface GitCommitFromSnapshotResult {
   message: string;
 }
 
+const CHUNKING_STRATEGIES = ['semantic', 'hierarchical', 'contextAware'];
+
+/** Whether a file is a test, going by its name or folder. */
+function isTestFile(filePath: string): boolean {
+  return [
+    '{test,tests,__tests__,spec}',
+    '*.{test,spec}.*',
+    'test_*',
+    '*_test.*',
+  ].some((pattern) => filePathMatchesPattern(filePath, pattern));
+}
+
 type GitFileChangeType = 'added' | 'modified' | 'deleted';
 
 interface GitFileDifference {
@@ -92,8 +105,7 @@ function assertValidMaxConcurrency(value: unknown): string | null {
 }
 
 /**
- * `maxRetries` bounds `retryFailedOperations` / `retryFailedQueries`
- * (`while (retryCount < maxRetries && !success)`), a loop that only leaves an
+ * `maxRetries` bounds `retryFailed`, a loop that only leaves an
  * attempt behind by succeeding. JSON `1e999` parses to `Infinity`, which that
  * loop can never reach, so the value comes straight from the CLI request and is
  * checked before the retry helper can be entered. 0 is legitimate: it means
@@ -197,7 +209,11 @@ export class CliConnectorService implements vscode.Disposable {
   private server?: net.Server;
   private connections: Set<net.Socket> = new Set();
   private authenticatedSockets: Set<net.Socket> = new Set();
-  private socketBuffers: Map<net.Socket, string> = new Map();
+  /** What came in from each socket since the last whole line. */
+  private socketBuffers: Map<net.Socket, Buffer> = new Map();
+  /** The requests of each socket, which are answered one after another. */
+  private readonly socketWork: WeakMap<net.Socket, Promise<void>> =
+    new WeakMap();
   private authToken: string;
   private logUnsubscribe?: () => void;
   /** Released by `dispose()`. Re-reads the chunker settings on a config change. */
@@ -273,31 +289,50 @@ export class CliConnectorService implements vscode.Disposable {
     this.startServer();
   }
 
-  private async handleSocketData(
-    socket: net.Socket,
-    data: Buffer,
-  ): Promise<void> {
-    let buffer = (this.socketBuffers.get(socket) ?? '') + data.toString();
-    this.socketBuffers.set(socket, buffer);
+  /**
+   * Takes what a socket sent and answers the whole lines in it.
+   *
+   * Bytes are kept until their line is complete, as a character can be split
+   * over two pieces of data. The lines are taken out before anything waits, so
+   * data that comes in during a request cannot run that request again.
+   */
+  private handleSocketData(socket: net.Socket, data: Buffer): Promise<void> {
+    const waiting = this.socketBuffers.get(socket);
+    let rest = waiting?.length ? Buffer.concat([waiting, data]) : data;
 
     // The peer controls how much arrives before a newline. Without a ceiling a
     // peer that never sends one grows this process's heap until it dies.
-    if (buffer.length > MAX_JSON_PAYLOAD_BYTES) {
+    if (rest.length > MAX_JSON_PAYLOAD_BYTES) {
       log(
         `CLI client message buffer exceeded ${MAX_JSON_PAYLOAD_BYTES} bytes; destroying connection.`,
       );
       this.socketBuffers.delete(socket);
       socket.destroy();
-      return;
+      return Promise.resolve();
     }
 
-    let newlineIndex: number;
-    while ((newlineIndex = buffer.indexOf('\n')) !== -1) {
-      const rawLine = buffer.slice(0, newlineIndex).trim();
-      buffer = buffer.slice(newlineIndex + 1);
-      this.socketBuffers.set(socket, buffer);
+    const lines: string[] = [];
+    let newline: number;
+    while ((newline = rest.indexOf(0x0a)) !== -1) {
+      const line = rest.subarray(0, newline).toString('utf8').trim();
+      if (line) lines.push(line);
+      rest = rest.subarray(newline + 1);
+    }
+    this.socketBuffers.set(socket, rest);
 
-      if (!rawLine) continue;
+    const before = this.socketWork.get(socket) ?? Promise.resolve();
+    const work = before.then(() => this.answerLines(socket, lines));
+    this.socketWork.set(socket, work);
+    return work;
+  }
+
+  private async answerLines(
+    socket: net.Socket,
+    lines: string[],
+  ): Promise<void> {
+    for (const rawLine of lines) {
+      // Closed, or refused by an earlier line.
+      if (socket.destroyed) return;
 
       try {
         const message = JSON.parse(rawLine);
@@ -365,7 +400,7 @@ export class CliConnectorService implements vscode.Disposable {
         this.connections.add(socket);
 
         // Buffer to accumulate partial data chunks from this socket
-        this.socketBuffers.set(socket, '');
+        this.socketBuffers.set(socket, Buffer.alloc(0));
 
         socket.on('data', (data) => {
           void this.handleSocketData(socket, data);
@@ -602,6 +637,7 @@ export class CliConnectorService implements vscode.Disposable {
           result = await this.terminalApiService.exportSnapshot(
             data.id,
             data.format,
+            data.outputPath,
           );
           break;
 
@@ -1008,6 +1044,12 @@ export class CliConnectorService implements vscode.Disposable {
     if (!snapshot) {
       throw new Error(
         `Snapshot ${snapshotId} not found; there is nothing to commit.`,
+      );
+    }
+
+    if ((repository.state.indexChanges ?? []).length > 0) {
+      throw new Error(
+        'Other changes are staged and would become part of the commit. Commit or unstage them first.',
       );
     }
 
@@ -1537,7 +1579,7 @@ export class CliConnectorService implements vscode.Disposable {
     snapshotId: string,
     filePath: string,
     chunkId: string,
-  ): Promise<EnhancedCodeChunk> {
+  ): Promise<{ chunk: EnhancedCodeChunk; chunks: EnhancedCodeChunk[] }> {
     const content = await this.terminalApiService.getSnapshotFileContent(
       snapshotId,
       filePath,
@@ -1555,7 +1597,7 @@ export class CliConnectorService implements vscode.Disposable {
     if (!chunk) {
       throw new Error(`Chunk not found: ${chunkId}`);
     }
-    return chunk;
+    return { chunk, chunks };
   }
 
   /**
@@ -1574,11 +1616,15 @@ export class CliConnectorService implements vscode.Disposable {
     snapshotId: string,
     chunkId: string,
     filePath?: string,
-  ): Promise<{ filePath: string; chunk: EnhancedCodeChunk }> {
+  ): Promise<{
+    filePath: string;
+    chunk: EnhancedCodeChunk;
+    chunks: EnhancedCodeChunk[];
+  }> {
     if (filePath) {
       return {
         filePath,
-        chunk: await this.resolveChunk(snapshotId, filePath, chunkId),
+        ...(await this.resolveChunk(snapshotId, filePath, chunkId)),
       };
     }
 
@@ -1595,7 +1641,7 @@ export class CliConnectorService implements vscode.Disposable {
       try {
         return {
           filePath: candidate,
-          chunk: await this.resolveChunk(snapshotId, candidate, chunkId),
+          ...(await this.resolveChunk(snapshotId, candidate, chunkId)),
         };
       } catch {
         // This file does not contain the requested chunk; try the next one.
@@ -1668,8 +1714,8 @@ export class CliConnectorService implements vscode.Disposable {
         snapshotId,
         filePath,
       );
-      if (!content) {
-        throw new Error(`File not found: ${filePath}`);
+      if (content === null) {
+        throw new Error(`File not found, or not text: ${filePath}`);
       }
 
       // Perform enhanced chunking and analysis
@@ -1687,7 +1733,7 @@ export class CliConnectorService implements vscode.Disposable {
           chunks.reduce(
             (sum, chunk) => sum + chunk.qualityMetrics.overallScore,
             0,
-          ) / chunks.length,
+          ) / Math.max(1, chunks.length),
         complexityDistribution: this.calculateComplexityDistribution(chunks),
         securityConcerns: this.aggregateSecurityConcerns(chunks),
         designPatterns: this.aggregateDesignPatterns(chunks),
@@ -1857,6 +1903,7 @@ export class CliConnectorService implements vscode.Disposable {
   private async handleEnhancedChunkFile(data: any): Promise<any> {
     try {
       const { filePath, snapshotId, strategy = 'semantic' } = data;
+      this.requireStrategy(strategy);
 
       if (!filePath || !snapshotId) {
         throw new Error('filePath and snapshotId are required');
@@ -1867,8 +1914,8 @@ export class CliConnectorService implements vscode.Disposable {
         snapshotId,
         filePath,
       );
-      if (!content) {
-        throw new Error(`File not found: ${filePath}`);
+      if (content === null) {
+        throw new Error(`File not found, or not text: ${filePath}`);
       }
 
       // Perform enhanced chunking
@@ -1892,7 +1939,9 @@ export class CliConnectorService implements vscode.Disposable {
           enhancedMetadata: chunk.enhancedMetadata,
           qualityMetrics: chunk.qualityMetrics,
           relationships: chunk.relationships,
-          contextInfo: chunk.contextInfo,
+          ...(data.options?.includeContext === false
+            ? {}
+            : { contextInfo: chunk.contextInfo }),
         })),
         summary: {
           totalChunks: chunks.length,
@@ -1900,7 +1949,7 @@ export class CliConnectorService implements vscode.Disposable {
             chunks.reduce(
               (sum, chunk) => sum + (chunk.endLine - chunk.startLine),
               0,
-            ) / chunks.length,
+            ) / Math.max(1, chunks.length),
           semanticTypes: this.getSemanticTypeDistribution(chunks),
           qualityDistribution: this.getQualityDistribution(chunks),
         },
@@ -1927,7 +1976,10 @@ export class CliConnectorService implements vscode.Disposable {
    */
   private async handleChunkSnapshot(data: any): Promise<any> {
     try {
-      const { snapshotId, strategy = 'semantic', filePatterns } = data;
+      const { snapshotId, strategy = 'semantic' } = data;
+      const filePatterns: string[] = data.filePatterns ?? [];
+      const excludeTests = data.options?.excludeTests === true;
+      this.requireStrategy(strategy);
 
       if (!snapshotId) {
         throw new Error('snapshotId is required');
@@ -1939,14 +1991,17 @@ export class CliConnectorService implements vscode.Disposable {
       }
 
       // Get files to process
-      const filesToProcess = Object.keys(snapshot.files).filter((filePath) => {
-        if (filePatterns && filePatterns.length > 0) {
-          return filePatterns.some((pattern: string) =>
-            filePath.includes(pattern),
-          );
-        }
-        return !snapshot.files[filePath].deleted;
-      });
+      const filesToProcess = Object.keys(snapshot.files).filter(
+        (filePath) =>
+          !snapshot.files[filePath].deleted &&
+          !(excludeTests && isTestFile(filePath)) &&
+          (filePatterns.length === 0 ||
+            filePatterns.some(
+              (pattern) =>
+                filePath.includes(pattern) ||
+                filePathMatchesPattern(filePath, pattern),
+            )),
+      );
 
       const results = [];
       for (const filePath of filesToProcess) {
@@ -1955,7 +2010,8 @@ export class CliConnectorService implements vscode.Disposable {
             snapshotId,
             filePath,
           );
-          if (content) {
+          // Null for a file that is not text.
+          if (content !== null) {
             const chunks = await this.enhancedCodeChunker.chunkFileEnhanced(
               filePath,
               content,
@@ -2101,10 +2157,19 @@ export class CliConnectorService implements vscode.Disposable {
       const sortBy = data.sortBy || 'startLine';
       const sortOrder = data.sortOrder === 'desc' ? -1 : 1;
       filtered = [...filtered].sort((a, b) => {
+        if (sortBy === 'type') {
+          return (
+            a.enhancedMetadata.semanticType.localeCompare(
+              b.enhancedMetadata.semanticType,
+            ) * sortOrder
+          );
+        }
         const read = (chunk: EnhancedCodeChunk): number => {
           switch (sortBy) {
+            case 'quality':
             case 'qualityScore':
               return toRatio(chunk.qualityMetrics.overallScore);
+            case 'complexity':
             case 'complexityScore':
               return (chunk.enhancedMetadata as any).complexityScore ?? 0;
             case 'endLine':
@@ -2293,7 +2358,7 @@ export class CliConnectorService implements vscode.Disposable {
         throw new Error('chunkId and snapshotId are required');
       }
 
-      const { chunk } = await this.resolveChunkInSnapshot(
+      const { chunk, chunks } = await this.resolveChunkInSnapshot(
         snapshotId,
         chunkId,
         data.filePath,
@@ -2324,7 +2389,9 @@ export class CliConnectorService implements vscode.Disposable {
         snapshotId,
         dependencies: {
           direct,
-          ...(includeTransitive ? { transitive: [] } : {}),
+          ...(includeTransitive
+            ? { transitive: this.followDependencies(chunk, chunks, maxDepth) }
+            : {}),
         },
         dependents,
         metadata: {
@@ -2342,6 +2409,50 @@ export class CliConnectorService implements vscode.Disposable {
       };
     }
   }
+  /**
+   * What a chunk depends on through other chunks: not itself, and not what it
+   * depends on directly. A direct dependency has depth 1.
+   */
+  private followDependencies(
+    start: EnhancedCodeChunk,
+    chunks: EnhancedCodeChunk[],
+    maxDepth: number,
+  ): { chunkId: string; depth: number; via: string }[] {
+    const byId = new Map(chunks.map((chunk) => [chunk.id, chunk]));
+    const targets = (chunk: EnhancedCodeChunk): string[] =>
+      (chunk.relationships ?? [])
+        .filter((relationship) => relationship.direction !== 'incoming')
+        .map((relationship) => relationship.targetChunkId);
+
+    const found: { chunkId: string; depth: number; via: string }[] = [];
+    let level = [...new Set(targets(start))];
+    const seen = new Set([start.id, ...level]);
+    for (let depth = 2; depth <= maxDepth && level.length > 0; depth++) {
+      const next: string[] = [];
+      for (const via of level) {
+        const chunk = byId.get(via);
+        for (const chunkId of chunk ? targets(chunk) : []) {
+          if (seen.has(chunkId)) continue;
+          seen.add(chunkId);
+          next.push(chunkId);
+          found.push({ chunkId, depth, via });
+        }
+      }
+      level = next;
+    }
+    return found;
+  }
+
+  private requireStrategy(strategy: unknown): void {
+    if (!CHUNKING_STRATEGIES.includes(strategy as string)) {
+      throw new Error(
+        `Unknown strategy: ${String(strategy)}. Use ${CHUNKING_STRATEGIES.join(
+          ', ',
+        )}.`,
+      );
+    }
+  }
+
   /**
    * Handle batch analyze request with enhanced error handling and progress tracking
    */
@@ -2458,7 +2569,7 @@ export class CliConnectorService implements vscode.Disposable {
                   retryCount: 0,
                 };
 
-                if (retryFailedOperations) {
+                if (retryFailedOperations && this.isWorthRetrying(errorInfo)) {
                   failedOperations.push({ ...op, errorInfo });
                 }
 
@@ -2564,7 +2675,7 @@ export class CliConnectorService implements vscode.Disposable {
 
               results.push(errorInfo);
 
-              if (retryFailedOperations) {
+              if (retryFailedOperations && this.isWorthRetrying(errorInfo)) {
                 failedOperations.push({ ...operation, errorInfo });
               }
 
@@ -2616,8 +2727,15 @@ export class CliConnectorService implements vscode.Disposable {
 
       // Retry failed operations if requested
       if (retryFailedOperations && failedOperations.length > 0) {
-        await this.retryFailedOperations(
+        await this.retryFailed(
           failedOperations,
+          'operationId',
+          (operation) =>
+            withTimeout(
+              this.executeAnalysisOperation(operation),
+              timeout,
+              `Operation timeout after ${timeout}ms`,
+            ),
           maxRetries,
           results,
           updateProgress,
@@ -2810,7 +2928,7 @@ export class CliConnectorService implements vscode.Disposable {
                   retryCount: 0,
                 };
 
-                if (retryFailedQueries) {
+                if (retryFailedQueries && this.isWorthRetrying(errorInfo)) {
                   failedQueries.push({ ...query, errorInfo });
                 }
 
@@ -2909,7 +3027,7 @@ export class CliConnectorService implements vscode.Disposable {
 
               results.push(errorInfo);
 
-              if (retryFailedQueries) {
+              if (retryFailedQueries && this.isWorthRetrying(errorInfo)) {
                 failedQueries.push({ ...query, errorInfo });
               }
 
@@ -2961,8 +3079,15 @@ export class CliConnectorService implements vscode.Disposable {
 
       // Retry failed queries if requested
       if (retryFailedQueries && failedQueries.length > 0) {
-        await this.retryFailedQueries(
+        await this.retryFailed(
           failedQueries,
+          'queryId',
+          (query) =>
+            withTimeout(
+              this.handleEnhancedSearch(query),
+              timeout,
+              `Query timeout after ${timeout}ms`,
+            ),
           maxRetries,
           results,
           updateProgress,
@@ -3171,117 +3296,67 @@ export class CliConnectorService implements vscode.Disposable {
   }
 
   /**
-   * Retry failed operations with exponential backoff
+   * Tries failed parts of a batch again, waiting longer each time. A part that
+   * answers with a failure has failed as much as one that throws.
    */
-  private async retryFailedOperations(
-    failedOperations: any[],
+  private async retryFailed(
+    failed: any[],
+    idField: 'operationId' | 'queryId',
+    run: (item: any) => Promise<any>,
     maxRetries: number,
     results: any[],
     updateProgress: (increment?: number) => void,
   ): Promise<void> {
-    for (const failedOp of failedOperations) {
-      let retryCount = 0;
-      let success = false;
+    for (const { errorInfo, ...item } of failed) {
+      let last = errorInfo;
 
-      while (retryCount < maxRetries && !success) {
+      for (let retryCount = 1; retryCount <= maxRetries; retryCount++) {
+        const delay = Math.pow(2, retryCount - 1) * 1000;
+        await new Promise((resolve) => setTimeout(resolve, delay));
+
         try {
-          // Exponential backoff: wait 2^retryCount seconds
-          const delay = Math.pow(2, retryCount) * 1000;
-          await new Promise((resolve) => setTimeout(resolve, delay));
-
-          const result = await this.executeAnalysisOperation(failedOp);
-
-          // Update the original failed result
-          const originalIndex = results.findIndex(
-            (r) => r.operationId === failedOp.errorInfo.operationId,
-          );
-          if (originalIndex !== -1) {
-            results[originalIndex] = {
-              ...failedOp.errorInfo,
-              success: true,
-              result,
-              retryCount: retryCount + 1,
-              error: undefined,
-            };
-          }
-
-          success = true;
-          updateProgress(0); // Don't increment total, just trigger progress update
+          const result = await run(item);
+          last = {
+            ...errorInfo,
+            success: result?.success !== false,
+            result,
+            retryCount,
+            error: undefined,
+          };
         } catch (error) {
-          retryCount++;
-
-          if (retryCount >= maxRetries) {
-            // Update with final retry failure
-            const originalIndex = results.findIndex(
-              (r) => r.operationId === failedOp.errorInfo.operationId,
-            );
-            if (originalIndex !== -1) {
-              results[originalIndex].retryCount = retryCount;
-              results[
-                originalIndex
-              ].error.message += ` (failed after ${retryCount} retries)`;
-            }
-          }
+          last = {
+            ...errorInfo,
+            success: false,
+            result: undefined,
+            retryCount,
+            error: {
+              ...errorInfo.error,
+              message: `${this.describeError(
+                error,
+              )} (failed after ${retryCount} retries)`,
+              code: this.getErrorCode(error),
+              retryable: this.isRetryableError(error),
+            },
+          };
         }
+        if (last.success || !this.isWorthRetrying(last)) break;
       }
+
+      const index = results.findIndex(
+        (result) => result[idField] === errorInfo[idField],
+      );
+      if (index !== -1) results[index] = last;
+      updateProgress(0); // Don't increment total, just trigger progress update
     }
   }
 
-  /**
-   * Retry failed queries with exponential backoff
-   */
-  private async retryFailedQueries(
-    failedQueries: any[],
-    maxRetries: number,
-    results: any[],
-    updateProgress: (increment?: number) => void,
-  ): Promise<void> {
-    for (const failedQuery of failedQueries) {
-      let retryCount = 0;
-      let success = false;
-
-      while (retryCount < maxRetries && !success) {
-        try {
-          // Exponential backoff: wait 2^retryCount seconds
-          const delay = Math.pow(2, retryCount) * 1000;
-          await new Promise((resolve) => setTimeout(resolve, delay));
-
-          const result = await this.handleEnhancedSearch(failedQuery);
-
-          // Update the original failed result
-          const originalIndex = results.findIndex(
-            (r) => r.queryId === failedQuery.errorInfo.queryId,
-          );
-          if (originalIndex !== -1) {
-            results[originalIndex] = {
-              ...failedQuery.errorInfo,
-              success: true,
-              result,
-              retryCount: retryCount + 1,
-              error: undefined,
-            };
-          }
-
-          success = true;
-          updateProgress(0); // Don't increment total, just trigger progress update
-        } catch (error) {
-          retryCount++;
-
-          if (retryCount >= maxRetries) {
-            // Update with final retry failure
-            const originalIndex = results.findIndex(
-              (r) => r.queryId === failedQuery.errorInfo.queryId,
-            );
-            if (originalIndex !== -1) {
-              results[originalIndex].retryCount = retryCount;
-              results[
-                originalIndex
-              ].error.message += ` (failed after ${retryCount} retries)`;
-            }
-          }
-        }
-      }
-    }
+  /** Whether a failed part of a batch can work out when it is tried again. */
+  private isWorthRetrying(errorInfo: any): boolean {
+    const error = errorInfo.error ?? errorInfo.result?.error;
+    if (typeof error?.retryable === 'boolean') return error.retryable;
+    return this.isRetryableError(
+      typeof error === 'string' ? { message: error } : error,
+    );
   }
 
   /**

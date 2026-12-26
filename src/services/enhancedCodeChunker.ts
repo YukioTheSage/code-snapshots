@@ -25,6 +25,9 @@ import {
 // All interfaces are now imported from ../types/enhancedChunking
 
 // Enhanced CodeChunker class
+/** How long chunking may hold the extension host before others get a turn. */
+const LONGEST_WITHOUT_PAUSE_MS = 20;
+
 export class EnhancedCodeChunker extends CodeChunker {
   private chunkingStrategies: Map<string, ChunkingStrategy> = new Map();
   private relationshipAnalyzer: RelationshipAnalyzer;
@@ -153,7 +156,14 @@ export class EnhancedCodeChunker extends CodeChunker {
       chunks[0]?.enhancedMetadata.language || 'text',
     );
 
+    let lastPause = Date.now();
     for (const chunk of chunks) {
+      // Other extensions share this thread, so let them have a turn.
+      if (Date.now() - lastPause > LONGEST_WITHOUT_PAUSE_MS) {
+        await new Promise((resolve) => setImmediate(resolve));
+        lastPause = Date.now();
+      }
+
       // Combine chunk-level and file-level dependencies
       const chunkDependencies = this.extractDependencies(
         chunk.content,

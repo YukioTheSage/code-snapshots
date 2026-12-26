@@ -2,14 +2,19 @@
 //! changed, git makes the commit, and only then is the journal removed.
 //! Whatever goes wrong before that, the files, the index and the branch end up
 //! as they were.
+//!
+//! When the files already are as in the snapshot, as after a restore, the
+//! commit gets those of them that git has not committed. Other work, staged or
+//! not, stays as it is.
 
+use super::absent::{Absences, Reason};
 use super::restore::{Journal, Plan, Planner, carry_out, undo};
 use super::{Config, Kind, Skipped, Snapshot, Store};
 use crate::fs;
 use crate::git::{self, ChangeKind, STATUS_ARGS, Status, check_branch_name, git, read_head};
 use crate::path::{is_under, join};
 use crate::util::{crash_point, drop_later, name_some, warn};
-use anyhow::{Context, Error, Result, bail};
+use anyhow::{Context, Error, Result, anyhow, bail};
 use hashbrown::HashSet;
 
 /// Set for hooks that run while a snapshot is being committed.
@@ -49,43 +54,54 @@ pub fn commit(store: &mut Store, config: &Config, target: &Snapshot, wish: Wish)
     let asked_files = git(&workspace, &["ls-files", "-z"]).start();
     let before = Status::parse(&asked_status.finish()?);
     let files = asked_files.finish()?;
-    check_is_clean(&workspace, &before, &prefix, &config.location)?;
+    let dirty = check_is_clean(&workspace, &before, &prefix, &config.location).err();
 
     let tracked = files.split_terminator('\0').collect();
-    let (plan, left_out) = plan_commit(store, config, target, &tracked, wish.untracked)?;
+    let (plan, mut left_out) = plan_commit(store, config, target, &tracked, wish.untracked)?;
     let Plan {
         mut journal,
         mut skipped,
         ..
     } = plan;
-    if journal.is_empty() {
-        if left_out.is_empty() {
-            bail!(
-                "Snapshot {} matches the working tree; there is nothing to commit.",
-                target.id
-            );
-        }
-        bail!(
-            "Snapshot {} only adds files git has not tracked ({}); nothing was staged or written. Re-run with -u, --include-untracked to include them.",
-            target.id,
-            name_some(&left_out)
-        );
-    }
-    keep_for_undo(store, &journal)?;
-
     let message = wish.message.map_or_else(|| describe(target), str::to_owned);
-    journal.head = if before.commit.is_empty() {
-        "none".into()
+    let hash = if journal.is_empty() {
+        let changed = find_uncommitted(store, target, &before, &prefix, &config.location)?;
+        let mut new = find_untracked(store, target, &tracked)?;
+        if !wish.untracked {
+            left_out.append(&mut new);
+            left_out.sort_unstable();
+            left_out.dedup();
+        }
+        if changed.is_empty() && new.is_empty() {
+            return Err(nothing_to_commit(target, &left_out));
+        }
+        commit_present(
+            &workspace,
+            &before,
+            &changed,
+            &new,
+            wish.new_branch,
+            &message,
+        )?
     } else {
-        before.commit.clone()
+        if let Some(dirty) = dirty {
+            return Err(dirty);
+        }
+        keep_for_undo(store, &journal)?;
+        journal.head = if before.commit.is_empty() {
+            "none".into()
+        } else {
+            before.commit.clone()
+        };
+        carry_out(store, &mut journal)?;
+        let hash = match make_commit(&workspace, &journal, wish.new_branch, &message) {
+            Ok(hash) => hash,
+            Err(reason) => return Err(put_back(store, &journal, &before, wish.new_branch, reason)),
+        };
+        crash_point();
+        Journal::remove(store)?;
+        hash
     };
-    carry_out(store, &mut journal)?;
-    let hash = match make_commit(&workspace, &journal, wish.new_branch, &message) {
-        Ok(hash) => hash,
-        Err(reason) => return Err(put_back(store, &journal, &before, wish.new_branch, reason)),
-    };
-    crash_point();
-    Journal::remove(store)?;
 
     skipped.extend(
         left_out
@@ -99,6 +115,20 @@ pub fn commit(store: &mut Store, config: &Config, target: &Snapshot, wish: Wish)
         has_upstream: wish.new_branch.is_none() && !before.upstream.is_empty(),
         skipped,
     })
+}
+
+fn nothing_to_commit(target: &Snapshot, left_out: &[String]) -> Error {
+    if left_out.is_empty() {
+        return anyhow!(
+            "Snapshot {} matches the working tree; there is nothing to commit.",
+            target.id
+        );
+    }
+    anyhow!(
+        "Snapshot {} only adds files git has not tracked ({}); nothing was staged or written. Re-run with -u, --include-untracked to include them.",
+        target.id,
+        name_some(left_out)
+    )
 }
 
 fn describe(target: &Snapshot) -> String {
@@ -185,15 +215,8 @@ fn plan_commit(
         .filter(|path| is_new(path))
         .cloned()
         .collect();
-    if untracked && !left_out.is_empty() {
-        // git refuses files it is told to ignore. It ends with an error when
-        // there are none of those.
-        let args = ["check-ignore", "-z", "--stdin"];
-        let ignored = git(&store.workspace, &args)
-            .input(left_out.join("\0"))
-            .run();
-        let ignored = ignored.unwrap_or_default();
-        left_out = ignored.split_terminator('\0').map(str::to_owned).collect();
+    if untracked {
+        left_out = only_ignored(&store.workspace, &left_out);
     }
     for path in &left_out {
         planner.want.remove(path);
@@ -204,6 +227,124 @@ fn plan_commit(
     }
     planner.plan_writes()?;
     Ok((planner.finish()?, left_out))
+}
+
+/// git refuses files it is told to ignore.
+fn only_ignored(workspace: &str, paths: &[String]) -> Vec<String> {
+    if paths.is_empty() {
+        return Vec::new();
+    }
+    let asked = git(workspace, &["check-ignore", "-z", "--stdin"]).input(paths.join("\0"));
+    // It ends with an error when there are none.
+    let answer = asked.run().unwrap_or_default();
+    answer.split_terminator('\0').map(str::to_owned).collect()
+}
+
+/// Files of the snapshot that are there, and that git neither tracks nor ignores.
+fn find_untracked(
+    store: &Store,
+    target: &Snapshot,
+    tracked: &HashSet<&str>,
+) -> Result<Vec<String>> {
+    let files = store.flatten(&target.root)?;
+    let is_new = |path: &String| {
+        target.covers(path)
+            && !tracked.contains(path.as_str())
+            && fs::exists(&join(&store.workspace, path))
+    };
+    let mut new: Vec<_> = files.into_keys().filter(is_new).collect();
+    let ignored = only_ignored(&store.workspace, &new);
+    new.retain(|path| !ignored.contains(path));
+    new.sort_unstable();
+    Ok(new)
+}
+
+/// The files of the workspace that are as in the snapshot, but not as in the
+/// last commit.
+fn find_uncommitted(
+    store: &Store,
+    target: &Snapshot,
+    status: &Status,
+    prefix: &str,
+    location: &str,
+) -> Result<Vec<String>> {
+    let mut absences = Absences::new(store, target)?;
+    let mut found = Vec::new();
+    for change in &status.changes {
+        if change.kind == ChangeKind::Untracked {
+            continue;
+        }
+        for path in [Some(&change.path), change.from.as_ref()]
+            .into_iter()
+            .flatten()
+        {
+            let Some(path) = path.strip_prefix(prefix) else {
+                continue;
+            };
+            if is_under(path, location) {
+                continue;
+            }
+            let entry = store.find_entry(&target.root, path);
+            let is_as_saved = if entry.is_some_and(|entry| entry.kind != Kind::Dir) {
+                target.covers(path)
+            } else {
+                !fs::exists(&join(&store.workspace, path)) && absences.reason(path)? == Reason::Gone
+            };
+            if is_as_saved {
+                found.push(path.to_owned());
+            }
+        }
+    }
+    Ok(found)
+}
+
+/// Commits these files as they are now, and nothing else that is staged.
+fn commit_present(
+    workspace: &str,
+    before: &Status,
+    changed: &[String],
+    new: &[String],
+    new_branch: Option<&str>,
+    message: &str,
+) -> Result<String> {
+    let list =
+        |paths: &[String]| -> String { paths.iter().flat_map(|path| [path, "\0"]).collect() };
+    let make = || {
+        if let Some(name) = new_branch {
+            git(workspace, &["checkout", "-q", "-b", name]).run()?;
+        }
+        if !new.is_empty() {
+            let args = ["update-index", "--add", "-z", "--stdin"];
+            git(workspace, &args).input(list(new)).run()?;
+        }
+        let args = [
+            "commit",
+            "-q",
+            "-m",
+            message,
+            "--only",
+            "--pathspec-from-file=-",
+            "--pathspec-file-nul",
+        ];
+        git(workspace, &args)
+            .input(list(changed) + &list(new))
+            .env(&[(COMMITTING, "1"), ("GIT_LITERAL_PATHSPECS", "1")])
+            .run()?;
+        let hash = git(workspace, &["rev-parse", "HEAD"]).run()?;
+        anyhow::Ok(hash.trim().to_owned())
+    };
+    make().map_err(|reason| {
+        if !new.is_empty() {
+            let args = ["update-index", "--force-remove", "-z", "--stdin"];
+            let _ = git(workspace, &args).input(list(new)).run();
+        }
+        if let Some(name) = new_branch
+            && let Err(err) = drop_new_branch(workspace, before, name)
+        {
+            warn(format!("Warning: {err:#}"));
+        }
+        reason.context("Nothing was committed and the files are as they were")
+    })
 }
 
 /// git has all of these files, so they need no backup snapshot. The store

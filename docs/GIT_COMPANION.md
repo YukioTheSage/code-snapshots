@@ -110,8 +110,8 @@ Sometimes, a snapshot represents a stable state you want to formally add to your
 - If there are unsaved changes, save them before continuing. The **Take Snapshot & Restore** option captures files on disk, not unsaved editor text.
 - The extension restores your workspace files to match the snapshot.
 
-5. **Committing**: After a successful restore, the extension calls Git commit with its `all` option. This includes tracked changes, but not untracked files. Review `git status` and any staged changes before using the command.
-6. **Result**: Inspect the resulting commit before pushing. Its contents depend on the tracked and staged state of the repository, so it is not guaranteed to contain exactly the snapshot's files.
+5. **Committing**: After a successful restore, the extension commits the files of the snapshot in the project folder. What you had staged besides them stays staged and is not in the commit. Files that are new to Git are named, with a button that commits them too.
+6. **Result**: Inspect the resulting commit before pushing. Files that Git ignores are never in it. `codelapse git commit <snapshot>` does the same in a terminal. It restores the files itself, and refuses when that would touch changes you have not committed.
 
 ## Snapshots before Git operations
 
@@ -132,6 +132,12 @@ that installed them, and an update of the extension points them to its new one.
 - **A pre-existing hook is never lost.** It is stored beside the wrapper as
   `<hook>.codelapse-original`, chained first, and its exit status is honoured —
   if your hook refuses the operation, the operation stops.
+- **Nothing is saved twice.** If the last snapshot already has all files as they
+  are, the hook makes no new one.
+- **A project in a folder of a larger repository** gets its snapshots in that
+  folder. Install the hooks once in each such project.
+- **Only this repository gets the hooks.** If `core.hooksPath` names a folder
+  outside it, which other repositories may use too, the command refuses.
 - **A broken snapshot never blocks Git.** The wrapper prints one line to stderr
   (`codelapse: pre-rebase snapshot failed (git continues)`) and exits 0.
 - That means `--no-verify` and a fast-forward `pull`/`merge` produce no

@@ -611,6 +611,22 @@ describe('CliConnectorService git methods', () => {
       expect(repository.add).not.toHaveBeenCalled();
     });
 
+    it('refuses while other changes are staged', async () => {
+      const repository = createMockRepository();
+      repository.state.indexChanges = [{}];
+      installGitExtension(repository);
+
+      const response = await callApi('createGitCommitFromSnapshot', {
+        snapshotId: 'snap-1',
+        createBranch: 'side',
+      });
+
+      expect(response.error).toContain('Other changes are staged');
+      expect(repository.createBranch).not.toHaveBeenCalled();
+      expect(terminalApi.restoreSnapshot).not.toHaveBeenCalled();
+      expect(repository.commit).not.toHaveBeenCalled();
+    });
+
     it('throws a clear error when the snapshot does not exist', async () => {
       installGitExtension(createMockRepository());
       terminalApi.getSnapshot.mockResolvedValue(null);

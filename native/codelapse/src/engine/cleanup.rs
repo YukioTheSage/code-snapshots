@@ -11,6 +11,9 @@ use std::fmt;
 /// not delete more than this.
 const MOST_AT_ONCE: usize = 3;
 
+/// The tag of snapshots that a timer, a rule or a git hook made.
+const AUTOMATIC: &str = "auto";
+
 /// What the limits did to older snapshots.
 #[derive(Default)]
 pub struct Cleaned {
@@ -46,7 +49,7 @@ impl fmt::Display for TooMany {
 }
 
 impl Store {
-    /// Removes the oldest snapshots above the limits after a save, unless those
+    /// Removes old snapshots above the limits after a save, unless those
     /// are too many. Favourites stay, and so do the one that was just created and
     /// the one named protect.
     pub fn prune(&mut self, config: &Config, created: &str, protect: &str) -> Result<()> {
@@ -74,7 +77,7 @@ impl Store {
         Ok(())
     }
 
-    /// Removes the oldest snapshots until the limits are kept, however many that
+    /// Removes old snapshots until the limits are kept, however many that
     /// are. Favourites and the newest stay. The content stays until the next
     /// cleanup.
     pub fn delete_above_limits(&mut self, config: &Config) -> Result<()> {
@@ -92,14 +95,17 @@ impl Store {
         Ok(())
     }
 
-    /// What has to go, oldest first. The limit of bytes takes long to work out,
+    /// What has to go: first the snapshots that were made automatically, then
+    /// those somebody asked for, each oldest first. Otherwise a day of automatic
+    /// ones could push out everything that was saved on purpose. The limit of bytes takes long to work out,
     /// so for that it stops looking once there are more than enough.
     fn above_limits(&self, config: &Config, keep: &[&str], enough: usize) -> Result<Old> {
-        let may_go: Vec<&Snapshot> = self
+        let mut may_go: Vec<&Snapshot> = self
             .snapshots()
             .iter()
             .filter(|snapshot| !snapshot.is_favorite && !keep.contains(&snapshot.id.as_str()))
             .collect();
+        may_go.sort_by_key(|snapshot| !snapshot.tags.iter().any(|tag| tag == AUTOMATIC));
         let above = self.snapshots().len().saturating_sub(config.max_snapshots);
         let by_count = above.min(may_go.len());
         let mut count = by_count;
