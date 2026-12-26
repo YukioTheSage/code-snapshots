@@ -1,6 +1,7 @@
 //! All commands, by group. Each group has a table that says what its commands
 //! take, followed by what they do.
 
+pub mod agent;
 mod analyze;
 mod batch;
 mod chunk;
@@ -49,6 +50,12 @@ pub static GROUPS: &[Group] = &[
         "wt",
         "Git worktrees that are ready at once",
         worktree::COMMANDS,
+    ),
+    group(
+        "agent",
+        "",
+        "Steps of AI agents: save each one, and undo one alone",
+        agent::COMMANDS,
     ),
     group(
         "rules",

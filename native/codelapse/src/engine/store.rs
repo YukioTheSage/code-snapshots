@@ -9,6 +9,7 @@
 //! current              the snapshot the workspace was last moved to
 //! records              copy of all records in one file, only ever a speed-up
 //! manifest             file states seen by the last save, only ever a speed-up
+//! agents               what AI agents are doing now, see steps
 //! restore.journal      present only while a restore is under way
 //! imported             old snapshots that need not be looked at again
 //! tmp/                 unfinished work, emptied by the next writer

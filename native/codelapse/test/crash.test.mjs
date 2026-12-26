@@ -7,7 +7,7 @@
 //   CODELAPSE_CRASH_ROUNDS   random restores to stop (default 60)
 
 import assert from 'node:assert/strict';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
@@ -375,5 +375,82 @@ check('putting packs together can be stopped anywhere', (w, t) => {
   for (const [id, files] of [...states].slice(0, 3)) {
     w.restore(id);
     assert.deepEqual(w.files(), files);
+  }
+});
+
+check('an undo of a step stopped at any moment is undone or complete', (w) => {
+  const hook = (event) => {
+    const input = JSON.stringify({
+      session_id: 's',
+      cwd: w.dir,
+      hook_event_name: event,
+      tool_name: 'Bash',
+      tool_input: { command: 'make' },
+      tool_use_id: '1',
+    });
+    const { status } = spawnSync(bin, ['agent', 'hook', 'claude'], {
+      ...w.options({}),
+      input,
+    });
+    assert.equal(status, 0);
+  };
+  const lines = Array.from({ length: 20 }, (_, i) => `line ${i}\n`);
+  for (let i = 0; i < 6; i++) {
+    w.write(`edited${i}`, lines.join(''));
+    w.write(`gone/g${i}`, `gone ${i}`);
+  }
+  hook('PreToolUse');
+  for (let i = 0; i < 6; i++) {
+    w.write(`edited${i}`, lines.with(2, 'agent\n').join(''));
+    w.remove(`gone/g${i}`);
+    w.write(`new/n${i}`, `new ${i}`);
+  }
+  hook('PostToolUse');
+  const [step] = w.ok('agent', 'steps').steps;
+  // In no snapshot when the undo begins.
+  for (let i = 0; i < 6; i++) {
+    w.write(`edited${i}`, lines.with(2, 'agent\n').with(15, `u${i}\n`).join(''));
+  }
+  const before = w.files();
+  const work = (files) => files.edited3;
+  let after;
+  for (const at of [crashAt, failAt]) {
+    let undone = 0;
+    for (let n = 1; ; n++) {
+      assert.ok(n < 400);
+      const { code } = at(w, n, 'agent', 'undo', step.id);
+      w.ok('status');
+      const now = w.files();
+      if (work(now) === work(before)) {
+        assert.deepEqual(now, before, `${at.name} ${n}`);
+        undone++;
+        continue;
+      }
+      after ??= now;
+      assert.deepEqual(now, after, `${at.name} ${n}`);
+      for (let i = 0; i < 6; i++) {
+        assert.equal(w.read(`edited${i}`), lines.with(15, `u${i}\n`).join(''));
+        assert.equal(w.read(`gone/g${i}`), `gone ${i}`);
+      }
+      assert.equal(w.exists('new'), false);
+      verify(w);
+      // Back to where it began, for the next moment.
+      const last = w.ok('agent', 'steps').steps.at(-1);
+      if (last.undoes) {
+        w.ok('agent', 'undo', last.id);
+      } else {
+        // Stopped after the files were done and before the snapshot of that.
+        const { snapshots } = w.ok('snapshot', 'list');
+        w.restore(
+          snapshots.findLast((s) => s.description.startsWith('Before undoing'))
+            .id,
+        );
+      }
+      assert.deepEqual(w.files(), before);
+      if (code === 0) {
+        break;
+      }
+    }
+    assert.ok(undone > 5, `${at.name} never came at the right moment`);
   }
 });

@@ -21,8 +21,7 @@ mod undo;
 
 use journal::Change;
 pub use journal::Journal;
-use plan::look_at;
-pub use plan::{Plan, Planner};
+pub use plan::{Found, Plan, Planner, look_at};
 pub use undo::{recover, undo};
 
 use super::save::{self, Details, Source};
@@ -63,7 +62,16 @@ pub fn restore(
         store.objects.discard();
     }
     let (plan, scan) = planned?;
-    let backup_id = keep_unsaved_work(store, config, target, &plan, scan, always_back_up)?;
+    let reason = format!("Before restoring \"{}\"", target.description);
+    let backup_id = keep_unsaved_work(
+        store,
+        config,
+        reason,
+        &target.id,
+        &plan,
+        scan,
+        always_back_up,
+    )?;
     let Plan {
         mut journal,
         skipped,
@@ -161,11 +169,14 @@ fn undo_failed(store: &mut Store, journal: &Journal, reason: Error) -> Error {
     }
 }
 
-/// Content that is about to disappear must be in some snapshot first.
-fn keep_unsaved_work(
+/// Content that is about to disappear must be in some snapshot first. If it is
+/// not, this makes one with this description. The cleanup does not remove the
+/// one named protect.
+pub fn keep_unsaved_work(
     store: &mut Store,
     config: &Config,
-    target: &Snapshot,
+    description: String,
+    protect: &str,
     plan: &Plan,
     scan: Option<Scan>,
     always: bool,
@@ -174,7 +185,7 @@ fn keep_unsaved_work(
     let mut needed = always;
     if !needed && journal.replaced().any(|change| !change.saved) {
         // If a listing cannot be read, take the backup to be sure.
-        needed = store.reachable().map_or(true, |live| {
+        needed = store.restorable().map_or(true, |live| {
             let mut unsure = journal.replaced().filter(|change| !change.saved);
             unsure.any(|change| !live.contains(&change.before.hash))
         });
@@ -182,7 +193,7 @@ fn keep_unsaved_work(
     let mut backup_id = None;
     if needed {
         let details = Details {
-            description: format!("Before restoring \"{}\"", target.description),
+            description,
             tags: vec!["backup".into()],
             ..Details::default()
         };
@@ -196,7 +207,7 @@ fn keep_unsaved_work(
                 Source::Workspace(&extra)
             }
         };
-        let saved = save::back_up(store, config, details, source, &target.id);
+        let saved = save::back_up(store, config, details, source, protect);
         if saved.is_err() {
             store.objects.discard();
         }

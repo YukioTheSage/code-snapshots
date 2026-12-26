@@ -101,6 +101,7 @@ finds the name of the pattern as a word.
 | `exportSnapshot` | `utility export` | **id**, format, outputPath |
 | `exportSnapshotFile` | `files export` | **snapshotId**, **filePath**, **outputPath**, format, includeMetadata |
 | `filterSnapshots` |  | tags, favorites, startDate, endDate, searchText, files, gitBranch, limit, offset |
+| `getAgentSteps` | `agent steps` | limit, session, filePath |
 | `getAutoSnapshotRules` | `rules list` |  |
 | `getChangeCounts` |  | ids |
 | `getChunkContext` |  | Answered by VS Code |
@@ -154,6 +155,7 @@ finds the name of the pattern as a word.
 | `testAutoSnapshotRule` | `rules test` | **pattern**, samplePaths, testPath |
 | `toggleAutoSnapshotRule` | `rules toggle` | **ruleId**, enabled |
 | `toggleFavoriteStatus` | `filter favorite` | **id**, isFavorite |
+| `undoAgentStep` | `agent undo` | **id**, wholeTurn, dryRun, skipConflicts |
 | `uninstallGitHooks` | `git uninstall-hooks` |  |
 | `updateAutoSnapshotRule` | `rules update` | **ruleId**, pattern, intervalMinutes, description, tags, enabled |
 | `updateSnapshotMetadata` | `snapshot edit` | **id**, description, tags, notes, taskReference, isFavorite |

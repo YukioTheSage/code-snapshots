@@ -71,7 +71,7 @@ pub fn is_top_of_drive(folder: &str) -> bool {
 /// The nearest folder that looks like a project, or else start itself. The home
 /// folder is only the project when the command is run right in it: programs keep
 /// their settings there, and VS Code does so in a folder called .vscode.
-fn find_workspace<'a>(start: &'a str, homes: &[String]) -> &'a str {
+pub fn find_workspace<'a>(start: &'a str, homes: &[String]) -> &'a str {
     const SIGNS: [&str; 5] = [
         ".git",
         "package.json",
@@ -92,7 +92,7 @@ fn find_workspace<'a>(start: &'a str, homes: &[String]) -> &'a str {
 }
 
 /// The home folder, also as the system names it once links are followed.
-fn homes() -> Vec<String> {
+pub fn homes() -> Vec<String> {
     let home = home();
     let real = home.as_ref().and_then(|home| {
         let real = std::fs::canonicalize(home).ok()?;
@@ -101,7 +101,7 @@ fn homes() -> Vec<String> {
     home.into_iter().chain(real).collect()
 }
 
-fn is_same(a: &str, b: &str) -> bool {
+pub fn is_same(a: &str, b: &str) -> bool {
     if cfg!(windows) {
         a.trim_start_matches("//?/").eq_ignore_ascii_case(b)
     } else {

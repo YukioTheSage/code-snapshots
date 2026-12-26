@@ -21,6 +21,7 @@ Groups, each with its own --help:
   filter, f                            Find snapshots and edit their details
   git, g                               Work with git
   worktree, wt                         Git worktrees that are ready at once
+  agent                                Steps of AI agents: save each one, and undo one alone
   rules, r                             Rules for automatic snapshots
   config, cfg                          Settings
   workspace, ws                        The workspace and what is open in the editor
@@ -542,6 +543,58 @@ Options:
 Usage: codelapse worktree tidy
 
 Delete removed worktrees and make missing spares now
+```
+
+## agent
+
+### agent setup
+
+```text
+Usage: codelapse agent setup <agents>
+
+Save every step of claude, codex, copilot or cursor in this project
+```
+
+### agent remove
+
+```text
+Usage: codelapse agent remove <agents>
+
+Stop saving the steps of these agents
+```
+
+### agent steps
+
+```text
+Usage: codelapse agent steps
+
+List the steps of agents
+
+Options:
+  -l, --limit <number>       Show at most this many, newest kept (default 20)
+  --session <id>             Only steps of this session
+  --file <file>              Only steps that changed this file or folder
+```
+
+### agent undo
+
+```text
+Usage: codelapse agent undo <step>
+
+Undo one step by its ID, or the "last" one, and keep all other changes
+
+Options:
+  --turn                     Also undo the other steps for the same message of the user
+  --dry-run                  Only show what would change
+  --skip-conflicts           Leave files alone where the step cannot be told from later edits
+```
+
+### agent hook
+
+```text
+Usage: codelapse agent hook <agent>
+
+What the hooks run. It reads JSON and never stops the agent
 ```
 
 ## rules

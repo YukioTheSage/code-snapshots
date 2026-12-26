@@ -161,6 +161,69 @@ impl<'a> LineDiff<'a> {
     }
 }
 
+/// Lines of the old text, and the lines that took their place.
+struct Region {
+    old: Range<usize>,
+    new: Range<usize>,
+}
+
+impl LineDiff<'_> {
+    fn regions(&self) -> Vec<Region> {
+        let hunks = self.hunks(0).into_iter();
+        hunks
+            .map(|Hunk { old, new, .. }| Region { old, new })
+            .collect()
+    }
+}
+
+/// Puts two changes of the same text together. Nothing if both changed the same
+/// lines, or lines right next to each other, in different ways: which of them
+/// counts is not for a program to say.
+pub fn merge(base: &str, a: &str, b: &str) -> Option<String> {
+    let (a, b) = (LineDiff::new(base, a, false), LineDiff::new(base, b, false));
+    let (regions_a, regions_b) = (a.regions(), b.regions());
+    let mut from_a = regions_a.iter().peekable();
+    let mut from_b = regions_b.iter().peekable();
+    let mut lines: Vec<&Line> = Vec::new();
+    let mut at = 0;
+    loop {
+        let is_a_next = match (from_a.peek(), from_b.peek()) {
+            (None, None) => break,
+            (Some(x), Some(y)) if x.old.start <= y.old.end && y.old.start <= x.old.end => {
+                let is_same = x.old == y.old && a.new[x.new.clone()] == b.new[y.new.clone()];
+                if !is_same {
+                    return None;
+                }
+                from_b.next();
+                true
+            }
+            (Some(x), Some(y)) => x.old.start < y.old.start,
+            (x, _) => x.is_some(),
+        };
+        let (region, side) = if is_a_next {
+            (from_a.next()?, &a)
+        } else {
+            (from_b.next()?, &b)
+        };
+        lines.extend(&a.old[at..region.old.start]);
+        lines.extend(&side.new[region.new.clone()]);
+        at = region.old.end;
+    }
+    lines.extend(&a.old[at..]);
+
+    let last = lines.len().saturating_sub(1);
+    let mut out = String::with_capacity(base.len());
+    for (i, line) in lines.into_iter().enumerate() {
+        out.push_str(&line.text);
+        if !line.is_open {
+            out.push('\n');
+        } else if i != last {
+            return None;
+        }
+    }
+    Some(out)
+}
+
 /// In the layout of today's CLI.
 pub fn unified(path: &str, old: &str, new: &str) -> String {
     let diff = LineDiff::new(old, new, false);
@@ -267,6 +330,56 @@ fn shortest_path(a: &[Line], b: &[Line]) -> Option<Vec<Edit>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changes_in_different_places_are_put_together() {
+        let base = "1\n2\n3\n4\n5\n6\n7";
+        let merged = |a, b| merge(base, a, b);
+        assert_eq!(
+            merged("1\nA\n2\n3\n4\n5\n6\n7", "1\n2\n3\n4\nB\n6\n7").as_deref(),
+            Some("1\nA\n2\n3\n4\nB\n6\n7")
+        );
+        // The end without a line break counts as a change of the last line.
+        assert_eq!(
+            merged("2\n3\n4\n5\n6\n7", "1\n2\n3\n4\n5\n6\n7\n").as_deref(),
+            Some("2\n3\n4\n5\n6\n7\n")
+        );
+        assert_eq!(merged(base, base).as_deref(), Some(base));
+        let same = "1\n2\nX\n4\n5\n6\n7";
+        assert_eq!(merged(same, same).as_deref(), Some(same));
+    }
+
+    #[test]
+    fn changes_of_the_same_lines_are_not_put_together() {
+        let base = "1\n2\n3\n4\n";
+        for (a, b) in [
+            ("1\nA\n3\n4\n", "1\nB\n3\n4\n"),
+            ("1\nA\n3\n4\n", "1\n2\nB\n4\n"),
+            ("1\nA\n3\n4\n", "1\n3\n4\n"),
+            ("1\n2\n3\n4\nA\n", "1\n2\n3\n4\nB\n"),
+            ("", "1\nB\n3\n4\n"),
+        ] {
+            assert_eq!(merge(base, a, b), None, "{a:?} and {b:?}");
+            assert_eq!(merge(base, b, a), None, "{b:?} and {a:?}");
+        }
+    }
+
+    #[test]
+    fn a_merge_with_an_unchanged_side_is_the_other_side() {
+        let mut state = 7u32;
+        let mut text = |lines: usize| {
+            let mut line = || {
+                state = state.wrapping_mul(1103515245).wrapping_add(12345);
+                ["a\n", "b\n", "c\n", "\n"][(state >> 16) as usize % 4]
+            };
+            (0..lines).map(|_| line()).collect::<String>()
+        };
+        for i in 0..200 {
+            let (old, new) = (text(i % 13), text(i % 11));
+            assert_eq!(merge(&old, &new, &old).as_deref(), Some(&new[..]));
+            assert_eq!(merge(&old, &old, &new).as_deref(), Some(&new[..]));
+        }
+    }
 
     /// Follows the edits and returns what they turn old into.
     fn apply(old: &str, new: &str) -> String {

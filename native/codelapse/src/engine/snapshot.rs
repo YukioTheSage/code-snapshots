@@ -42,6 +42,34 @@ pub struct Snapshot {
     /// See legacy::OldFiles.
     #[serde(skip_serializing_if = "is_false")]
     pub misread: bool,
+    /// Set when it was made right after a step of an AI agent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub step: Option<Step>,
+}
+
+/// One thing an agent did, such as an edit or a command, and what that changed.
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+#[serde(default, rename_all = "camelCase")]
+pub struct Step {
+    pub agent: String,
+    pub session: String,
+    /// The message of the user that the agent was working on, if it says.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub turn: String,
+    pub tool: String,
+    /// Two listings with only the files that the step changed: as they were, and
+    /// as it left them. The content stays for as long as this snapshot, whatever
+    /// happens to the one before it.
+    #[serde(with = "as_hex")]
+    pub before: Hash,
+    #[serde(with = "as_hex")]
+    pub after: Hash,
+    /// Something else ran at the same time and may have made some of this.
+    #[serde(skip_serializing_if = "is_false")]
+    pub overlaps: bool,
+    /// The steps that this one took back.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub undoes: Vec<String>,
 }
 
 /// Something that is in the workspace but could not be saved. A restore never
@@ -87,6 +115,12 @@ impl Snapshot {
 
     pub fn rules(&self) -> Option<Hash> {
         (self.rules != NO_HASH).then_some(self.rules)
+    }
+
+    /// All listings that it needs.
+    pub fn roots(&self) -> impl Iterator<Item = Hash> {
+        let step = self.step.iter();
+        std::iter::once(self.root).chain(step.flat_map(|step| [step.before, step.after]))
     }
 
     pub fn is_whole(&self) -> bool {

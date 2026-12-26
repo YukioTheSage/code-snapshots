@@ -173,13 +173,47 @@ impl Store {
         self.reachable_without(|_| false)
     }
 
+    /// Every file that restoring some snapshot brings back. What only the undo of
+    /// a step needs is not among them.
+    pub fn restorable(&self) -> Result<HashSet<Hash>> {
+        let roots = self.snapshots().iter().map(|snapshot| snapshot.root);
+        Ok(self.all_under(roots, Err)?.1)
+    }
+
+    /// Stores a listing with these files alone.
+    pub fn put_files(&self, files: &FileMap) -> Hash {
+        fn put(store: &Store, files: &[(&str, &TreeEntry)]) -> Hash {
+            let mut folders: BTreeMap<&str, Vec<(&str, &TreeEntry)>> = BTreeMap::new();
+            let mut entries = Vec::new();
+            for (path, entry) in files {
+                match path.split_once('/') {
+                    Some((folder, rest)) => folders.entry(folder).or_default().push((rest, entry)),
+                    None => entries.push(TreeEntry {
+                        name: (*path).into(),
+                        ..(*entry).clone()
+                    }),
+                }
+            }
+            entries.extend(folders.iter().map(|(name, files)| TreeEntry {
+                name: (*name).into(),
+                kind: Kind::Dir,
+                hash: put(store, files),
+                size: 0,
+            }));
+            entries.sort_by(|a, b| a.name.cmp(&b.name));
+            store.objects.put_listing(&encode(&entries))
+        }
+        let files: Vec<_> = files.iter().map(|(path, file)| (&path[..], file)).collect();
+        put(self, &files)
+    }
+
     pub fn reachable_without(&self, is_gone: impl Fn(&Snapshot) -> bool) -> Result<HashSet<Hash>> {
         let snapshots = || {
             self.snapshots()
                 .iter()
                 .filter(|snapshot| !is_gone(snapshot))
         };
-        let (mut live, files) = self.all_under(snapshots().map(|snapshot| snapshot.root), Err)?;
+        let (mut live, files) = self.all_under(snapshots().flat_map(Snapshot::roots), Err)?;
         live.extend(files);
         live.extend(snapshots().filter_map(Snapshot::rules));
         Ok(live)

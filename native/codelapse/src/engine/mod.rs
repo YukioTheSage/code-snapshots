@@ -25,6 +25,7 @@ pub mod save;
 pub mod scan;
 pub mod search;
 pub mod snapshot;
+pub mod steps;
 pub mod store;
 pub mod tree;
 pub mod zip;

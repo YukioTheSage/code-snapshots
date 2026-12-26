@@ -1,6 +1,7 @@
 //! The command line. A command returns its answer, which is printed here as
 //! one line of JSON.
 
+mod agents;
 mod api;
 mod args;
 mod ask;
