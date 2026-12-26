@@ -1879,13 +1879,16 @@ export class ContextAwareChunkingStrategy implements ChunkingStrategy {
       Math.max(0, (maxDistance - distance) / maxDistance) * 0.2;
     strength += proximityBonus;
 
-    // Check for direct function calls
-    const callPattern = new RegExp(
-      `\\b${this.escapeRegex(otherNode.name)}\\s*\\(`,
-      'g',
-    );
-    const calls = (node.content.match(callPattern) || []).length;
-    strength += Math.min(0.4, calls * 0.1);
+    // Check for direct function calls. Every pair of nodes comes here, and
+    // most do not name each other, so look for the plain name first.
+    if (node.content.includes(otherNode.name)) {
+      const callPattern = new RegExp(
+        `\\b${this.escapeRegex(otherNode.name)}\\s*\\(`,
+        'g',
+      );
+      const calls = (node.content.match(callPattern) || []).length;
+      strength += Math.min(0.4, calls * 0.1);
+    }
 
     return Math.min(1.0, strength);
   }
@@ -1897,11 +1900,12 @@ export class ContextAwareChunkingStrategy implements ChunkingStrategy {
     language: string,
   ): DependencyType {
     // Check for function calls
-    const callPattern = new RegExp(
-      `\\b${this.escapeRegex(otherNode.name)}\\s*\\(`,
-      'g',
-    );
-    if (callPattern.test(node.content)) {
+    if (
+      node.content.includes(otherNode.name) &&
+      new RegExp(`\\b${this.escapeRegex(otherNode.name)}\\s*\\(`).test(
+        node.content,
+      )
+    ) {
       return 'calls';
     }
 

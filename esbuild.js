@@ -3,29 +3,69 @@ const esbuild = require('esbuild');
 const production = process.argv.includes('--production');
 const watch = process.argv.includes('--watch');
 
+/**
+ * Libraries that only a dynamic import() loads. Each gets a file of its own, so
+ * that VS Code does not have to read them all to start the extension.
+ */
+const LATER = {
+  'java-parser': 'java-parser',
+};
+
 async function main() {
-  const ctx = await esbuild.context({
-    entryPoints: ['src/extension.ts'],
+  const shared = {
     bundle: true,
-    format: 'cjs',
     minify: production,
     sourcemap: !production,
     sourcesContent: false,
-    platform: 'node',
-    outfile: 'dist/extension.js',
-    external: ['vscode'],
     logLevel: 'warning',
-    plugins: [
-      esbuildProblemMatcherPlugin
-    ]
-  });
-  if (watch) {
-    await ctx.watch();
-  } else {
-    await ctx.rebuild();
-    await ctx.dispose();
+  };
+  const contexts = await Promise.all([
+    esbuild.context({
+      ...shared,
+      entryPoints: { extension: 'src/extension.ts', ...LATER },
+      format: 'cjs',
+      platform: 'node',
+      outdir: 'dist',
+      // import() becomes require(), which finds the names a library exports.
+      supported: { 'dynamic-import': false },
+      external: ['vscode'],
+      plugins: [ownFilePlugin, esbuildProblemMatcherPlugin]
+    }),
+    // The pages run in a browser, not in Node.
+    esbuild.context({
+      ...shared,
+      entryPoints: ['src/panel/main.ts', 'src/panel/search.ts'],
+      format: 'iife',
+      platform: 'browser',
+      outdir: 'dist/panel',
+      loader: { '.ttf': 'file' },
+      assetNames: '[name]',
+      plugins: [esbuildProblemMatcherPlugin]
+    })
+  ]);
+  for (const context of contexts) {
+    if (watch) {
+      await context.watch();
+    } else {
+      await context.rebuild();
+      await context.dispose();
+    }
   }
 }
+
+/** @type {import('esbuild').Plugin} */
+const ownFilePlugin = {
+  name: 'own-file',
+
+  setup(build) {
+    build.onResolve({ filter: /./ }, ({ path, kind }) => {
+      const file = Object.keys(LATER).find((name) => LATER[name] === path);
+      return file && kind === 'dynamic-import'
+        ? { path: `./${file}.js`, external: true }
+        : undefined;
+    });
+  }
+};
 
 /**
  * @type {import('esbuild').Plugin}

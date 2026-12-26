@@ -9,6 +9,7 @@ function buildNotifier(options: {
   intervalMinutes: number;
   lastFiredAt: number;
   takeSnapshot: jest.Mock;
+  enabled?: boolean;
 }) {
   const state = new Map<string, unknown>();
   if (options.lastFiredAt > 0) {
@@ -32,18 +33,22 @@ function buildNotifier(options: {
     getSnapshots: () => [],
     getWorkspaceRoot: () => '/ws',
     takeSnapshot: options.takeSnapshot,
+    ask: async () => ({ matches: ['src/a.ts'] }),
     onDidChangeSnapshots: () => ({ dispose: jest.fn() }),
   } as never;
 
   (vscode.workspace.getConfiguration as jest.Mock).mockReturnValue({
     get: (key: string, fallback?: unknown) =>
       key === 'autoSnapshot.rules'
-        ? [{ pattern: 'src/**', intervalMinutes: options.intervalMinutes }]
+        ? [
+            {
+              pattern: 'src/**',
+              intervalMinutes: options.intervalMinutes,
+              enabled: options.enabled,
+            },
+          ]
         : fallback,
   });
-  (vscode.workspace as unknown as { findFiles: jest.Mock }).findFiles = jest
-    .fn()
-    .mockResolvedValue([vscode.Uri.file('/ws/src/a.ts')]);
 
   const notifier = new ChangeNotifier(context, snapshotManager);
   return { notifier, state };
@@ -182,6 +187,27 @@ describe('ChangeNotifier rule scheduling', () => {
     // The guard must clear, or one slow pass would stop every later one.
     expect(internals(notifier).rulesCheckInFlight).toBe(false);
 
+    notifier.dispose();
+  });
+});
+
+describe('a rule that is switched off', () => {
+  it.each([
+    [false, 0],
+    [true, 1],
+    [undefined, 1],
+  ])('with enabled %s takes %i snapshots', async (enabled, times) => {
+    const takeSnapshot = jest.fn().mockResolvedValue({ created: true });
+    const { notifier } = buildNotifier({
+      intervalMinutes: 1,
+      lastFiredAt: Date.now() - 3_600_000,
+      takeSnapshot,
+      enabled,
+    });
+
+    await internals(notifier).checkRuleBasedAutoSnapshot(savedDocument());
+
+    expect(takeSnapshot).toHaveBeenCalledTimes(times);
     notifier.dispose();
   });
 });

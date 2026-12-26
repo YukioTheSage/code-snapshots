@@ -1,0 +1,262 @@
+/* Colors only come from the theme, so the pages fit dark, light and
+   high contrast ones. */
+
+:root {
+  --quiet: var(--vscode-descriptionForeground);
+  --line: var(
+    --vscode-tree-inactiveIndentGuidesStroke,
+    var(--vscode-panel-border)
+  );
+  --edge: var(--vscode-contrastBorder, transparent);
+  --back: var(--vscode-sideBar-background);
+  --hover: var(--vscode-list-hoverBackground);
+  --here: var(--vscode-charts-blue);
+  --added: var(--vscode-gitDecoration-addedResourceForeground);
+  --modified: var(--vscode-gitDecoration-modifiedResourceForeground);
+  --deleted: var(--vscode-gitDecoration-deletedResourceForeground);
+  --side: 12px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  height: 100%;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  color: var(--vscode-sideBar-foreground, var(--vscode-foreground));
+  background: var(--back);
+  font: var(--vscode-font-weight) var(--vscode-font-size) / 1.4
+    var(--vscode-font-family);
+  cursor: default;
+  user-select: none;
+}
+
+:focus-visible {
+  outline: 1px solid var(--vscode-focusBorder);
+  outline-offset: -1px;
+}
+
+.codicon[class*='codicon-'] {
+  flex: none;
+  font-size: 16px;
+}
+
+.quiet {
+  color: var(--quiet);
+}
+
+.spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* ---- Buttons and fields ---- */
+
+button {
+  font: inherit;
+  cursor: pointer;
+}
+
+.icon-button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  color: var(--vscode-icon-foreground);
+  background: none;
+  border: 1px solid transparent;
+  border-radius: 5px;
+}
+
+.icon-button:hover {
+  background: var(--vscode-toolbar-hoverBackground);
+}
+
+.icon-button[aria-pressed='true'] {
+  color: var(--vscode-inputOption-activeForeground);
+  background: var(--vscode-inputOption-activeBackground);
+  border-color: var(--vscode-inputOption-activeBorder);
+}
+
+.primary {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  min-height: 28px;
+  padding: 3px 10px;
+  color: var(--vscode-button-foreground);
+  background: var(--vscode-button-background);
+  border: 1px solid var(--vscode-button-border, transparent);
+  border-radius: 4px;
+}
+
+.primary:hover {
+  background: var(--vscode-button-hoverBackground);
+}
+
+.primary:focus-visible {
+  outline-offset: 2px;
+}
+
+.primary:disabled {
+  opacity: 0.7;
+  cursor: default;
+}
+
+.primary.secondary {
+  color: var(--vscode-button-secondaryForeground);
+  background: var(--vscode-button-secondaryBackground);
+}
+
+.primary.secondary:hover {
+  background: var(--vscode-button-secondaryHoverBackground);
+}
+
+.link {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  padding: 0;
+  color: var(--vscode-textLink-foreground);
+  background: none;
+  border: none;
+}
+
+.link:hover {
+  color: var(--vscode-textLink-activeForeground);
+  text-decoration: underline;
+}
+
+.field {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  padding: 2px 3px 2px 0;
+  background: var(--vscode-input-background);
+  border: 1px solid var(--vscode-input-border, var(--edge));
+  border-radius: 4px;
+}
+
+.field:focus-within {
+  border-color: var(--vscode-focusBorder);
+}
+
+.field > .codicon {
+  margin-left: 6px;
+  color: var(--quiet);
+}
+
+.field input {
+  flex: 1;
+  min-width: 0;
+  height: 24px;
+  padding: 0 4px 0 8px;
+  color: var(--vscode-input-foreground);
+  font: inherit;
+  background: none;
+  border: none;
+  outline: none;
+}
+
+.field input::placeholder {
+  color: var(--vscode-input-placeholderForeground);
+}
+
+/* ---- Small parts ---- */
+
+.pill {
+  display: inline-flex;
+  flex: none;
+  gap: 3px;
+  align-items: center;
+  max-width: 100%;
+  padding: 0 6px;
+  overflow: hidden;
+  color: var(--quiet);
+  font-size: 0.85em;
+  line-height: 16px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  background: color-mix(in srgb, currentColor 14%, transparent);
+  border: 1px solid var(--edge);
+  border-radius: 8px;
+}
+
+.pill .codicon[class*='codicon-'] {
+  font-size: 11px;
+}
+
+/* ---- Nothing to show ---- */
+
+.welcome {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  align-items: center;
+  padding: 20px 20px;
+  text-align: center;
+}
+
+.welcome p,
+.welcome h2 {
+  max-width: 34ch;
+  margin: 0;
+  color: var(--quiet);
+  text-wrap: balance;
+}
+
+.welcome h2 {
+  color: inherit;
+  font-weight: 600;
+  font-size: 1.15em;
+}
+
+.welcome .primary {
+  max-width: 260px;
+}
+
+.codicon.big[class*='codicon-'] {
+  color: var(--quiet);
+  font-size: 32px;
+}
+
+.codicon.spin {
+  animation: spin 1.2s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .codicon.spin {
+    animation: none;
+  }
+}
+
+.vscode-reduce-motion .codicon.spin {
+  animation: none;
+}

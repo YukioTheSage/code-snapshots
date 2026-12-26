@@ -19,7 +19,7 @@ import * as vscode from "vscode";
  * Values are read twice: through `api.getSnapshots()` and from the snapshot's
  * own payload on disk. The API read alone is weak -- `getSnapshots()` returns
  * the live in-memory objects, so a mutator that only touched memory would look
- * correct there. The on-disk payload (`<store>/<id>/snapshot.json`, written by
+ * correct there. The on-disk payload (`<store>/store/snapshots/<id>.json`, written by
  * `saveSnapshotData`) is what the next session loads, so it is the honest
  * "survived the write" check.
  */
@@ -52,9 +52,9 @@ async function snapshotFromApi(api: any, id: string): Promise<any> {
   return found;
 }
 
-/** The snapshot as the next session reads it: `<store>/<id>/snapshot.json`. */
+/** The snapshot as the next session reads it: `<store>/store/snapshots/<id>.json`. */
 function snapshotOnDisk(id: string): any {
-  const file = path.join(STORE_DIR, id, "snapshot.json");
+  const file = path.join(STORE_DIR, "store", "snapshots", `${id}.json`);
   assert.ok(
     fs.existsSync(file),
     `no persisted payload for ${id}; expected ${file}`,
@@ -119,7 +119,7 @@ suite("snapshot metadata", function () {
     assert.strictEqual(
       snapshotOnDisk(id).isFavorite,
       true,
-      "favorite=true not persisted to snapshot.json",
+      "favorite=true not persisted",
     );
 
     // To keep the tree unfiltered for any later suite, and to prove the update
@@ -137,7 +137,7 @@ suite("snapshot metadata", function () {
     assert.strictEqual(
       snapshotOnDisk(id).isFavorite,
       false,
-      "favorite=false not persisted to snapshot.json",
+      "favorite=false not persisted",
     );
   });
 
@@ -149,12 +149,12 @@ suite("snapshot metadata", function () {
       "precondition: a freshly taken snapshot should carry no tags",
     );
     assert.strictEqual(
-      fresh.notes,
+      fresh.notes ?? "",
       "",
       "precondition: a freshly taken snapshot should carry no notes",
     );
     assert.strictEqual(
-      fresh.taskReference,
+      fresh.taskReference ?? "",
       "",
       "precondition: a freshly taken snapshot should carry no task reference",
     );
@@ -178,17 +178,17 @@ suite("snapshot metadata", function () {
     assert.deepStrictEqual(
       persisted.tags,
       ["red", "blue"],
-      "tags not persisted to snapshot.json",
+      "tags not persisted",
     );
     assert.strictEqual(
       persisted.notes,
       "note text",
-      "notes not persisted to snapshot.json",
+      "notes not persisted",
     );
     assert.strictEqual(
       persisted.taskReference,
       "task-42",
-      "taskReference not persisted to snapshot.json",
+      "taskReference not persisted",
     );
 
     // Re-set every field to a different value. The block above passes for a
@@ -213,17 +213,17 @@ suite("snapshot metadata", function () {
     assert.deepStrictEqual(
       changedOnDisk.tags,
       ["green"],
-      "re-set tags not persisted to snapshot.json",
+      "re-set tags not persisted",
     );
     assert.strictEqual(
       changedOnDisk.notes,
       "second note",
-      "re-set notes not persisted to snapshot.json",
+      "re-set notes not persisted",
     );
     assert.strictEqual(
       changedOnDisk.taskReference,
       "task-99",
-      "re-set taskReference not persisted to snapshot.json",
+      "re-set taskReference not persisted",
     );
   });
 

@@ -402,22 +402,15 @@ suite("auto snapshots", function () {
         created.selectedFiles,
       )} for pattern ${rule.pattern}`,
     );
-    const entry = created.files[RULE_SIGNAL_REL];
+    const content: string | null =
+      await api.testHooks.snapshotManager.getSnapshotFileContentPublic(
+        created.id,
+        RULE_SIGNAL_REL,
+      );
     assert.ok(
-      entry,
-      `the matched file is missing from the snapshot; recorded keys: ${JSON.stringify(
-        Object.keys(created.files),
-      )}`,
-    );
-    assert.strictEqual(
-      typeof entry.content,
-      "string",
-      `the matched file's content was not recorded: ${JSON.stringify(entry)}`,
-    );
-    assert.ok(
-      entry.content.includes(marker),
+      content?.includes(marker),
       `the recorded content is not the file this test saved: ${JSON.stringify(
-        entry.content,
+        content,
       )}`,
     );
 

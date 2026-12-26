@@ -18,7 +18,7 @@ export class SnapshotContentProvider
 
   /**
    * Provides the content for a snapshot file URI.
-   * The URI format is expected to be: snapshot-diff://<snapshotId>/<relativePath>?nonce=<random>
+   * The URI format is expected to be: snapshot-diff://<snapshotId>/<relativePath>
    * @param uri The virtual document URI.
    * @returns The file content as a string, or an empty string if not found/error.
    */
@@ -28,10 +28,8 @@ export class SnapshotContentProvider
     );
 
     const snapshotId = uri.authority; // <snapshotId>
-    // Need to handle potential leading '/' in path if authority is empty
-    const relativePath = uri.path.startsWith('/')
-      ? uri.path.substring(1)
-      : uri.path; // <relativePath>
+    const relativePath =
+      new URLSearchParams(uri.query).get('file') ?? uri.path.replace(/^\//, '');
 
     if (!snapshotId || !relativePath) {
       log(
@@ -46,15 +44,10 @@ export class SnapshotContentProvider
     );
 
     try {
-      // Check if the query parameter 'forIndexing' is present
-      const queryParams = new URLSearchParams(uri.query);
-      const forIndexing = queryParams.has('forIndexing');
-
       // Use the public method from SnapshotManager to get the file content
       const content = await this.snapshotManager.getSnapshotFileContentPublic(
         snapshotId,
         relativePath,
-        forIndexing, // Pass the forIndexing flag
       );
 
       if (content === null) {
@@ -80,31 +73,18 @@ export class SnapshotContentProvider
   }
 
   /**
-   * Utility method to create a URI for the content provider.
-   * Includes a nonce to ensure VS Code treats it as unique content each time.
-   * @param snapshotId The snapshot ID
-   * @param relativePath The relative path within the snapshot
-   * @param forIndexing If true, indicates this URI is for indexing purposes and shouldn't be
-   * displayed in the editor tabs
+   * The address of a file in a snapshot. It is the same each time, because a
+   * snapshot never changes, so opening it twice shows the same tab. The path is
+   * the one in the project, or VS Code says that the file was renamed.
    */
-  static getUri(
-    snapshotId: string,
-    relativePath: string,
-    forIndexing = false,
-  ): vscode.Uri {
-    const nonce = Date.now(); // Simple nonce
-    // Ensure the path doesn't start with / after authority
-    const pathPart = relativePath.startsWith('/')
-      ? relativePath
-      : `/${relativePath}`;
-
-    // Add forIndexing parameter to URI query if needed
-    const queryParams = `nonce=${nonce}${
-      forIndexing ? '&forIndexing=true' : ''
-    }`;
-
-    return vscode.Uri.parse(
-      `snapshot-diff://${snapshotId}${pathPart}?${queryParams}`,
+  static getUri(snapshotId: string, relativePath: string): vscode.Uri {
+    const root = vscode.workspace.workspaceFolders?.[0]?.uri;
+    return vscode.Uri.joinPath(root ?? vscode.Uri.file('/'), relativePath).with(
+      {
+        scheme: 'snapshot-diff',
+        authority: snapshotId,
+        query: new URLSearchParams({ file: relativePath }).toString(),
+      },
     );
   }
 }

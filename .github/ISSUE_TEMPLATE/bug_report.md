@@ -1,100 +1,36 @@
 ---
-name: Bug Report
-about: Create a report to help us improve CodeLapse
-title: '[BUG] '
-labels: ['bug', 'needs-triage']
+name: Bug report
+about: Something does not work as it should
+title: ''
+labels: ['bug']
 assignees: ''
 ---
 
-## 🐛 Bug Description
+<!-- Did you lose files? Copy the folder .snapshots to a safe place before you try anything else. -->
 
-A clear and concise description of what the bug is.
+**What happened, and what did you expect?**
 
-## 🔄 Steps to Reproduce
+**Steps to repeat it**
 
-1. Go to '...'
-2. Click on '...'
-3. Execute command '...'
-4. See error
+1.
+2.
+3.
 
-## ✅ Expected Behavior
+**Versions**
 
-A clear and concise description of what you expected to happen.
+- CodeLapse (extension, or `codelapse --version`):
+- VS Code:
+- System, such as Windows 11 x64:
 
-## ❌ Actual Behavior
+**Log**
 
-A clear and concise description of what actually happened.
+<!-- From "CodeLapse: Show Logs", or the answer of `codelapse diagnostics run`. Remove names and paths you
+do not want to share. -->
 
-## 📸 Screenshots
+```text
 
-If applicable, add screenshots to help explain your problem.
-
-## 🖥️ Environment
-
-**Extension Information:**
-- CodeLapse Version: [e.g. 0.9.6]
-- Installation Source: [VS Code Marketplace / Manual Install]
-
-**VS Code Information:**
-- VS Code Version: [e.g. 1.85.0]
-- Operating System: [e.g. Windows 11, macOS 13.0, Ubuntu 22.04]
-- Architecture: [e.g. x64, arm64]
-
-**Workspace Information:**
-- Workspace Type: [Single folder / Multi-root / No workspace]
-- Git Repository: [Yes / No]
-- Approximate Project Size: [Small (<100 files) / Medium (100-1000 files) / Large (>1000 files)]
-
-## 📋 Configuration
-
-**CodeLapse Settings:**
-```json
-// Paste relevant settings from VS Code settings.json
-// You can find these by searching for "vscode-snapshots" in settings
 ```
 
-**Auto-Snapshot Rules:**
-```json
-// If using auto-snapshot rules, paste them here
-```
+**Anything else**
 
-## 📊 Logs and Diagnostics
-
-**Extension Logs:**
-```
-// Run "Snapshots: Show Extension Logs" command and paste relevant logs here
-// Please remove any sensitive information like file paths or content
-```
-
-**Diagnostic Information:**
-```
-// Run "Snapshots: Run Diagnostics" command and paste the output here
-```
-
-## 🔍 Additional Context
-
-**Related Issues:**
-- Link any related issues or discussions
-
-**Workarounds:**
-- Describe any workarounds you've found
-
-**Impact:**
-- [ ] Blocks normal usage
-- [ ] Causes data loss
-- [ ] Performance issue
-- [ ] Minor inconvenience
-
-**Frequency:**
-- [ ] Always happens
-- [ ] Happens frequently
-- [ ] Happens occasionally
-- [ ] Happened once
-
-## ✅ Checklist
-
-- [ ] I have searched for existing issues before creating this one
-- [ ] I have provided all the requested information
-- [ ] I have removed any sensitive information from logs and screenshots
-- [ ] I can reproduce this issue consistently
-- [ ] I have tested with the latest version of CodeLapse
+<!-- Settings you changed, the size of the project, pictures, whether it happens every time. -->

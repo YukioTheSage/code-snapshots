@@ -1,417 +1,1280 @@
-# CodeLapse CLI Help
+# CodeLapse commands
 
-> **Driving this from an AI agent or a script?** Read [AI_GUIDE.md](AI_GUIDE.md)
-> first: it states the output-flag and exit-status contract and how to use these
-> commands safely. This file is the command surface; the mode matrix is in
-> [API.md](API.md#mode-availability), summarised under Command Groups below.
+<!-- Written by docs.mjs from the program itself. Do not edit. -->
 
-CodeLapse CLI is a comprehensive command-line interface for managing code snapshots. It can run independently in **Standalone Mode** or connect to the CodeLapse VSCode extension for enhanced features.
+This is what `codelapse --help` and `codelapse <command> --help` print. The
+[CLI Guide](README.md) explains how to use them.
 
-## Quick Start
+```text
+Usage: codelapse <command> [options]
 
-```bash
-# Check connection to VSCode extension
-codelapse status
+Commands:
+  status                               Show the workspace and its snapshots
+  api [method]                         Call one method of the API with JSON
+  batch <file>                         Run a list of API calls from a JSON file
+  serve                                Answer API calls on standard input, one JSON object a line
+  watch                                Print a line whenever snapshots are added or removed
 
-# Create a snapshot
-codelapse snapshot create "My first snapshot"
+Groups, each with its own --help:
+  snapshot, snap                       Save, restore, compare and manage snapshots
+  files                                Look at, compare, restore and export single files
+  filter, f                            Find snapshots and edit their details
+  git, g                               Work with git
+  worktree, wt                         Git worktrees that are ready at once
+  copy                                 Copies of the project in which agents work at the same time, merged when done
+  agent                                Steps of AI agents: save each one, and undo one alone
+  rules, r                             Rules for automatic snapshots
+  config, cfg                          Settings
+  workspace, ws                        The workspace and what is open in the editor
+  utility, util                        Check or export a snapshot
+  diagnostics, diag                    Health checks and logs
+  store                                The folder all snapshots are kept in
+  search                               Search in snapshots
+  search-enhanced, se                  Search in snapshots, with more detail
+  analyze, an                          Analyse code (needs VS Code)
+  chunk, ch                            Split code into parts (needs VS Code)
 
-# List all snapshots
-codelapse snapshot list
-
-# Search snapshots
-codelapse search query "authentication function"
-
-# Get help for any command
-codelapse <command> --help
+Options for every command:
+  --json                     Print JSON (this is also the default)
+  --silent                   Print nothing; only the exit code tells the result
+  --verbose                  Print how long the command took
+  --timeout <ms>             How long to wait for another CodeLapse command
+  -h, --help                 Show help
+  -V, --version              Show the version
 ```
 
-## Global Options
+## status
 
-- `--json` - Output in JSON format (AI-friendly)
-- `--silent` - Silent mode - no spinners, banners or progress output. It
-  suppresses the JSON envelope as well: `--json --silent` prints no JSON
-  payload for every command routed through the shared result printer (verified
-  for `snapshot list`, `snapshot create` and `config get`). The suppression
-  is not absolute. `status` and `snapshot show <id>` print their JSON directly
-  on their success paths and `api <method>` always does; on failure the first
-  two route through the shared printer and go quiet. `watch` and
-  `diagnostics logs --follow` stream, so their events reach stdout whatever
-  `--silent` says. The `uncaughtException` and top-level fatal handlers print
-  their JSON error even under `--silent`. Storage notices go to stderr like the
-  other diagnostics; they are described under JSON Output Format.
+```text
+Usage: codelapse status
 
-  **In automation, use `--json` alone.** Progress, warnings and the storage
-  layer's notices go to stderr, so stdout carries the payload and nothing else.
-  The exit code tells you
-  whether the payload said `success: true`. Reach for `--silent` only when
-  nobody reads the output and the exit code is the whole result. `--silent` is
-  **not** a way to skip a confirmation prompt: a prompt is skipped only by the
-  flag that command's own `--help` documents as skipping it, which not every
-  command has. Do not carry a flag from one command to another - `--force` on
-  `snapshot delete` means "delete even when a later snapshot cannot be
-  rebuilt", not "skip the prompt"; `-f, --force` on `git delete-branch` is a
-  git force-delete, and `search index --force` re-indexes.
-- `--verbose` - Verbose output for debugging, including which mode was selected
-- `--timeout <ms>` - Connection timeout in milliseconds (default: 5000)
-
-> **Exit status mirrors the payload.** The process exits 0 when the JSON
-> payload's top-level `success` is `true` and 1 when it is `false`, for every
-> command including `api` and `batch`.
-
-> There is **no** global `--mode`. Mode selection is automatic: standalone
-> first, then IPC if the extension is running. The flag cannot be added under
-> that name because it would shadow the `-m, --mode` that `search query` and
-> `search-enhanced query` use for search strategy; a future selector would need
-> a non-colliding name such as `--client-mode`.
-
-## Command Groups
-
-> **Which groups need the extension running.** Commands are served by the
-> CodeLapse extension over IPC. With no extension running the CLI falls back to
-> **standalone mode**, which implements snapshot operations (create, list with
-> `--tags`/`--favorites`/`--limit`/`--since`, show, restore, delete, compare,
-> navigate), config, file-level operations, `filter`, `rules`, `diagnostics`
-> (except `diagnostics logs --follow`), `workspace info`, and the `git`
-> operations that need only a repository —
-> against `.snapshots/` directly.
-> It does *not* implement `workspace state` / `workspace files`,
-> `utility validate` / `utility export`, the `search` commands, `analyze`, or
-> `chunk`. Those fail with
-> `Method <name> is not available in standalone mode and no CodeLapse extension
-> answered over IPC (<connection error>). Start VS Code with the CodeLapse
-> extension enabled, or use one of: <methods>`
-> rather than returning anything invented. `diagnostics logs --follow` is the
-> exception that needs the extension inside an otherwise standalone group: it
-> fails with "Streaming logs requires the CodeLapse extension over IPC;
-> standalone mode has no log source." rather than the `Method <name>` message.
-> Start VS Code with the extension active to use them.
->
-> `git info`, `git branches` and the git write operations need a runnable
-> `git` executable; when it cannot be run the command fails with
-> "git is not available" and exits 1 instead of printing empty fields.
->
-> Snapshot ids may be abbreviated to any unique prefix or fragment, so
-> `snapshot show 1789120661991` works for
-> `snapshot-1789120661991-fe3a3996`. An ambiguous abbreviation is refused with
-> the list of candidates.
-
-### Connection & Status
-- `codelapse status` - Check connection to CodeLapse extension
-
-### Snapshot Management
-- `codelapse snapshot create [description]` - Create a new snapshot
-- `codelapse snapshot list` - List all snapshots
-- `codelapse snapshot show <id>` - Show snapshot details
-- `codelapse snapshot restore <id>` - Restore a snapshot
-- `codelapse snapshot delete <id>` - Delete a snapshot
-- `codelapse snapshot compare <id1> <id2>` - Compare two snapshots
-- `codelapse snapshot navigate <direction>` - Navigate to previous/next snapshot
-
-### Search & Analysis
-- `codelapse search query <query>` - Semantic search across snapshots
-- `codelapse search behavioral <description>` - Search by behavioral description
-- `codelapse search pattern <pattern-type>` - Search for design patterns
-- `codelapse search index [--all] [--snapshots <ids>] [--force] [--purge]` - Index snapshots for search. With no flags every snapshot that is not already indexed is indexed; `--snapshots` names specific ones; `--force` re-indexes snapshots already recorded as indexed; `--purge` deletes each snapshot's vectors before indexing it so a re-index replaces the old chunk ids instead of mixing with them. The index path purges a snapshot's vectors before upserting unconditionally, so `--purge` is accepted and kept for compatibility but is a no-op.
-- `codelapse analyze chunk <chunk-id>` - Analyze a specific code chunk ⚠️ **placeholder data** (see below)
-- `codelapse analyze file <file-path>` - Analyze a complete file (derived from the snapshot's real content)
-- `codelapse analyze quality <target>` - Analyze code quality metrics ⚠️ **placeholder data**
-
-### Git Integration
-- `codelapse git commit <snapshot-id>` - Create Git commit from snapshot
-- `codelapse git auto-commit <operation>` - Auto-snapshot before Git operations
-- `codelapse git info` - Get Git repository information
-- `codelapse git compare <snapshot-id> <commit-hash>` - Compare a snapshot with a Git commit
-
-### Auto-Snapshot Rules
-- `codelapse rules list` - List auto-snapshot rules
-- `codelapse rules add <pattern> <interval>` - Add auto-snapshot rule
-- `codelapse rules update <rule-id>` - Update auto-snapshot rule
-- `codelapse rules remove <rule-id>` - Remove auto-snapshot rule
-- `codelapse rules toggle <rule-id>` - Toggle rule enabled/disabled
-- `codelapse rules test <pattern>` - Test rule pattern
-
-### Filtering & Favorites
-- `codelapse filter favorites` - Show favorite snapshots
-- `codelapse filter tags <tags>` - Filter by all listed tags
-- `codelapse filter date <range>` - Filter by date range
-- `codelapse filter file <file-path>` - Filter by file path
-- `codelapse filter favorite <snapshot-id>` - Toggle favorite status
-- `codelapse filter edit-tags <snapshot-id> <tags>` - Edit snapshot tags
-- `codelapse filter edit-notes <snapshot-id> <notes>` - Edit snapshot notes
-
-### Configuration
-- `codelapse config get [key]` - Get configuration value(s)
-- `codelapse config set <key> <value>` - Set configuration value
-- `codelapse config reset [key]` - Reset configuration to defaults
-- `codelapse config list` - List available configuration keys
-- `codelapse config validate` - Validate current configuration
-- `codelapse config export <file>` - Export configuration
-- `codelapse config import <file>` - Import configuration
-
-### Diagnostics & Logging
-- `codelapse diagnostics run` - Run comprehensive diagnostics
-- `codelapse diagnostics system` - Show system information
-- `codelapse diagnostics logs` - Show extension logs
-- `codelapse diagnostics health` - Run health check
-- `codelapse diagnostics performance` - Show performance metrics
-
-### File Operations
-- `codelapse files list <snapshot-id>` - List files in snapshot
-- `codelapse files show <snapshot-id> <file-path>` - Show file content
-- `codelapse files compare <id1> <id2> <file-path>` - Compare file between snapshots
-- `codelapse files restore <snapshot-id> <file-path>` - Restore file from snapshot
-- `codelapse files history <file-path>` - Show file history across snapshots
-- `codelapse files export <snapshot-id> <file-path> <output>` - Export file
-
-### Code Chunking
-- `codelapse chunk file <file-path>` - Chunk a file with the enhanced strategies (real data)
-- `codelapse chunk snapshot <snapshot-id>` - Chunk every file in a snapshot (real data)
-- `codelapse chunk list <snapshot-id>` - List chunks in a snapshot ⚠️ **placeholder data**
-- `codelapse chunk metadata <chunk-id>` - Chunk metadata ⚠️ **placeholder data**
-- `codelapse chunk context <chunk-id>` - Chunk context ⚠️ **placeholder data**
-- `codelapse chunk dependencies <chunk-id>` - Chunk dependencies ⚠️ **placeholder data**
-
-### Workspace Information
-- `codelapse workspace info` - Show workspace information
-- `codelapse workspace state` - Show current workspace state
-- `codelapse workspace files` - List workspace files
-
-### Utilities
-- `codelapse utility validate <id>` - Validate a snapshot
-- `codelapse utility export <id>` - Export a snapshot
-
-### Advanced Features
-- `codelapse batch <file>` - Execute batch commands from JSON file
-- `codelapse watch` - Watch for snapshot changes (real-time events). **Requires a
-  running extension**: events are pushed over IPC, and in standalone mode there
-  is no event source, so the command fails with "Watching events requires the
-  CodeLapse extension over IPC; standalone mode has no event source." and exits 1.
-- `codelapse api <method>` - Direct API call (AI-friendly)
-
-## Examples
-
-### Basic Workflow
-```bash
-# Check status
-codelapse status
-
-# Create a snapshot with tags
-codelapse snapshot create "Implement user auth" --tags "auth,feature" --favorite
-
-# List recent snapshots
-codelapse snapshot list --limit 10
-
-# Search for authentication code
-codelapse search query "user authentication" --limit 5
-
-# Show snapshot details
-codelapse snapshot show abc123
+Show the workspace and its snapshots
 ```
 
-### Advanced Search
-```bash
-# Semantic search with filtering
-codelapse search query "error handling" --languages "typescript,javascript" --threshold 0.7
+## api
 
-# Search for design patterns
-codelapse search pattern "factory pattern" --context 10
+```text
+Usage: codelapse api [method]
 
-# Behavioral search
-codelapse search behavioral "validates user input and returns error messages"
+Call one method of the API with JSON
+
+Options:
+  -d, --data <json>          What to give the method
+  --list                     Show all methods and the data they take
 ```
 
-### Git Integration
-```bash
-# Create auto-snapshot before git pull
-codelapse git auto-commit "pull" --description "Before pulling latest changes"
+## batch
 
-# Create git commit from snapshot
-codelapse git commit abc123 --message "Add user authentication" --push
+```text
+Usage: codelapse batch <file>
 
-# Compare snapshot with git commit
-codelapse git compare abc123 HEAD --files
+Run a list of API calls from a JSON file
 ```
 
-### File Operations
-```bash
-# List changed files in snapshot
-codelapse files list abc123 --changed-only
+## serve
 
-# Show file content with line numbers
-codelapse files show abc123 src/auth.ts
+```text
+Usage: codelapse serve
 
-# Compare file between snapshots
-codelapse files compare abc123 def456 src/auth.ts --context 5
+Answer API calls on standard input, one JSON object a line
 
-# Restore file from snapshot
-codelapse files restore abc123 src/auth.ts --backup
+Options:
+  --workspace <folder>       Use exactly this folder
+  --settings <json>          Settings that win over all others
 ```
 
-### Configuration Management
-```bash
-# Show all configuration
-codelapse config get
+## watch
 
-# Set maximum snapshots
-codelapse config set maxSnapshots 100
+```text
+Usage: codelapse watch
 
-# Limit the snapshot store to 100 MB
-codelapse config set maxSnapshotStoreBytes 104857600
+Print a line whenever snapshots are added or removed
 
-# Enable verbose logging
-codelapse config set verboseLogging true
-
-# Export configuration
-codelapse config export my-config.json
+Options:
+  --events <events>          Only "snapshots" at the moment
 ```
 
-### Auto-Snapshot Rules
-```bash
-# Add rule for TypeScript files
-codelapse rules add "**/*.ts" 30 --description "Auto-snapshot TS files every 30 minutes"
+## snapshot
 
-# Add rule with tags
-codelapse rules add "src/**/*.js" 60 --tags "javascript,src"
+### snapshot create
 
-# Test a pattern
-codelapse rules test "**/*.{ts,js}" --path ./src
+```text
+Usage: codelapse snapshot create [description]
+
+Create a new snapshot
+
+Options:
+  -t, --tags <tags>          Comma-separated tags
+  -n, --notes <notes>        Snapshot notes
+  -r, --task-ref <ref>       Task reference
+  -f, --favorite             Mark as favorite
+  -s, --selective            Save only the files named with --files
+  --files <files>            Comma-separated files or folders
+  --if-changed               Do nothing when the last snapshot already has all of it
 ```
 
-### Filtering & Management
-```bash
-# Show favorite snapshots
-codelapse filter favorites --limit 20
+### snapshot list
 
-# Filter by tags (all listed tags must match)
-codelapse filter tags "auth,feature"
+```text
+Usage: codelapse snapshot list
 
-# Filter by date (last 2 days)
-codelapse filter date "2d"
+List all snapshots
 
-# Also accepted: 1h, 1w, 3m, 1y, the keyword "today",
-# ISO dates ("2025-01-31") and ranges ("2025-01-01..2025-12-31").
-# Anything else fails with a message listing the accepted forms.
-
-# Mark snapshot as favorite
-codelapse filter favorite abc123
-
-# Edit snapshot tags
-codelapse filter edit-tags abc123 "auth,login,security"
+Options:
+  -t, --tags <tags>          Only snapshots with all these tags
+  -f, --favorites            Only favorites
+  -l, --limit <number>       Show at most this many, newest kept
+  --since <date>             Only since a date (2026-01-31, today, 1h, 2d, 1w)
+  --until <date>             Only up to a date
+  --search <text>            Only with this in the description, notes or tags
+  --file <file>              Only snapshots that hold this file or folder
 ```
 
-### Diagnostics
-```bash
-# Run full diagnostics
-codelapse diagnostics run --verbose
+### snapshot show
 
-# Show system information
-codelapse diagnostics system
+```text
+Usage: codelapse snapshot show <id>
 
-# Follow logs in real-time
-codelapse diagnostics logs --follow
+Show a snapshot and its files
 
-# Check health
-codelapse diagnostics health
-
-# Show performance metrics
-codelapse diagnostics performance --time-range 6h
+Options:
+  --files                    Also list what changed since the snapshot before it
+  --content <file>           Also show one file
 ```
 
-### Batch Operations
-```bash
-# Create batch file (commands.json)
-echo '[
-  {"method": "takeSnapshot", "data": {"description": "Batch snapshot 1"}},
-  {"method": "takeSnapshot", "data": {"description": "Batch snapshot 2"}}
-]' > commands.json
+### snapshot restore
 
-# Execute batch commands
-codelapse batch commands.json
+```text
+Usage: codelapse snapshot restore <id>
+
+Restore a snapshot
+
+Options:
+  --backup                   Always take a backup snapshot first
+  --files <files>            Only these comma-separated files or folders
+  --dry-run                  Only show what would change
+  -y, --yes                  Accepted for older scripts; there is no question to skip
 ```
 
-Both file shapes are accepted: the bare top-level array above, and a
-`{"commands": [ ... ]}` wrapper around the same array. Anything else is
-refused with an error naming both.
+### snapshot delete
 
-Each entry is validated against the API allowlist before anything runs, and
-`success` in the result reflects whether every command succeeded. A command
-that fails does not stop the rest of the batch.
+```text
+Usage: codelapse snapshot delete <id>
 
-A batch **API** payload (`batchSearch`, `batchAnalyze`, sent through
-`codelapse api` or a batch file) reports `success: false` when **every** item
-failed; a partial failure keeps `success: true` and discloses the count in
-`failedQueries`/`failedOperations`. Branching on `success` alone is therefore
-safe: it is never `true` for a non-empty batch in which nothing worked. (An
-empty batch still reports `success: true`: nothing was attempted and nothing
-failed.)
+Delete a snapshot
 
-## JSON Output Format
-
-All commands support `--json` flag for structured output suitable for automation and AI tools:
-
-```bash
-codelapse snapshot list --json
-codelapse search query "authentication" --json
-codelapse filter favorites --json
+Options:
+  -y, --yes                  Accepted for older scripts; there is no question to skip
+  --force                    Accepted for older scripts; snapshots no longer depend on each other
 ```
 
-Progress, warnings and storage notices are written to stderr, so stdout carries
-the JSON payload and nothing else. The process exit code is 0 when the JSON
-payload's `success` is `true` and 1 when it is `false` (verified for 30
-command/argument combinations), including `api` and `batch`.
+### snapshot compare
 
-**Storage notices.** In standalone mode, a workspace whose snapshot store does
-not exist yet gets a plain-text notice on **stderr** ("Snapshot index file not
-found. Starting with empty state."). It never precedes the payload - stdout
-carries the JSON alone, so a parser can read the first line. With
-`--json --silent` the payload is suppressed and stdout prints nothing, while
-the notice still goes to stderr; `status` prints its JSON either way, so there
-the notice and the payload ride different streams. The notice stops once a
-snapshot-writing command has created the store - running `status` does not
-create it, and neither does `snapshot list`, so `status` first is not a
-workaround.
+```text
+Usage: codelapse snapshot compare <id1> <id2>
 
-Do not add `--silent` to a command whose JSON you intend to parse: it suppresses
-the payload. See the `--silent` entry under Global Options.
+Compare two snapshots
 
-## Placeholder data
-
-These commands return a well-formed response whose **values are not derived from
-your repository** — hardcoded numbers, `chunk-1`, `example.ts`, `'Factory'`,
-`'User authentication service'`. Do not use them for decisions:
-
-- `codelapse analyze chunk`
-- `codelapse analyze quality`
-- `codelapse chunk list` / `metadata` / `context` / `dependencies`
-
-`codelapse analyze file`, `codelapse chunk file` and `codelapse chunk snapshot`
-are **not** in this list: they read real snapshot content and score real chunks.
-See the [open issues](https://github.com/YukioTheSage/code-snapshots/issues).
-
-## Real-time Events
-
-Watch for real-time changes. Requires a running extension (IPC mode):
-
-```bash
-# Watch all events
-codelapse watch
-
-# Watch specific event types
-codelapse watch --events "changes,snapshots"
+Options:
+  --files                    Leave out the line-by-line differences
 ```
 
-## Troubleshooting
+### snapshot navigate
 
-1. **Connection Issues**: For IPC mode, ensure VSCode is running. For Standalone mode, check file permissions.
-2. **No Workspace**: Ensure you are in a valid project directory (Standalone) or have a workspace open (IPC).
-3. **Extension Not Found**: Install extension if you need AI features (IPC mode).
-4. **Timeout Errors**: Increase timeout with `--timeout 10000`
-5. **Permission Issues**: Check file system permissions for snapshot location
+```text
+Usage: codelapse snapshot navigate <direction>
 
-## Support
+Move to the previous or next snapshot, without changing files
+```
 
-- Use `codelapse <command> --help` for command-specific help
-- Run `codelapse diagnostics run` to identify issues
-- Check logs with `codelapse diagnostics logs`
-- Report issues at: https://github.com/YukioTheSage/code-snapshots/issues
+### snapshot edit
+
+```text
+Usage: codelapse snapshot edit <id>
+
+Change a snapshot's description, tags or notes
+
+Options:
+  -d, --description <text>   New description
+  -t, --tags <tags>          Comma-separated tags, replacing the old ones
+  -n, --notes <notes>        New notes
+  -r, --task-ref <ref>       New task reference
+  -f, --favorite             Mark as favorite
+  --no-favorite              Remove the favorite mark
+```
+
+## files
+
+### files list
+
+```text
+Usage: codelapse files list <snapshotId>
+
+List the files in a snapshot
+
+Options:
+  --changed-only             Only files that changed since the snapshot before it
+  --content                  Also show what is in them
+  --pattern <text>           Only files with this in their path
+  --sort-by <field>          path, size or modified
+  --sort-order <order>       asc or desc
+```
+
+### files show
+
+```text
+Usage: codelapse files show <snapshotId> <filePath>
+
+Show one file from a snapshot
+
+Options:
+  --no-content               Leave out what is in it
+  --no-metadata              Accepted for older scripts
+  --no-syntax                Accepted for older scripts
+  --no-line-numbers          Accepted for older scripts
+  --context <lines>          Accepted for older scripts
+```
+
+### files compare
+
+```text
+Usage: codelapse files compare <id1> <id2> <filePath>
+
+Compare one file in two snapshots
+
+Options:
+  -c, --context <lines>      Unchanged lines to show around a change (default 3)
+  --ignore-whitespace        Lines that differ only in spaces are the same
+  --side-by-side             Accepted for older scripts
+```
+
+### files restore
+
+```text
+Usage: codelapse files restore <snapshotId> <filePath>
+
+Restore one file
+
+Options:
+  --to <path>                Write it here instead
+  --no-backup                Do not keep a copy of the file that is replaced
+  -f, --force                Accepted for older scripts; there is no question to skip
+```
+
+### files history
+
+```text
+Usage: codelapse files history <filePath>
+
+Show what happened to a file in each snapshot
+
+Options:
+  -l, --limit <number>       Show at most this many (default 50)
+  --since <date>             Only since a date (2026-01-31, today, 1h, 2d, 1w)
+  --content                  Also show what was in it
+  --sort-order <order>       asc or desc (default)
+```
+
+### files export
+
+```text
+Usage: codelapse files export <snapshotId> <filePath> <outputPath>
+
+Write one file from a snapshot somewhere in the workspace
+
+Options:
+  --format <format>          original or json
+  --metadata                 With json: also its size, date and state
+```
+
+## filter
+
+### filter favorites
+
+```text
+Usage: codelapse filter favorites
+
+Show the favorites
+
+Options:
+  -l, --limit <number>       Show at most this many
+  --offset <number>          Leave out this many first
+```
+
+### filter tags
+
+```text
+Usage: codelapse filter tags <tags>
+
+Show snapshots with all these comma-separated tags
+
+Options:
+  -l, --limit <number>       Show at most this many
+  --offset <number>          Leave out this many first
+```
+
+### filter date
+
+```text
+Usage: codelapse filter date <range>
+
+Show snapshots since a date, or in a range such as 2026-01-01..2026-02-01
+
+Options:
+  -l, --limit <number>       Show at most this many
+  --offset <number>          Leave out this many first
+```
+
+### filter file
+
+```text
+Usage: codelapse filter file <file-path>
+
+Show snapshots that hold a file or folder
+
+Options:
+  -l, --limit <number>       Show at most this many
+  --offset <number>          Leave out this many first
+```
+
+### filter favorite
+
+```text
+Usage: codelapse filter favorite <snapshot-id>
+
+Mark a snapshot as favorite, or remove the mark
+```
+
+### filter edit-tags
+
+```text
+Usage: codelapse filter edit-tags <snapshot-id> <tags>
+
+Replace a snapshot's tags
+```
+
+### filter edit-notes
+
+```text
+Usage: codelapse filter edit-notes <snapshot-id> <notes>
+
+Replace a snapshot's notes
+```
+
+### filter edit-task
+
+```text
+Usage: codelapse filter edit-task <snapshot-id> <task-ref>
+
+Replace a snapshot's task reference
+```
+
+## git
+
+### git info
+
+```text
+Usage: codelapse git info
+
+Show the branch, commit and remote
+```
+
+### git branches
+
+```text
+Usage: codelapse git branches
+
+List the branches
+```
+
+### git branch
+
+```text
+Usage: codelapse git branch <name>
+
+Create a branch
+
+Options:
+  -c, --checkout             Also switch to it
+```
+
+### git checkout
+
+```text
+Usage: codelapse git checkout <name>
+
+Switch to a branch
+```
+
+### git delete-branch
+
+```text
+Usage: codelapse git delete-branch <name>
+
+Delete a branch
+
+Options:
+  -f, --force                Also when it is not merged
+```
+
+### git commit
+
+```text
+Usage: codelapse git commit <snapshot-id>
+
+Make a git commit from a snapshot
+
+Options:
+  -m, --message <message>    Commit message
+  -b, --branch <name>        Create a new branch for the commit
+  -u, --include-untracked    Also files git does not track yet
+  -p, --push                 Push the commit
+```
+
+### git auto-commit
+
+```text
+Usage: codelapse git auto-commit <operation>
+
+Take a snapshot before a git operation
+
+Options:
+  -d, --description <text>   Snapshot description
+  -u, --include-untracked    Only recorded in the notes
+```
+
+### git compare
+
+```text
+Usage: codelapse git compare <snapshot-id> <commit-hash>
+
+Compare a snapshot with a commit
+
+Options:
+  -f, --files                Also count lines and list the files by kind of change
+```
+
+### git changes
+
+```text
+Usage: codelapse git changes
+
+List files that differ from the last commit
+```
+
+### git log
+
+```text
+Usage: codelapse git log
+
+List the last commits
+
+Options:
+  -l, --limit <number>       How many (default 10)
+```
+
+### git install-hooks
+
+```text
+Usage: codelapse git install-hooks
+
+Take a snapshot before every rebase, merge and push
+
+Options:
+  --upgrade                  Only renew the hooks that are installed, after CodeLapse moved
+```
+
+### git uninstall-hooks
+
+```text
+Usage: codelapse git uninstall-hooks
+
+Remove what install-hooks added
+```
+
+## worktree
+
+### worktree add
+
+```text
+Usage: codelapse worktree add <path> [branch]
+
+Make a git worktree, on a new branch unless the branch exists
+
+Options:
+  --from <commit>            Where a new branch starts (default: here)
+  -d, --detach               Use no branch
+  -i, --include <paths>      Also copy these, which git does not track, such as node_modules
+```
+
+### worktree list
+
+```text
+Usage: codelapse worktree list
+
+List the worktrees
+```
+
+### worktree remove
+
+```text
+Usage: codelapse worktree remove <path>
+
+Remove a worktree, but not its branch
+
+Options:
+  -f, --force                Also when work in it would be lost
+```
+
+### worktree prepare
+
+```text
+Usage: codelapse worktree prepare
+
+Keep worktrees ready, so that the next ones take no time
+
+Options:
+  -c, --count <number>       How many; 0 stops it (default 1)
+  -i, --include <paths>      Also copy these, which git does not track, such as node_modules
+```
+
+### worktree tidy
+
+```text
+Usage: codelapse worktree tidy
+
+Delete removed worktrees and make missing spares now
+```
+
+## copy
+
+### copy add
+
+```text
+Usage: codelapse copy add <name>
+
+Make a copy of the project, in which an agent can work alone
+
+Options:
+  --from <snapshot>          Begin with this snapshot (default: the files as they are now)
+  --path <folder>            Where to put it (default: <project>-copies/<name>, next to the project)
+  -i, --include <paths>      Also copy these, which snapshots leave out, such as node_modules
+```
+
+### copy list
+
+```text
+Usage: codelapse copy list
+
+List the copies, what was done in each, and which files several of them changed
+```
+
+### copy merge
+
+```text
+Usage: codelapse copy merge [name]
+
+Bring the work in a copy into the project, unless both changed the same lines
+
+Options:
+  --dry-run                  Only show what would change
+```
+
+### copy update
+
+```text
+Usage: codelapse copy update [name]
+
+Bring what is new in the project into a copy, with both versions where they clash
+
+Options:
+  --dry-run                  Only show what would change
+```
+
+### copy remove
+
+```text
+Usage: codelapse copy remove <name>
+
+Delete a copy, unless it has work that is not in the project
+
+Options:
+  -f, --force                Also when work in it would be lost
+```
+
+## agent
+
+### agent setup
+
+```text
+Usage: codelapse agent setup <agents>
+
+Save every step of claude, codex, copilot or cursor in this project
+```
+
+### agent remove
+
+```text
+Usage: codelapse agent remove <agents>
+
+Stop saving the steps of these agents
+```
+
+### agent steps
+
+```text
+Usage: codelapse agent steps
+
+List the steps of agents
+
+Options:
+  -l, --limit <number>       Show at most this many, newest kept (default 20)
+  --session <id>             Only steps of this session
+  --file <file>              Only steps that changed this file or folder
+```
+
+### agent undo
+
+```text
+Usage: codelapse agent undo <step>
+
+Undo one step by its ID, or the "last" one, and keep all other changes
+
+Options:
+  --turn                     Also undo the other steps for the same message of the user
+  --dry-run                  Only show what would change
+  --skip-conflicts           Leave files alone where the step cannot be told from later edits
+```
+
+### agent hook
+
+```text
+Usage: codelapse agent hook <agent>
+
+What the hooks run. It reads JSON and never stops the agent
+```
+
+## rules
+
+### rules list
+
+```text
+Usage: codelapse rules list
+
+List the rules
+```
+
+### rules add
+
+```text
+Usage: codelapse rules add <pattern> <interval>
+
+Add a rule; the interval is in minutes
+
+Options:
+  -d, --description <text>   What the rule is for
+  -t, --tags <tags>          Comma-separated tags
+  --disabled                 Do not use it yet
+```
+
+### rules update
+
+```text
+Usage: codelapse rules update <rule-id>
+
+Change a rule; its id is its pattern
+
+Options:
+  -p, --pattern <pattern>    New pattern
+  -i, --interval <minutes>   New interval
+  -d, --description <text>   New description
+  -t, --tags <tags>          New comma-separated tags
+  --enabled                  Use the rule
+  --disabled                 Stop using the rule
+```
+
+### rules remove
+
+```text
+Usage: codelapse rules remove <rule-id>
+
+Remove a rule
+```
+
+### rules toggle
+
+```text
+Usage: codelapse rules toggle <rule-id>
+
+Turn a rule on or off
+```
+
+### rules test
+
+```text
+Usage: codelapse rules test <pattern>
+
+Show which files a pattern matches
+
+Options:
+  --path <path>              Test only this path, which need not exist
+```
+
+## config
+
+### config get
+
+```text
+Usage: codelapse config get [key]
+
+Show the settings, or one of them
+```
+
+### config set
+
+```text
+Usage: codelapse config set <key> <value>
+
+Change a setting
+```
+
+### config reset
+
+```text
+Usage: codelapse config reset [key]
+
+Set everything, or one setting, back to its default
+```
+
+### config list
+
+```text
+Usage: codelapse config list
+
+List all settings and their defaults
+```
+
+### config validate
+
+```text
+Usage: codelapse config validate
+
+Check the settings
+```
+
+### config export
+
+```text
+Usage: codelapse config export <file-path>
+
+Write the settings to a file, without keys and tokens
+
+Options:
+  -f, --format <format>      json or yaml
+```
+
+### config import
+
+```text
+Usage: codelapse config import <file-path>
+
+Read the settings from a file
+
+Options:
+  --merge                    Keep the settings the file does not have
+```
+
+## workspace
+
+### workspace info
+
+```text
+Usage: codelapse workspace info
+
+Show the workspace folder and its settings
+```
+
+### workspace state
+
+```text
+Usage: codelapse workspace state
+
+Show what is open in the editor (needs VS Code)
+```
+
+### workspace files
+
+```text
+Usage: codelapse workspace files
+
+List open and unsaved files (needs VS Code)
+
+Options:
+  --changed                  Only unsaved files
+```
+
+## utility
+
+### utility validate
+
+```text
+Usage: codelapse utility validate <id>
+
+Check that a snapshot is complete and undamaged
+```
+
+### utility export
+
+```text
+Usage: codelapse utility export <id>
+
+Write a whole snapshot to one file
+
+Options:
+  -f, --format <format>      json or zip
+  -o, --output <path>        Where in the workspace (default: .snapshots/exports)
+```
+
+## diagnostics
+
+### diagnostics run
+
+```text
+Usage: codelapse diagnostics run
+
+Check the snapshots, the settings and git
+
+Options:
+  --no-system                Leave out what system this is
+  --no-snapshots             Do not read the snapshots
+  --no-git                   Do not look at git
+  --no-config                Do not check the settings
+```
+
+### diagnostics system
+
+```text
+Usage: codelapse diagnostics system
+
+Show the version, the system and the space used
+```
+
+### diagnostics health
+
+```text
+Usage: codelapse diagnostics health
+
+Give the state of everything as one score
+
+Options:
+  --no-performance           Accepted for older scripts
+  --no-connectivity          Do not look at git
+  --no-storage               Do not read the snapshots
+```
+
+### diagnostics performance
+
+```text
+Usage: codelapse diagnostics performance
+
+Show timings, from VS Code
+
+Options:
+  --no-history               Leave out earlier timings
+  --time-range <range>       1h, 6h or 1d
+```
+
+### diagnostics logs
+
+```text
+Usage: codelapse diagnostics logs
+
+Show the log of the extension
+
+Options:
+  -l, --lines <number>       How many (default 100)
+  --level <level>            error, warn, info or debug
+  --since <time>             Only since a time (1h, 2d)
+  -f, --follow               Keep printing new lines
+```
+
+### diagnostics clear-logs
+
+```text
+Usage: codelapse diagnostics clear-logs
+
+Empty the log of the extension
+
+Options:
+  --older-than <time>        Only lines older than this
+  --level <level>            Only lines of this level
+```
+
+## store
+
+### store stats
+
+```text
+Usage: codelapse store stats
+
+Show how many snapshots there are and the space they use
+```
+
+### store verify
+
+```text
+Usage: codelapse store verify
+
+Check every stored byte
+```
+
+### store cleanup
+
+```text
+Usage: codelapse store cleanup
+
+Free space no snapshot uses
+
+Options:
+  --to-limit                 Also delete old snapshots above the limits in the settings
+```
+
+## search
+
+### search query
+
+```text
+Usage: codelapse search query <query>
+
+Search the code of all snapshots
+
+Options:
+  -l, --limit <number>       Limit results (default 20)
+  -t, --threshold <number>   Lowest score, from 0 to 1
+  --snapshots <text>         Only these comma-separated snapshot ids
+  --languages <text>         Only these comma-separated languages
+  -m, --mode <text>          semantic, behavioral, pattern or hybrid (default semantic)
+  --no-explanations          Leave out why something was found
+  --no-relationships         Leave out related code
+  --no-quality               Leave out quality metrics
+  -c, --context <number>     Lines to show around a result (default 5)
+  -r, --ranking <text>       relevance, quality, recency or usage (default relevance)
+  --max-per-file <number>    Most results from one file
+  --no-diversify             Do not spread results over files
+  --complexity-min <number>  Lowest complexity
+  --complexity-max <number>  Highest complexity
+  --quality-min <number>     Lowest quality
+  --semantic-types <text>    Only these kinds of code, such as function,class
+  --patterns <text>          Only with these design patterns
+  --exclude-smells <text>    Not with these code smells
+  --domains <text>           Only from these business domains
+```
+
+### search behavioral
+
+```text
+Usage: codelapse search behavioral <description>
+
+Search by what code does
+
+Options:
+  -l, --limit <number>       Limit results (default 20)
+  -t, --threshold <number>   Lowest score, from 0 to 1
+  --snapshots <text>         Only these comma-separated snapshot ids
+  --languages <text>         Only these comma-separated languages
+  --no-relationships         Leave out related code
+  -c, --context <number>     Lines to show around a result (default 5)
+  --complexity-min <number>  Lowest complexity
+  --complexity-max <number>  Highest complexity
+  --quality-min <number>     Lowest quality
+  --semantic-types <text>    Only these kinds of code, such as function,class
+  --patterns <text>          Only with these design patterns
+  --exclude-smells <text>    Not with these code smells
+  --domains <text>           Only from these business domains
+```
+
+### search pattern
+
+```text
+Usage: codelapse search pattern <pattern-type>
+
+Search for a design pattern
+
+Options:
+  -l, --limit <number>       Limit results (default 15)
+  -t, --threshold <number>   Lowest score, from 0 to 1
+  --snapshots <text>         Only these comma-separated snapshot ids
+  --languages <text>         Only these comma-separated languages
+  -c, --context <number>     Lines to show around a result (default 8)
+  --complexity-min <number>  Lowest complexity
+  --complexity-max <number>  Highest complexity
+  --quality-min <number>     Lowest quality
+  --semantic-types <text>    Only these kinds of code, such as function,class
+  --patterns <text>          Only with these design patterns
+  --exclude-smells <text>    Not with these code smells
+  --domains <text>           Only from these business domains
+```
+
+### search batch
+
+```text
+Usage: codelapse search batch <queries-file>
+
+Run several searches from a JSON file
+
+Options:
+  --no-parallel              One after the other
+  --concurrency <number>     How many at once (default 3)
+```
+
+### search index
+
+```text
+Usage: codelapse search index
+
+Prepare snapshots for search
+
+Options:
+  --all                      Every snapshot (the default)
+  --snapshots <text>         Only these comma-separated snapshot ids
+  --force                    Has no effect any more
+  --purge                    Has no effect any more
+```
+
+## search-enhanced
+
+### search-enhanced query
+
+```text
+Usage: codelapse search-enhanced query <query>
+
+Search the code of all snapshots
+
+Options:
+  -l, --limit <number>       Limit results (default 20)
+  -t, --threshold <number>   Lowest score, from 0 to 1
+  --snapshots <text>         Only these comma-separated snapshot ids
+  --languages <text>         Only these comma-separated languages
+  -m, --mode <text>          semantic, behavioral, pattern or hybrid (default semantic)
+  --no-explanations          Leave out why something was found
+  --no-relationships         Leave out related code
+  --no-quality               Leave out quality metrics
+  -c, --context <number>     Lines to show around a result (default 5)
+  -r, --ranking <text>       relevance, quality, recency or usage (default relevance)
+  --max-per-file <number>    Most results from one file
+  --no-diversify             Do not spread results over files
+  --complexity-min <number>  Lowest complexity
+  --complexity-max <number>  Highest complexity
+  --quality-min <number>     Lowest quality
+  --semantic-types <text>    Only these kinds of code, such as function,class
+  --patterns <text>          Only with these design patterns
+  --exclude-smells <text>    Not with these code smells
+  --domains <text>           Only from these business domains
+```
+
+### search-enhanced behavioral
+
+```text
+Usage: codelapse search-enhanced behavioral <description>
+
+Search by what code does
+
+Options:
+  -l, --limit <number>       Limit results (default 20)
+  -t, --threshold <number>   Lowest score, from 0 to 1
+  --snapshots <text>         Only these comma-separated snapshot ids
+  --languages <text>         Only these comma-separated languages
+  --no-relationships         Leave out related code
+  -c, --context <number>     Lines to show around a result (default 5)
+```
+
+### search-enhanced pattern
+
+```text
+Usage: codelapse search-enhanced pattern <pattern-type>
+
+Search for a design pattern
+
+Options:
+  -l, --limit <number>       Limit results (default 15)
+  -t, --threshold <number>   Lowest score, from 0 to 1
+  --snapshots <text>         Only these comma-separated snapshot ids
+  --languages <text>         Only these comma-separated languages
+  -c, --context <number>     Lines to show around a result (default 8)
+```
+
+### search-enhanced batch
+
+```text
+Usage: codelapse search-enhanced batch <queries-file>
+
+Run several searches from a JSON file
+
+Options:
+  --no-parallel              One after the other
+  --concurrency <number>     How many at once (default 3)
+```
+
+## analyze
+
+### analyze chunk
+
+```text
+Usage: codelapse analyze chunk <chunk-id>
+
+Analyse a chunk of code
+
+Options:
+  -s, --snapshot <text>      Snapshot id
+  -t, --type <text>          full, quick or quality (default full)
+  --no-relationships         Leave out related code
+  --no-quality               Leave out quality metrics
+  --no-context               Leave out the surroundings
+```
+
+### analyze file
+
+```text
+Usage: codelapse analyze file <file-path>
+
+Analyse a file in a snapshot
+
+Options:
+  -s, --snapshot <text>      Snapshot id
+  -t, --type <text>          full, quick or quality (default full)
+  --no-chunks                Leave out its chunks
+  --no-metrics               Leave out metrics
+  --no-suggestions           Leave out suggestions
+```
+
+### analyze quality
+
+```text
+Usage: codelapse analyze quality <target>
+
+Measure the quality of code
+
+Options:
+  -s, --snapshot <text>      Snapshot id
+  -m, --metrics <text>       Only these comma-separated metrics
+  --no-recommendations       Leave out recommendations
+  --no-trends                Leave out trends
+  --threshold <number>       Lowest quality, from 0 to 1 (default 0.7)
+```
+
+### analyze relationships
+
+```text
+Usage: codelapse analyze relationships <chunk-id>
+
+Show what a chunk depends on and what depends on it
+
+Options:
+  --no-transitive            Only direct ones
+  -d, --depth <number>       How far to follow them (default 3)
+  --no-strength              Do not work out how strong they are
+  --types <text>             Only these comma-separated kinds
+```
+
+### analyze batch
+
+```text
+Usage: codelapse analyze batch <input-file>
+
+Run several analyses from a JSON file
+
+Options:
+  --no-parallel              One after the other
+  --concurrency <number>     How many at once (default 5)
+```
+
+## chunk
+
+### chunk file
+
+```text
+Usage: codelapse chunk file <file-path>
+
+Split a file of a snapshot into chunks
+
+Options:
+  -s, --snapshot <text>      Snapshot id
+  --strategy <text>          semantic, hierarchical or contextAware (default semantic)
+  --no-context               Leave out the surroundings
+```
+
+### chunk snapshot
+
+```text
+Usage: codelapse chunk snapshot <snapshot-id>
+
+Split a whole snapshot into chunks
+
+Options:
+  --strategy <text>          semantic, hierarchical or contextAware (default semantic)
+  --patterns <text>          Only files that match these comma-separated patterns
+  --exclude-tests            Leave out tests
+```
+
+### chunk list
+
+```text
+Usage: codelapse chunk list <snapshot-id>
+
+List the chunks of a snapshot
+
+Options:
+  -f, --file <text>          Only from this file
+  --types <text>             Only these kinds of code
+  --quality-min <number>     Lowest quality
+  --complexity-min <number>  Lowest complexity
+  --complexity-max <number>  Highest complexity
+  --patterns <text>          Only with these design patterns
+  --exclude-smells <text>    Not with these code smells
+  -p, --page <number>        Page number (default 1)
+  -l, --limit <number>       Results on a page (default 50)
+  --sort <text>              startLine, quality, complexity or type (default startLine)
+  --order <text>             asc or desc (default asc)
+```
+
+### chunk metadata
+
+```text
+Usage: codelapse chunk metadata <chunk-id>
+
+Show the details of a chunk
+
+Options:
+  --no-relationships         Leave out related code
+  --no-quality               Leave out quality metrics
+  --no-context               Leave out the surroundings
+  --context-radius <number>  Lines to show around it (default 5)
+```
+
+### chunk context
+
+```text
+Usage: codelapse chunk context <chunk-id>
+
+Show what is around a chunk
+
+Options:
+  -r, --radius <number>      Lines to show around it (default 5)
+  --no-file-context          Leave out the file
+  --no-architectural         Leave out the architecture
+  --no-business              Leave out the business side
+```
+
+### chunk dependencies
+
+```text
+Usage: codelapse chunk dependencies <chunk-id>
+
+Show what a chunk depends on
+
+Options:
+  --no-transitive            Only direct ones
+  -d, --depth <number>       How far to follow them (default 3)
+  --no-strength              Do not work out how strong they are
+  --types <text>             Only these comma-separated kinds
+```
