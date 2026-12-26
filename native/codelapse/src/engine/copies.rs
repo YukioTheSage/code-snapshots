@@ -15,25 +15,25 @@
 
 pub mod spares;
 
-use super::bring::{self, Clash, Unsettled, Wish};
-use super::change::{State, Writing, is_same, write};
+use super::bring::{self, Clash, Kept, Moved, Unsettled, Wish};
+use super::change::{Files, State, Writing, is_same, write};
 use super::compare::{Differing, differing_across};
-use super::objects::NO_HASH;
+use super::objects::{NO_HASH, sha256};
 use super::restore::restore;
 use super::save::{self, Details};
 use super::snapshot::{COPY, Step, as_hex};
 use super::tree::{FileMap, encode};
 use super::{Access, Config, Hash, Kind, Skipped, Snapshot, Store, TreeEntry, steps};
-use crate::diff::{as_text, merge};
+use crate::diff::{as_text, count, merge};
 use crate::fs::{self, Mode, Sync};
 use crate::path::{base_name, is_full, is_under, join, parent};
 use crate::settings::DEFAULT_LOCATION;
 use crate::util::{crash_point, now_ms, random_hex, start_threads, warn};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use spares::{Extras, Spare, Wanted, began};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const LIST: &str = "copies";
 const COPY_OF: &str = "copy-of";
@@ -88,6 +88,26 @@ pub struct Copy {
     /// Files in the copy that still hold two versions.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     unsettled: Vec<Unsettled>,
+    /// Files that one side deleted and the other changed. They are in the copy, and
+    /// nobody has said yet whether they are to stay.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    undecided: Vec<Undecided>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+#[serde(default, rename_all = "camelCase")]
+struct Undecided {
+    path: String,
+    deleted_in: Side,
+    /// As the update left it. Whoever edits or deletes the file has decided.
+    #[serde(with = "as_hex")]
+    hash: Hash,
+}
+
+impl Undecided {
+    fn is_open(&self, workspace: &str) -> bool {
+        fs::read(&join(workspace, &self.path)).is_ok_and(|data| sha256(&data) == self.hash)
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -121,9 +141,30 @@ struct Point {
     /// Files that already had what was to be brought.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     same: Vec<String>,
+    /// Files that the other side had renamed, by both names. What the changed side had
+    /// in the old one was put in the new one.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    moved: Vec<String>,
     /// It was taken back, and the points after it know that. It can still come back.
     #[serde(skip_serializing_if = "is_false")]
     gone: bool,
+}
+
+impl Side {
+    fn name(self) -> &'static str {
+        match self {
+            Side::Project => bring::PROJECT,
+            Side::Copy => bring::COPY,
+        }
+    }
+}
+
+/// Nothing if it is not text. A file that is not there is an empty one.
+fn text_of(data: Option<Option<Vec<u8>>>) -> Option<String> {
+    match data {
+        Some(data) => as_text(&data?).map(str::to_owned),
+        None => Some(String::new()),
+    }
 }
 
 fn is_false(value: &bool) -> bool {
@@ -539,6 +580,48 @@ impl Project {
 
     fn look_at(&self, copy: &Copy, state: &Snapshot, config_of: ConfigOf) -> Result<Work> {
         let project = &self.folder.store;
+        let (folder, now, base) = self.last_common(copy, state, config_of)?;
+        let differing = |from, to| -> Result<Vec<Differing>> {
+            differing_across(project, Some(&folder.store), from, to)
+        };
+        let workspace = &folder.store.workspace;
+        let mut open = copy.unsettled.clone();
+        open.retain(|one| one.is_open(workspace));
+        let mut undecided = copy.undecided.clone();
+        undecided.retain(|one| one.is_open(workspace));
+        let changed = differing(base, now.root)?;
+        let changed_at = changed.iter().filter(|(_, _, now)| now.is_some());
+        let changed_at = changed_at.filter_map(|(path, ..)| {
+            let stat = fs::lstat(&join(workspace, path)).ok()?;
+            Some(stat.mtime / 1_000_000)
+        });
+        let changed_at = changed_at.max();
+        let agents: BTreeSet<_> = steps::of_agents(&folder.store)
+            .map(|(_, step)| step.agent.clone())
+            .collect();
+        Ok(Work {
+            changed_at,
+            changed: paths(changed),
+            behind: differing(base, state.root)?.len(),
+            unsettled: open,
+            undecided: undecided
+                .into_iter()
+                .map(|one| (one.path, one.deleted_in.name()))
+                .collect(),
+            agents: agents.into_iter().collect(),
+            under_way: steps::under_way(&folder.store),
+            skipped: now.skipped,
+        })
+    }
+
+    /// Opens a copy. Returns it with its files as they are now, and the ones that both had last.
+    fn last_common(
+        &self,
+        copy: &Copy,
+        state: &Snapshot,
+        config_of: ConfigOf,
+    ) -> Result<(Folder, Snapshot, Hash)> {
+        let project = &self.folder.store;
         if copy.removing {
             bail!("It is being deleted");
         }
@@ -551,16 +634,152 @@ impl Project {
             copy_root: now.root,
         }
         .last_common(&mut copy.points.clone())?;
-        let differing = |from, to| -> Result<Vec<Differing>> {
-            differing_across(project, Some(&folder.store), from, to)
-        };
-        let mut open = copy.unsettled.clone();
-        open.retain(|one| one.is_open(&folder.store.workspace));
-        Ok(Work {
-            changed: paths(differing(base, now.root)?),
-            behind: differing(base, state.root)?.len(),
-            unsettled: open.into_iter().map(|one| one.path).collect(),
-            skipped: now.skipped,
+        Ok((folder, now, base))
+    }
+
+    /// What was changed in a copy, file by file, and by which agents.
+    /// Only the first files are read.
+    pub fn compare(
+        &mut self,
+        name: &str,
+        most_read: usize,
+        config_of: ConfigOf,
+    ) -> Result<Compared> {
+        /// Every step is read for this.
+        const STEPS: usize = 500;
+        let copy = self.list.copies[self.find(name)?].clone();
+        let state = self.folder.state(String::new(), true)?;
+        let (folder, now, base) = self.last_common(&copy, &state, config_of)?;
+        let (project, store) = (&self.folder.store, &folder.store);
+
+        let mut agents: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
+        for (_, step) in steps::of_agents(store).take(STEPS) {
+            for listing in [step.before, step.after] {
+                for path in store.flatten(&listing)?.into_keys() {
+                    agents.entry(path).or_default().insert(step.agent.clone());
+                }
+            }
+        }
+        let mut files = Vec::new();
+        for (path, before, after) in differing_across(project, Some(store), base, now.root)? {
+            let agents = agents.remove(&path).unwrap_or_default();
+            let is_read = files.len() < most_read;
+            let read = |entry: &TreeEntry| {
+                if !is_read {
+                    return None;
+                }
+                let mut stores = [store, project].into_iter();
+                let has = stores.find(|store| store.objects.has(&entry.hash));
+                let data = match has {
+                    Some(store) => store.objects.get(&entry.hash).ok(),
+                    None => fs::read(&join(&store.workspace, &path)).ok(),
+                };
+                data.filter(|_| entry.kind.is_regular())
+            };
+            files.push(Changed {
+                is_new: before.is_none(),
+                is_gone: after.is_none(),
+                before: text_of(before.as_ref().map(read)),
+                after: text_of(after.as_ref().map(read)),
+                agents: agents.into_iter().collect(),
+                path,
+            });
+        }
+        Ok(Compared { copy, files })
+    }
+
+    // ---- Conflicts ----
+
+    /// Takes the version of one side where a file in a copy has two, or where only one
+    /// side still has the file. Everything else in the file stays.
+    pub fn settle(
+        &mut self,
+        name: &str,
+        path: &str,
+        keep_copy: bool,
+        config_of: ConfigOf,
+    ) -> Result<Settled> {
+        let place = self.find(name)?;
+        let entry = self.list.copies[place].clone();
+        let mut copy = entry.open(self.path(), config_of)?;
+        let title = format!(
+            "Settled {path} with the version of the {}",
+            if keep_copy {
+                bring::COPY
+            } else {
+                bring::PROJECT
+            }
+        );
+        let near = copy.state(format!("Before: {title}"), false)?;
+        let workspace = copy.store.workspace.clone();
+        let mut two = entry.unsettled.iter();
+        let two = two.find(|one| one.path == path && one.is_open(&workspace));
+        let mut undecided = entry.undecided.iter();
+        let undecided = undecided.find(|one| one.path == path && one.is_open(&workspace));
+
+        let mut files = Files::new(&copy.store, None);
+        let none = FileMap::new();
+        let by_hand = || anyhow!("Nothing was changed. {path} has to be settled by hand");
+        let now = |files: &mut Files, path: &str| files.now(path, &none).map_err(|_| by_hand());
+        if let Some(two) = two {
+            if two.beside.is_empty() {
+                let file = now(&mut files, path)?.with_context(by_hand)?;
+                let data = files.content(path, &file.hash)?;
+                let text = as_text(&data).and_then(|text| bring::take_version(text, keep_copy));
+                let text = text.with_context(|| {
+                    format!(
+                        "Nothing was changed. The lines around the versions in {path} were edited, so finish it by hand"
+                    )
+                })?;
+                let (hash, size) = files.make(text.into_bytes());
+                files
+                    .wanted
+                    .insert(path.to_owned(), Some(TreeEntry { hash, size, ..file }));
+            } else {
+                let other = now(&mut files, &two.beside)?;
+                if !keep_copy {
+                    now(&mut files, path)?;
+                    files.wanted.insert(path.to_owned(), other);
+                }
+                files.wanted.insert(two.beside.clone(), None);
+            }
+        } else if let Some(one) = undecided {
+            if (one.deleted_in == Side::Copy) == keep_copy {
+                now(&mut files, path)?;
+                files.wanted.insert(path.to_owned(), None);
+            } else {
+                let list = &mut self.list.copies[place].undecided;
+                list.retain(|one| one.path != path);
+                self.save_list()?;
+            }
+        } else {
+            bail!("Copy {} has no conflict in {path}", entry.name);
+        }
+
+        let changes = files.changes();
+        let mut snapshot = None;
+        if !changes.is_empty() {
+            files.store_contents(&changes)?;
+            let wish = Writing {
+                near: &near,
+                before: format!("Before: {title}"),
+                after: details(title),
+                step: Step {
+                    agent: COPY.into(),
+                    session: entry.name.clone(),
+                    tool: "settle".into(),
+                    ..Step::default()
+                },
+            };
+            snapshot = write(&mut copy.store, &copy.config, changes, wish)?.snapshot;
+        }
+        let entry = &self.list.copies[place];
+        let two = entry.unsettled.iter().filter(|one| one.is_open(&workspace));
+        let undecided = entry.undecided.iter().filter(|one| one.is_open(&workspace));
+        Ok(Settled {
+            left: two.count() + undecided.count(),
+            copy: entry.clone(),
+            snapshot,
         })
     }
 
@@ -644,7 +863,24 @@ impl Project {
         brought.merged = changes.those_in(&plan.merged);
         brought.skipped = state.skipped.clone();
         let unsettled = plan.unsettled();
+        let undecided = plan.clashes.iter().filter_map(|clash| {
+            let file = plan.files.wanted.get(&clash.path)?.as_ref()?;
+            let is_kept = clash.kept == Some(Kept::Only);
+            is_kept.then(|| Undecided {
+                path: clash.path.clone(),
+                hash: file.hash,
+                deleted_in: match clash.deleted_in {
+                    Some(bring::COPY) => Side::Copy,
+                    _ => Side::Project,
+                },
+            })
+        });
+        let undecided: Vec<_> = undecided.collect();
+        let moved = plan.moved.iter().filter(|moved| moved.is_theirs);
+        let moved = moved.flat_map(|moved| [moved.from.clone(), moved.to.clone()]);
+        let moved: Vec<_> = moved.collect();
         let same = plan.same();
+        brought.moved = plan.moved;
         let is_refused = plan.is_blocked || into == Side::Project && !plan.clashes.is_empty();
         brought.clashes = plan.clashes;
         if is_refused {
@@ -698,6 +934,7 @@ impl Project {
             base: next,
             into,
             same,
+            moved,
             ..Point::default()
         };
         if !changes.is_empty() {
@@ -747,6 +984,17 @@ impl Project {
         point.copy_at = copy.newest();
         entry.points.push(point);
         forget_oldest(&mut entry.points);
+        match into {
+            // The project has the files as they were left, so that is decided.
+            Side::Project => entry.undecided.clear(),
+            Side::Copy => {
+                let is_new = |one: &Undecided| undecided.iter().all(|new| new.path != one.path);
+                entry
+                    .undecided
+                    .retain(|one| is_new(one) && one.is_open(&copy.store.workspace));
+                entry.undecided.extend(undecided);
+            }
+        }
         self.list.copies[place] = entry;
         self.save_list()?;
         Ok(brought)
@@ -948,7 +1196,13 @@ impl Since<'_> {
             for path in changed {
                 let with = common.get(path).cloned();
                 let (old, new) = (before.get(path), after.get(path));
-                let state = if is_gone || is_file_gone(point, path) {
+                let is_renamed = point.moved.contains(path);
+                let state = if is_renamed && (is_gone || is_file_gone(point, path)) {
+                    // One side had it with the changes of the other, which both never had.
+                    older(path)
+                } else if is_renamed {
+                    continue;
+                } else if is_gone || is_file_gone(point, path) {
                     self.without(with, new, old, older(path))?
                 } else if is_moved {
                     // It came back. If that cannot be put in, less is known, as before.
@@ -1039,11 +1293,12 @@ fn still_open(open: &Unsettled) -> Clash {
         path: open.path.clone(),
         reason: "it still has two versions".into(),
         kept: Some(if open.beside.is_empty() {
-            bring::Kept::InFile
+            Kept::InFile
         } else {
-            bring::Kept::Beside(open.beside.clone())
+            Kept::Beside(open.beside.clone())
         }),
         is_outside: false,
+        deleted_in: None,
     }
 }
 
@@ -1061,9 +1316,46 @@ pub struct Work {
     /// So many files are newer in the project.
     pub behind: usize,
     /// Files that hold two versions.
-    pub unsettled: Vec<String>,
+    pub unsettled: Vec<Unsettled>,
+    /// Files that one side deleted and the other changed, and which side deleted them.
+    pub undecided: Vec<(String, &'static str)>,
+    /// When a changed file was last written, in ms. Unknown if files were only deleted.
+    pub changed_at: Option<i64>,
+    /// The agents that worked in it, if their steps are saved.
+    pub agents: Vec<String>,
+    /// What they are doing at this moment.
+    pub under_way: Vec<String>,
     /// Files that no snapshot has, so that they cannot be merged.
     pub skipped: Vec<Skipped>,
+}
+
+pub struct Compared {
+    pub copy: Copy,
+    pub files: Vec<Changed>,
+}
+
+/// A file that was changed in a copy.
+pub struct Changed {
+    pub path: String,
+    pub is_new: bool,
+    pub is_gone: bool,
+    /// The text that both had last, and the one in the copy. Nothing if it is not text.
+    pub before: Option<String>,
+    pub after: Option<String>,
+    pub agents: Vec<String>,
+}
+
+impl Changed {
+    pub fn lines(&self) -> Option<(usize, usize)> {
+        Some(count(self.before.as_ref()?, self.after.as_ref()?))
+    }
+}
+
+pub struct Settled {
+    pub copy: Copy,
+    /// So many conflicts are left in the copy.
+    pub left: usize,
+    pub snapshot: Option<Snapshot>,
 }
 
 #[derive(Default, Clone, Copy, PartialEq, Eq, Debug)]
@@ -1085,6 +1377,8 @@ pub struct Brought {
     pub deleted: Vec<String>,
     /// Those of the modified ones that both sides had changed.
     pub merged: Vec<String>,
+    /// Files with a new name on one side, that also have the changes of the other.
+    pub moved: Vec<Moved>,
     pub clashes: Vec<Clash>,
     pub skipped: Vec<Skipped>,
     pub snapshot: Option<Snapshot>,

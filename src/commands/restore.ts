@@ -173,23 +173,32 @@ async function saveOpenFiles(
 ): Promise<boolean> {
   const root = snapshotManager.getWorkspaceRoot() ?? '';
   const affected = new Set(changes.map(({ relativePath }) => relativePath));
+  return await saveUnsaved(
+    (file) => affected.has(toSnapshotPath(root, file)),
+    action,
+    'The edits are saved first, so they are in the snapshot you can go back to.',
+  );
+}
+
+/** Asks to save the open files that `isAffected` picks by their full path. */
+export async function saveUnsaved(
+  isAffected: (file: string) => boolean,
+  action: string,
+  why: string,
+): Promise<boolean> {
   const unsaved = vscode.workspace.textDocuments.filter(
     ({ isDirty, uri }) =>
-      isDirty &&
-      uri.scheme === 'file' &&
-      affected.has(toSnapshotPath(root, uri.fsPath)),
+      isDirty && uri.scheme === 'file' && isAffected(uri.fsPath),
   );
   if (unsaved.length === 0) {
     return true;
   }
-  const names = unsaved.map(({ uri }) => toSnapshotPath(root, uri.fsPath));
+  const names = unsaved.map(({ uri }) => vscode.workspace.asRelativePath(uri));
   const choice = await vscode.window.showWarningMessage(
     `${action} with unsaved edits in ${count(unsaved.length, 'file')}?`,
     {
       modal: true,
-      detail: `${names.join(
-        '\n',
-      )}\n\nThe edits are saved first, so they are in the snapshot you can go back to.`,
+      detail: `${names.join('\n')}\n\n${why}`,
     },
     'Save and Continue',
   );

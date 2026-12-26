@@ -247,11 +247,52 @@ snapshot you can look at all it did, and take it back.
   `copilot` or `cursor`. Then you can
   [take back a single step](../cli/README.md#save-every-step-of-an-agent) and keep
   everything that came after it.
-- **Several agents at once:** give each a copy of the project with
-  `codelapse copy add <name>` in a terminal, and
-  [bring the work together](../cli/README.md#several-agents-at-once) with
-  `codelapse copy merge <name>`. If each needs a Git branch of its own, use **CodeLapse: New
-  Worktree**.
+- **Several agents at once:** give each [a copy of the project](#copies-for-several-agents).
+  If each needs a Git branch of its own, use **CodeLapse: New Worktree**.
+
+### Copies for several agents
+
+A copy is a folder next to your project with the files as they are now. An agent that works
+in it does not get in the way of you or of other agents.
+
+1. Press **+** next to **Copies for Agents** in the CodeLapse panel and name the task.
+2. Choose **Open Terminal** and start the agent there, or open the copy in a new window.
+3. Click the copy in the panel to see the files that were changed in it. Click a file to see
+   the change. If agents [save their steps](../cli/README.md#save-every-step-of-an-agent),
+   you see which agent works at the moment, and who changed which file if there were several.
+   **also in ...** marks a file that was changed in another copy too.
+4. Press the merge button of the copy. The message afterwards has **Undo** and **Run Tests**.
+5. Remove the copy with **...** or a right click. If it has work that is not in your project,
+   you are asked first.
+
+**Run your tests after a merge.** Two changes can fit together line by line and still break
+the program, for example if one agent renames a function and another one calls it by its old
+name. CodeLapse cannot see that.
+
+#### Conflicts
+
+If the copy and your project changed the same or neighbouring lines, a merge changes nothing
+and offers **Solve Conflicts**. That brings both versions into the copy. Your project stays as
+it is until you merge again. The panel lists what is left to solve:
+
+| What happened | How to solve it |
+| --- | --- |
+| Both changed the same lines | Click the file and choose for each place, or edit it and save. **Keep copy's** and **Keep project's** do it for the whole file, and keep all changes that are not in conflict |
+| Both changed a picture or another file that is not text | Click it to see both, then **Keep copy's** or **Keep project's** |
+| One deleted the file, the other one changed it | **Keep file** or **Delete file** |
+| One renamed the file, the other one changed it | Nothing to do: the changes go into the renamed file, if at least half of its lines are still the same |
+| Both renamed the same file, each in its own way | It is not a conflict. You get both files, so delete one |
+
+- **An agent is still working:** if a step is under way, or a file in the copy was changed in
+  the last 20 seconds, you are asked before a merge. What is not merged yet can be merged later.
+- **Edits that are not saved** in this window are saved first, if you agree. CodeLapse does
+  not see edits that are not saved in another window.
+- **Ignored files** are not merged. `node_modules` is brought into a new copy;
+  `vscode-snapshots.copies.include` changes what is. Think before you add files with secrets.
+- **CodeLapse: Keep Copies Ready** makes copies in advance, so that a new one takes almost no
+  time. Each takes as much room as your files.
+
+All of this also works [in a terminal](../cli/README.md#several-agents-at-once).
 
 ## What is in a snapshot
 
@@ -292,6 +333,7 @@ do want it in Git, leave an empty `.gitignore` in `.snapshots/store`. Exports in
 | `vscode-snapshots.ux.confirmRestoreOperations` | Ask before a restore. Unsaved edits are always asked about | `true` |
 | `vscode-snapshots.autoSnapshotInterval` | Minutes between automatic snapshots of all files. `0` is off | `0` |
 | `vscode-snapshots.autoSnapshot.rules` | Automatic snapshots of some files | `[]` |
+| `vscode-snapshots.copies.include` | Ignored files and folders that a new copy for an agent gets as well | `["node_modules"]` |
 | `vscode-snapshots.git.addCommitInfo` | Save the Git branch and commit with a snapshot | `true` |
 | `vscode-snapshots.git.commitFromSnapshotEnabled` | Offer to commit a snapshot | `true` |
 | `vscode-snapshots.semanticSearch.enabled` | Search the code of all snapshots | `true` |

@@ -17,6 +17,7 @@ import { StatusBarController } from './statusBarController';
 import { addCommandToTerminals } from './terminalCommand';
 import type { API as GitAPI, GitExtension } from './types/git.d';
 import { SemanticSearchWebview } from './ui/semanticSearchWebview';
+import { Copies, COPY_SCHEME } from './ui/copies';
 import { SnapshotList } from './ui/snapshotList';
 import { SnapshotPanel } from './ui/snapshotPanel';
 
@@ -55,7 +56,13 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
     root ? new ProgramEngine(root, getProgramSettings) : null,
   );
   const list = new SnapshotList(snapshotManager);
-  const panel = new SnapshotPanel(context.extensionUri, list, snapshotManager);
+  const copies = new Copies(snapshotManager);
+  const panel = new SnapshotPanel(
+    context.extensionUri,
+    list,
+    snapshotManager,
+    copies,
+  );
   const statusBarController = new StatusBarController(snapshotManager);
   const changeNotifier = new ChangeNotifier(
     context,
@@ -66,6 +73,7 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
   context.subscriptions.push(
     snapshotManager,
     list,
+    copies,
     panel,
     statusBarController,
     changeNotifier,
@@ -74,6 +82,10 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
     vscode.workspace.registerTextDocumentContentProvider(
       'snapshot-diff',
       new SnapshotContentProvider(snapshotManager),
+    ),
+    vscode.workspace.registerTextDocumentContentProvider(
+      COPY_SCHEME,
+      copies.textsBefore,
     ),
     vscode.workspace.onDidChangeConfiguration((event) => {
       if (
@@ -102,6 +114,7 @@ async function start(context: vscode.ExtensionContext): Promise<void> {
     snapshotManager,
     list,
     panel,
+    copies,
     changeNotifier,
     gitApi,
     terminalApi,

@@ -199,7 +199,13 @@ would take the work of others for something that was deleted. `current` in the s
 for this when a workspace went back, and which merges and updates were undone, as limits can
 delete the snapshots that say so. What was undone can come back later, so it stays in the
 list as `gone`. A merge or an update can only be undone while it still counts. A merge with a conflict changes nothing; an update keeps
-both versions, and until they are settled the copy can neither be merged nor updated.
+both versions, and until they are settled the copy can neither be merged nor updated. What one
+side deleted and the other changed is noted as undecided. It is shown until somebody chooses or
+changes the file, but does not stop a merge, as there is only one version.
+
+A file that is gone on one side and has a new name there gets the changes of the other side, if
+at least half of the lines are the same. `moved`, next to the files that both had last, says
+which names belong together. Without it, a merge after an undo would lose those changes.
 
 A spare (`engine/copies/spares.rs`) is a finished copy with a hidden name. `copy add` takes
 one, restores it to the files that the copy begins with, and renames it. So it does not

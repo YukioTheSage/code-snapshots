@@ -10,6 +10,8 @@ import { log } from './logger';
  */
 export interface Engine {
   call<T = unknown>(method: string, data?: object): Promise<T>;
+  /** For what can take long. Other questions do not have to wait for it. */
+  callAside<T = unknown>(method: string, data?: object): Promise<T>;
   /** Use changed settings from the next call on. */
   restart(): void;
   dispose(): void;
@@ -93,6 +95,23 @@ export class ProgramEngine implements Engine {
       });
       child.stdin.write(`${JSON.stringify({ id, method, data })}\n`);
     });
+  }
+
+  /** In a program of its own, because one answers one question after the other. */
+  public async callAside<T = unknown>(
+    method: string,
+    data: object = {},
+  ): Promise<T> {
+    const other = new ProgramEngine(
+      this.workspaceRoot,
+      this.settings,
+      this.program,
+    );
+    try {
+      return await other.call<T>(method, data);
+    } finally {
+      other.dispose();
+    }
   }
 
   public restart(): void {

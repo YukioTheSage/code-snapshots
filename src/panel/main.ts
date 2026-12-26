@@ -1,7 +1,9 @@
 import '@vscode/codicons/dist/codicon.css';
 import './main.css';
+import { copiesSection, type CopyDetails } from './copies';
 import { count, icon, iconButton, make } from './dom';
 import type {
+  CopiesState,
   DetailsState,
   FromPage,
   ListState,
@@ -18,6 +20,8 @@ interface Kept {
   /** Groups that were opened or closed by hand. */
   groups: Record<string, boolean>;
   open: string[];
+  hidesCopies: boolean;
+  openCopies: string[];
   scroll: number;
 }
 
@@ -39,6 +43,8 @@ const kept: Kept = {
   showsPending: false,
   groups: {},
   open: [],
+  hidesCopies: false,
+  openCopies: [],
   scroll: 0,
   ...vscode.getState(),
 };
@@ -46,6 +52,7 @@ const keep = () => vscode.setState(kept);
 
 let list: ListState | undefined;
 let pending: PendingState | undefined;
+let copies: CopiesState | undefined;
 let isSaving = false;
 /** The row the keyboard is at. */
 let activeKey: string | undefined;
@@ -54,6 +61,8 @@ let anchorId: string | undefined;
 let selected = new Set<string>();
 const open = new Set(kept.open);
 const details = new Map<string, DetailsState | { error: string }>();
+const openCopies = new Set(kept.openCopies);
+const copyFiles = new Map<string, CopyDetails>();
 /** Rows are made again only when what they show changed. */
 let rows = new Map<string, { looks: string; element: HTMLElement }>();
 
@@ -62,6 +71,18 @@ const run = (
   snapshotId?: string,
   relativePath?: string,
 ) => vscode.postMessage({ type: 'run', command, snapshotId, relativePath });
+
+const runForCopy = (
+  command: PageCommand,
+  target: HTMLElement,
+  relativePath?: string,
+) =>
+  vscode.postMessage({
+    type: 'run',
+    command,
+    copyName: target.closest<HTMLElement>('[data-copy]')?.dataset.copy,
+    relativePath,
+  });
 
 // ---- The parts of the page ----
 
@@ -83,6 +104,11 @@ const composer = make(
   save,
   pendingBox,
 );
+
+const copiesBox = make('section', {
+  class: 'copies',
+  'aria-label': 'Copies for agents',
+});
 
 const filterText = make('input', {
   id: 'filter',
@@ -128,7 +154,7 @@ const scroller = make('main', { class: 'scroller' }, tree, welcome);
 /** Read aloud by screen readers. */
 const spoken = make('div', { class: 'spoken', role: 'status' });
 
-document.body.append(composer, filterBar, scroller, spoken);
+document.body.append(composer, copiesBox, filterBar, scroller, spoken);
 // ---- Showing the state ----
 
 function showComposer(): void {
@@ -228,6 +254,48 @@ function showPending(): void {
   if (fileList) {
     fileList.scrollTop = scroll;
   }
+}
+
+function showCopies(): void {
+  const { status } = list ?? { status: 'loading' };
+  copiesBox.hidden = !copies || (status !== 'ready' && status !== 'empty');
+  if (!copies) {
+    return;
+  }
+  // The rows are made again, but the one that is in use stays so.
+  const focused = copiesBox.contains(document.activeElement)
+    ? placeOf(document.activeElement as HTMLElement)
+    : undefined;
+  const scroll = copiesBox.scrollTop;
+  copiesBox.replaceChildren(
+    ...copiesSection(copies, !kept.hidesCopies, openCopies, copyFiles),
+  );
+  copiesBox.scrollTop = scroll;
+  if (focused) {
+    [...copiesBox.querySelectorAll<HTMLElement>('[tabindex], button')]
+      .find((element) => placeOf(element) === focused)
+      ?.focus({ preventScroll: true });
+  }
+}
+
+/** What tells an element from the others, also after it was made again. */
+function placeOf(element: HTMLElement): string {
+  const of = (name: string) =>
+    element.closest<HTMLElement>(`[data-${name}]`)?.dataset[name];
+  return JSON.stringify([of('copy'), of('path'), element.dataset.action]);
+}
+
+function setCopyOpen(name: string, isOpen: boolean): void {
+  if (isOpen) {
+    openCopies.add(name);
+    vscode.postMessage({ type: 'copyDetails', name });
+  } else {
+    openCopies.delete(name);
+    copyFiles.delete(name);
+  }
+  kept.openCopies = [...openCopies];
+  keep();
+  showCopies();
 }
 
 function showFilter({ status, filter }: ListState): void {
@@ -544,6 +612,22 @@ const ACTIONS: Record<string, Action> = {
   },
   compareFile: (_, id, path) => run('compareFileWithWorkspace', id, path),
   restoreFile: (_, id, path) => run('restoreFileFromSnapshot', id, path),
+  toggleCopies: () => {
+    kept.hidesCopies = !kept.hidesCopies;
+    keep();
+    showCopies();
+  },
+  newCopy: () => run('newCopy'),
+  compareCopy: (target) => runForCopy('compareCopy', target),
+  mergeCopy: (target) => runForCopy('mergeCopy', target),
+  openCopyFile: (target, _, path) =>
+    runForCopy('showCopyFileChange', target, path),
+  openConflict: (target, _, path) =>
+    runForCopy('openCopyConflict', target, path),
+  keepCopyVersion: (target, _, path) =>
+    runForCopy('keepCopyVersion', target, path),
+  keepProjectVersion: (target, _, path) =>
+    runForCopy('keepProjectVersion', target, path),
   openFolder: () => vscode.postMessage({ type: 'openFolder' }),
   automatic: () => run('manageAutoSnapshotRules'),
   gettingStarted: () => run('gettingStarted'),
@@ -557,6 +641,12 @@ document.addEventListener('click', (event) => {
   if (action) {
     const path = target.closest<HTMLElement>('[data-path]')?.dataset.path;
     ACTIONS[action.dataset.action as string]?.(action, id, path);
+    return;
+  }
+  const copy = target.closest<HTMLElement>('.copy[aria-expanded]')?.dataset
+    .copy;
+  if (copy !== undefined) {
+    setCopyOpen(copy, !openCopies.has(copy));
     return;
   }
   const row = target.closest<HTMLElement>('[role="treeitem"]');
@@ -639,13 +729,19 @@ scroller.addEventListener('scrollend', () => {
   keep();
 });
 
-pendingBox.addEventListener('keydown', (event) => {
-  const file = (event.target as HTMLElement).closest<HTMLElement>('.file');
-  if (file && (event.key === 'Enter' || event.key === ' ')) {
-    event.preventDefault();
-    file.click();
-  }
-});
+/** Rows outside the tree are buttons, and work like those. */
+for (const box of [pendingBox, copiesBox]) {
+  box.addEventListener('keydown', (event) => {
+    const target = event.target as HTMLElement;
+    if (
+      target.matches('[role="button"]') &&
+      (event.key === 'Enter' || event.key === ' ')
+    ) {
+      event.preventDefault();
+      target.click();
+    }
+  });
+}
 
 /** The keys of the lists of VS Code. */
 tree.addEventListener('keydown', (event) => {
@@ -735,12 +831,38 @@ function showList(next: ListState): void {
     }
   }
   showComposer();
+  showCopies();
   showFilter(next);
   showWelcome(next);
   showTree();
   if (isFirst) {
     scroller.scrollTop = kept.scroll;
   }
+}
+
+function takeCopies(next: CopiesState): void {
+  copies = next;
+  const present = new Set(next.copies.map(({ name }) => name));
+  for (const name of openCopies) {
+    if (present.has(name)) {
+      // Until the files of now come, the old ones stay.
+      vscode.postMessage({ type: 'copyDetails', name });
+    } else {
+      openCopies.delete(name);
+      copyFiles.delete(name);
+    }
+  }
+  kept.openCopies = [...openCopies];
+  keep();
+  showCopies();
+}
+
+function revealCopy(name: string): void {
+  kept.hidesCopies = false;
+  setCopyOpen(name, true);
+  [...copiesBox.querySelectorAll<HTMLElement>('.copy')]
+    .find(({ dataset }) => dataset.copy === name)
+    ?.scrollIntoView({ block: 'start' });
 }
 
 function reveal(id: string): void {
@@ -775,6 +897,18 @@ window.addEventListener('message', ({ data }: MessageEvent<ToPage>) => {
         details.set(data.id, data.details ?? { error: data.error ?? '' });
         showTree();
       }
+      break;
+    case 'copies':
+      takeCopies(data.copies);
+      break;
+    case 'copyDetails':
+      if (openCopies.has(data.name)) {
+        copyFiles.set(data.name, data.details ?? { error: data.error ?? '' });
+        showCopies();
+      }
+      break;
+    case 'revealCopy':
+      revealCopy(data.name);
       break;
     case 'reveal':
       reveal(data.id);

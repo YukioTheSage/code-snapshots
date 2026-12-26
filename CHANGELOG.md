@@ -25,6 +25,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   both versions into the copy where two changed the same lines. `copy prepare` keeps a copy
   ready, so that the next one takes 23 instead of 177 ms for 10,000 files on Linux. See
   [Several agents at once](cli/README.md#several-agents-at-once).
+- Copies for agents in the panel of VS Code: make, open, compare, merge, update and remove
+  them with a click, and see which agent changed what. Conflicts are listed and solved there,
+  also for pictures and deleted files. A merge asks first if an agent may still be working,
+  and can be undone. See [Copies for several agents](docs/USER_GUIDE.md#copies-for-several-agents).
+- `codelapse copy compare` shows what was changed in a copy, and `codelapse copy settle` solves
+  the conflicts in a file with one of the two versions.
+- A merge follows renames: if one side renamed a file and the other changed it, the changes go
+  into the renamed file.
 - `codelapse agent setup` saves every step of Claude Code, Codex, GitHub Copilot CLI and
   Cursor, also commands. `codelapse agent undo` takes back one step, or all since your last
   message, and keeps later edits. See

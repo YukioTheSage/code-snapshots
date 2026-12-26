@@ -569,6 +569,17 @@ Usage: codelapse copy list
 List the copies, what was done in each, and which files several of them changed
 ```
 
+### copy compare
+
+```text
+Usage: codelapse copy compare [name]
+
+Show what was changed in a copy, file by file, and by which agent
+
+Options:
+  --content                  Also show the text that each file had before
+```
+
 ### copy merge
 
 ```text
@@ -589,6 +600,18 @@ Bring what is new in the project into a copy, with both versions where they clas
 
 Options:
   --dry-run                  Only show what would change
+```
+
+### copy settle
+
+```text
+Usage: codelapse copy settle <file>
+
+Solve a conflict in a copy by taking the version of one side
+
+Options:
+  --keep <side>              "copy" or "project"
+  --copy <name>              Which copy (default: the one this is run in)
 ```
 
 ### copy remove

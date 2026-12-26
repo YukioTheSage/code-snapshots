@@ -45,6 +45,10 @@ function registeredCommandIds(): Set<string> {
   return new Set([
     ...registerCommand.mock.calls.map(([id]) => id as string),
     'vscode-snapshots.getApi',
+    'vscode-snapshots.keepCopyVersion',
+    'vscode-snapshots.keepProjectVersion',
+    'vscode-snapshots.openCopyConflict',
+    'vscode-snapshots.showCopyFileChange',
   ]);
 }
 
@@ -125,6 +129,10 @@ describe('manifest consistency', () => {
     expect(hidden.sort()).toEqual([
       'vscode-snapshots.compareFileWithWorkspace',
       'vscode-snapshots.getApi',
+      'vscode-snapshots.keepCopyVersion',
+      'vscode-snapshots.keepProjectVersion',
+      'vscode-snapshots.openCopyConflict',
+      'vscode-snapshots.showCopyFileChange',
       'vscode-snapshots.showFileChange',
     ]);
   });
@@ -194,7 +202,7 @@ describe('manifest consistency', () => {
     expect(entries.length).toBeGreaterThan(0);
     for (const { when = '' } of entries) {
       expect(when).toContain('webviewId == codelapseSnapshots');
-      expect(when).toMatch(/webviewSection (== snapshot|== file|=~ )/);
+      expect(when).toMatch(/webviewSection (== snapshot|== file|== copy|=~ )/);
     }
   });
 

@@ -1,5 +1,6 @@
 //! Differences between two texts, line by line.
 
+use hashbrown::HashMap;
 use std::borrow::Cow;
 use std::fmt::Write;
 use std::ops::Range;
@@ -328,6 +329,55 @@ pub fn merge_with_both(base: &str, a: &str, b: &str, names: [&str; 2]) -> String
 pub const BOTH_START: &str = "<<<<<<<";
 pub const BOTH_END: &str = ">>>>>>>";
 
+/// Takes the version of one side wherever merge_with_both left two. Nothing if the lines
+/// around them are not as it wrote them, so that it is not clear what belongs where.
+pub fn take_side(text: &str, names: [&str; 2], first: bool) -> Option<String> {
+    let start = format!("{BOTH_START} {}", names[0]);
+    let end = format!("{BOTH_END} {}", names[1]);
+    let mut out = String::with_capacity(text.len());
+    let mut found = false;
+    // Outside, or in the first or the second version.
+    let mut place = 0;
+    for line in text.split_inclusive('\n') {
+        let mark = line.trim_end();
+        let next = match place {
+            0 if mark == start => 1,
+            1 if mark == "=======" => 2,
+            2 if mark == end => 0,
+            _ if mark == start || mark == end || place != 0 && mark == "=======" => return None,
+            _ => {
+                if place == 0 || first == (place == 1) {
+                    out.push_str(line);
+                }
+                continue;
+            }
+        };
+        found = true;
+        place = next;
+    }
+    (found && place == 0).then_some(out)
+}
+
+/// How much of two texts is the same, from 0 to 1, going by whole lines in any order.
+pub fn likeness(a: &str, b: &str) -> f64 {
+    let longest = a.len().max(b.len());
+    if longest == 0 {
+        return 0.0;
+    }
+    let mut lines: HashMap<&str, usize> = HashMap::new();
+    for line in a.lines() {
+        *lines.entry(line).or_default() += 1;
+    }
+    let mut same = 0;
+    for line in b.lines() {
+        if let Some(left) = lines.get_mut(line).filter(|left| **left > 0) {
+            *left -= 1;
+            same += line.len() + 1;
+        }
+    }
+    (same as f64 / longest as f64).min(1.0)
+}
+
 /// In the layout of today's CLI.
 pub fn unified(path: &str, old: &str, new: &str) -> String {
     let diff = LineDiff::new(old, new, false);
@@ -494,6 +544,42 @@ mod tests {
             both("1\n2\n3\n4\n5\n", "A\n5\n", "1\nB\n3\nC\n5\n"),
             "<<<<<<< mine\nA\n=======\n1\nB\n3\nC\n>>>>>>> theirs\n5\n"
         );
+    }
+
+    #[test]
+    fn one_of_two_versions_can_be_taken() {
+        let names = ["mine", "theirs"];
+        for (base, a, b) in [
+            ("1\n2\n3\n4\n5\n", "A\n2\n3\n4\nX\n", "B\n2\n3\n4\nY\n"),
+            ("a\r\nb\r\n", "a\r\nc\r\n", "a\r\nd\r\n"),
+            ("1\n2\n", "1\n", "1\nB\n"),
+        ] {
+            let both = merge_with_both(base, a, b, names);
+            assert_eq!(take_side(&both, names, true).as_deref(), Some(a));
+            assert_eq!(take_side(&both, names, false).as_deref(), Some(b));
+        }
+        // What only one side changed stays, whichever version is taken.
+        let both = merge_with_both("1\n2\n3\n4\n", "A\n2\n3\n4\n", "B\n2\n3\nZ\n", names);
+        assert_eq!(
+            take_side(&both, names, true).as_deref(),
+            Some("A\n2\n3\nZ\n")
+        );
+        for unclear in [
+            "no marks\n",
+            "<<<<<<< mine\na\n",
+            "<<<<<<< mine\na\n=======\nb\n=======\nc\n>>>>>>> theirs\n",
+            "a\n=======\nb\n>>>>>>> theirs\n",
+        ] {
+            assert_eq!(take_side(unclear, names, true), None, "{unclear:?}");
+        }
+    }
+
+    #[test]
+    fn likeness_goes_by_lines() {
+        assert_eq!(likeness("a\nb\n", "b\na\n"), 1.0);
+        assert_eq!(likeness("a\nb\n", "c\nd\n"), 0.0);
+        assert_eq!(likeness("a\nb\nc\nd\n", "a\nb\nx\ny\n"), 0.5);
+        assert_eq!(likeness("", ""), 0.0);
     }
 
     #[test]

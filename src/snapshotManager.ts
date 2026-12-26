@@ -209,6 +209,17 @@ export class SnapshotManager implements vscode.Disposable {
     return await this.engine.call<T>(method, data);
   }
 
+  /** The same for what can take long, so that nothing else has to wait. */
+  public async askAside<T = unknown>(
+    method: string,
+    data?: object,
+  ): Promise<T> {
+    if (!this.engine) {
+      throw new Error('No workspace folder open');
+    }
+    return await this.engine.callAside<T>(method, data);
+  }
+
   // ---- The list of snapshots ----
 
   /** Reads the list again, and tells the views if it changed. */

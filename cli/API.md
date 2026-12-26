@@ -85,6 +85,7 @@ finds the name of the pattern as a word.
 | `chunkSnapshot` |  | Answered by VS Code |
 | `cleanUpStore` | `store cleanup` | toLimit |
 | `clearLogs` | `diagnostics clear-logs` | olderThan, level |
+| `compareProjectCopy` | `copy compare` | name, includeContent |
 | `compareSnapshotFile` | `files compare` | **snapshotId1**, **snapshotId2**, **filePath**, contextLines, ignoreWhitespace |
 | `compareSnapshots` | `snapshot compare` | **snapshotId1**, **snapshotId2** |
 | `compareSnapshotWithGitCommit` | `git compare` | **snapshotId**, **commitHash**, includeFileList |
@@ -154,6 +155,7 @@ finds the name of the pattern as a word.
 | `searchCode` |  | **query**, snapshotIds, languages, limit, scoreThreshold, model, vector |
 | `searchSnapshots` |  | **query**, snapshotIds, languages, limit, scoreThreshold, model, vector |
 | `setConfig` | `config set` | **key**, **value** |
+| `settleProjectCopy` | `copy settle` | **filePath**, name, keep |
 | `streamLogs` |  |  |
 | `switchBranch` | `git checkout` | **name** |
 | `takeSnapshot` | `snapshot create` | description, tags, notes, taskReference, isFavorite, isSelective, selectedFiles, skipUnchanged |

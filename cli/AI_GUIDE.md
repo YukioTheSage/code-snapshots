@@ -122,6 +122,7 @@ The dry run answers with the files in `changes.added`, `changes.modified` and
 | List the saved steps of agents | `codelapse agent steps --limit 10` or `--file <path>` |
 | Undo one step and keep later edits | `codelapse agent undo <id>` |
 | Make a copy of the project for another agent | `codelapse copy add <name>` |
+| See what was changed in a copy | `codelapse copy compare <name>` |
 | Bring the work in a copy into the project | `codelapse copy merge <name>` |
 | Commit a snapshot, if the user asked for a commit | `codelapse git commit <id> -m "<message>"` |
 | Check that nothing is damaged | `codelapse store verify` |
@@ -145,6 +146,7 @@ the work of the others. Give each its own copy of the project:
 ```sh
 codelapse copy add login      # then let the agent work in "path"
 codelapse copy list           # "changedInSeveral" names files that several copies changed
+codelapse copy compare login  # what was changed in it, and by which agent
 codelapse copy merge login    # when its work is done and tested
 codelapse copy remove login
 ```
@@ -154,7 +156,8 @@ codelapse copy remove login
 
 1. Run `codelapse copy update`. It brings the work of others into your copy.
 2. If the answer has `conflicts`, do what `settle` says for each file. Keep the intent of
-   both versions. If you cannot, ask the user.
+   both versions. If one version is right as it is, `codelapse copy settle <file> --keep copy`
+   or `--keep project` takes it. If you cannot tell, ask the user.
 3. Run the tests.
 4. Run `codelapse copy merge`. If it fails with `conflicts`, begin again with step 1.
 

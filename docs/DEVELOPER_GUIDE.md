@@ -43,6 +43,7 @@ the store, saving, restoring and the crash safety.
 | `terminalCommand.ts` | Makes `codelapse` work in the terminals of VS Code |
 | `config.ts`, `configSource.ts` | Settings, and where each value comes from |
 | `ui/snapshotPanel.ts`, `snapshotList.ts`, `pendingChanges.ts` | The panel in the sidebar: the view, what is in its list, and which files are in no snapshot yet |
+| `ui/copies.ts`, `commands/copy.ts` | Copies for agents: what is in each, kept up to date while the panel is open, and the commands for them |
 | `panel/` | The page in that panel. It runs in a browser and is bundled into `dist/panel` |
 | `ui/describeSnapshot.ts` | How names, times and changes are written, the same everywhere |
 | `ui/snapshotInput.ts`, `filterPicker.ts` and other pickers | What the commands ask |

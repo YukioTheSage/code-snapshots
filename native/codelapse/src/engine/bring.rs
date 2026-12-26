@@ -8,7 +8,7 @@ use super::change::{Files, InTheWay, State};
 use super::compare::differing_across;
 use super::tree::FileMap;
 use super::{Hash, Kind, Snapshot, Store, TreeEntry};
-use crate::diff::{BOTH_END, BOTH_START, as_text, merge, merge_with_both};
+use crate::diff::{BOTH_END, BOTH_START, as_text, likeness, merge, merge_with_both, take_side};
 use crate::fs;
 use crate::path::{base_name, join, parent};
 use anyhow::{Result, bail};
@@ -27,6 +27,16 @@ pub struct Clash {
     pub kept: Option<Kept>,
     /// The cause is a file that is in no snapshot, so an update does not bring it.
     pub is_outside: bool,
+    /// The folder in which the file was deleted, if that is the cause.
+    pub deleted_in: Option<&'static str>,
+}
+
+/// A file that one side has under a new name, with what the other side changed in it.
+pub struct Moved {
+    pub from: String,
+    pub to: String,
+    /// The other side of the merge renamed it, and not the one that is changed.
+    pub is_theirs: bool,
 }
 
 /// Where the versions of both sides are.
@@ -48,6 +58,11 @@ pub struct Unsettled {
     /// The file with the other version. Without it both are in the file.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub beside: String,
+}
+
+/// The text with only the version of the copy, or of the project.
+pub fn take_version(text: &str, of_copy: bool) -> Option<String> {
+    take_side(text, [MINE, PROJECT], of_copy)
 }
 
 impl Unsettled {
@@ -94,6 +109,7 @@ pub struct Plan<'a> {
     /// These are not in the other folder's snapshot, but may well be there. They
     /// stay as they were at the base.
     pub left_out: Vec<(String, State)>,
+    pub moved: Vec<Moved>,
 }
 
 /// What became of a file that both sides changed.
@@ -131,6 +147,7 @@ pub fn plan<'a>(wish: &Wish<'a>) -> Result<Plan<'a>> {
         clashes: Vec::new(),
         is_blocked: false,
         left_out,
+        moved: Vec::new(),
     };
     // The other version of these goes into a file beside them.
     let mut beside = BTreeMap::new();
@@ -144,6 +161,7 @@ pub fn plan<'a>(wish: &Wish<'a>) -> Result<Plan<'a>> {
             &mut beside,
         )?;
     }
+    plan.follow_renames(wish, &old, &new)?;
     plan.clear_the_way(wish, &paths, &new, &mut beside)?;
     if wish.into_copy && !plan.is_blocked {
         for (path, reason) in beside {
@@ -158,6 +176,7 @@ pub fn plan<'a>(wish: &Wish<'a>) -> Result<Plan<'a>> {
                 reason,
                 kept: None,
                 is_outside,
+                deleted_in: None,
             });
         }
     }
@@ -173,7 +192,146 @@ impl Plan<'_> {
             reason: reason.into(),
             kept,
             is_outside: false,
+            deleted_in: None,
         });
+    }
+
+    fn clash_with_deleted(&mut self, path: &str, side: &'static str, by: &str, kept: Option<Kept>) {
+        self.clash(
+            path,
+            format!("the {side} deleted it and the {by} changed it"),
+            kept,
+        );
+        if let Some(clash) = self.clashes.last_mut() {
+            clash.deleted_in = Some(side);
+        }
+    }
+
+    /// A file that one side deleted and the other changed was often renamed. Then the
+    /// change belongs in the file with the new name.
+    fn follow_renames(&mut self, wish: &Wish, old: &FileMap, new: &FileMap) -> Result<()> {
+        let (here, there) = if wish.into_copy {
+            (COPY, PROJECT)
+        } else {
+            (PROJECT, COPY)
+        };
+        let deleted = self.clashes.iter();
+        let deleted = deleted.filter_map(|clash| Some((clash.path.clone(), clash.deleted_in?)));
+        let deleted: Vec<_> = deleted.collect();
+        if deleted.is_empty() {
+            return Ok(());
+        }
+        // What is new on each side, and not on the other.
+        let theirs = new
+            .iter()
+            .filter(|(path, _)| !old.contains_key(*path) && self.files.is_new(path))
+            .map(|(path, file)| (path.clone(), file.clone()));
+        let mut theirs: Vec<_> = theirs.collect();
+        let mut ours = Vec::new();
+        if deleted.iter().any(|(_, side)| *side == here) {
+            for (path, before, after) in
+                differing_across(wish.to, Some(wish.from), wish.base, wish.files)?
+            {
+                if let (None, Some(after)) = (before, after)
+                    && !new.contains_key(&path)
+                    && !old.contains_key(&path)
+                {
+                    ours.push((path, after));
+                }
+            }
+        }
+        for (path, side) in deleted {
+            let is_theirs = side == there;
+            let Some(before) = old.get(&path) else {
+                continue;
+            };
+            let names = if is_theirs { &mut theirs } else { &mut ours };
+            let Some(at) = self.new_name(&path, before, names)? else {
+                continue;
+            };
+            let (to, renamed) = names.swap_remove(at);
+            let (mine, change) = if is_theirs {
+                let Some(Some(mine)) = self.files.wanted.get(&path).cloned() else {
+                    continue;
+                };
+                (mine, renamed)
+            } else {
+                // Only if it is still as in the snapshot.
+                match self.files.now(&to, &FileMap::new()) {
+                    Ok(Some(now)) if now.hash == renamed.hash => {}
+                    _ => continue,
+                }
+                (renamed, new[&path].clone())
+            };
+            let state = match self.put_together(&to, Some(before), Some(&change), Some(mine))? {
+                Together::Is(state) => state,
+                Together::SameLines(text) => {
+                    let reason = format!(
+                        "the {side} renamed {path} to this, and both changed the same lines"
+                    );
+                    self.clashes.retain(|clash| clash.path != path);
+                    self.clash(&to, reason, wish.into_copy.then_some(Kept::InFile));
+                    let (hash, size) = self.files.make(text.into_bytes());
+                    Some(TreeEntry {
+                        hash,
+                        size,
+                        ..change
+                    })
+                }
+                _ => continue,
+            };
+            self.clashes.retain(|clash| clash.path != path);
+            self.files.wanted.insert(path.clone(), None);
+            self.files.wanted.insert(to.clone(), state);
+            self.moved.push(Moved {
+                from: path,
+                to,
+                is_theirs,
+            });
+        }
+        Ok(())
+    }
+
+    /// Which of the new files is this one. At least half of it has to be the same.
+    fn new_name(
+        &self,
+        path: &str,
+        before: &TreeEntry,
+        names: &[(String, TreeEntry)],
+    ) -> Result<Option<usize>> {
+        const LEAST: f64 = 0.5;
+        /// Larger ones, and more of them, only if they are the same or have the same name.
+        const LARGE: i64 = 1 << 20;
+        const MANY: usize = 300;
+        if !before.kind.is_regular() || before.size == 0 {
+            return Ok(None);
+        }
+        let old = self.files.content(path, &before.hash)?;
+        let Some(old) = as_text(&old) else {
+            return Ok(None);
+        };
+        let mut best = None;
+        let mut best_score = LEAST;
+        for (i, (name, file)) in names.iter().enumerate() {
+            let has_same_name = base_name(name) == base_name(path);
+            let mut score = if !file.kind.is_regular() {
+                continue;
+            } else if file.hash == before.hash {
+                1.0
+            } else if file.size > LARGE || names.len() > MANY && !has_same_name {
+                continue;
+            } else {
+                let now = self.files.content(name, &file.hash)?;
+                as_text(&now).map_or(0.0, |now| likeness(old, now))
+            };
+            if score >= LEAST && has_same_name {
+                score += 0.1;
+            }
+            if score >= best_score && (best.is_none() || score > best_score) {
+                (best, best_score) = (Some(i), score);
+            }
+        }
+        Ok(best)
     }
 
     fn bring(
@@ -219,13 +377,11 @@ impl Plan<'_> {
                     .map(|now| TreeEntry { hash, size, ..now })
             }
             Together::DeletedHere => {
-                let reason = format!("the {here} deleted it and the {there} changed it");
-                self.clash(path, reason, kept(Kept::Only));
+                self.clash_with_deleted(path, here, there, kept(Kept::Only));
                 new.cloned()
             }
             Together::DeletedThere => {
-                let reason = format!("the {there} deleted it and the {here} changed it");
-                self.clash(path, reason, kept(Kept::Only));
+                self.clash_with_deleted(path, there, here, kept(Kept::Only));
                 return Ok(());
             }
             Together::NoText => {
