@@ -1,7 +1,7 @@
 //! Saves the workspace as a snapshot.
 
 use super::scan::{Options, Scan, scan};
-use super::snapshot::Current;
+use super::snapshot::{Current, Step};
 use super::{Config, Snapshot, Store};
 use crate::git;
 use crate::util::{drop_later, now_ms, random_hex, warn};
@@ -33,6 +33,28 @@ pub fn create_if_changed(
 ) -> Result<Option<Snapshot>> {
     let (snapshot, scan) = prepare(store, config, details, &[])?;
     if is_saved_already(store, &snapshot) {
+        make_none(store, scan);
+        return Ok(None);
+    }
+    finish(store, config, snapshot, scan, "").map(Some)
+}
+
+/// Saves the workspace after a step. look_at gets the snapshot as it would be and
+/// tells what the step did. If that is nothing, a snapshot is only made when the
+/// newest ones do not hold all of this.
+pub fn create_for_step(
+    store: &mut Store,
+    config: &Config,
+    details: Details,
+    look_at: impl FnOnce(&Store, &Snapshot) -> Result<Option<Step>>,
+) -> Result<Option<Snapshot>> {
+    let (mut snapshot, scan) = prepare(store, config, details, &[])?;
+    let step = look_at(store, &snapshot);
+    if step.is_err() {
+        store.objects.discard();
+    }
+    snapshot.step = step?;
+    if snapshot.step.is_none() && is_saved_already(store, &snapshot) {
         make_none(store, scan);
         return Ok(None);
     }

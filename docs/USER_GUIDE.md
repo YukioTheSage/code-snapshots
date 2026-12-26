@@ -243,6 +243,10 @@ snapshot you can look at all it did, and take it back.
 - **By the agent:** paste [this prompt](../cli/AI_GUIDE.md#a-prompt-to-paste) into the
   file with its instructions, such as `AGENTS.md` or `CLAUDE.md`. It then takes the
   snapshots itself.
+- **Every step, by itself:** run `codelapse agent setup claude` in a terminal, or `codex`,
+  `copilot` or `cursor`. Then you can
+  [take back a single step](../cli/README.md#save-every-step-of-an-agent) and keep
+  everything that came after it.
 - **Several agents at once:** give each a folder of its own with **CodeLapse: New
   Worktree**.
 

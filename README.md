@@ -60,6 +60,11 @@ not have yet. Paste [the prompt from the agent guide](cli/AI_GUIDE.md#a-prompt-t
 into your `AGENTS.md`, `CLAUDE.md` or the rules of your editor. The rest of
 [the guide](cli/AI_GUIDE.md) is written for the agent itself.
 
+With `codelapse agent setup claude`, CodeLapse saves every step of the agent by itself, and
+`codelapse agent undo last` takes back one step and keeps all later edits. It works with
+Claude Code, Codex, GitHub Copilot CLI and Cursor.
+[Save every step](cli/README.md#save-every-step-of-an-agent) has the details.
+
 If several agents work at once, give each its own folder with `codelapse worktree add`.
 
 ## What else it does

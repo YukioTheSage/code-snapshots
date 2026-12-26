@@ -48,6 +48,7 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `commands.test.mjs`  | Single files, filters, rules, checks, exports, git hooks and help |
 | `api.test.mjs`       | `api`, `batch`, `serve` and `watch`                               |
 | `worktree.test.mjs`  | Worktrees, against what git makes, also when stopped midway       |
+| `agent.test.mjs`     | Steps of AI agents, their hooks, and undoing one step             |
 | `extension.test.mjs` | What is passed on to the extension, with a stand-in for it        |
 
 The Node CLI is still on npm (`npm install codelapse-cli@2.1.0`). With
@@ -161,6 +162,20 @@ definitions first, files named after the subject up, tests down, one file does n
 take all places. With vectors, closeness in meaning is 0.4 of the first score.
 `bench/search.mjs` measures it on questions with known answers.
 
+**Steps of AI agents** (`engine/steps.rs`, `cli/agents`). The programs of agents run
+`codelapse agent hook` before and after a tool, with JSON on standard input. Before it,
+what is new is saved, so that it does not count as the agent's. After it, a snapshot is
+taken whose record also points to two listings: the files that the step changed, as they
+were and as they are. So a step can be undone when the snapshot before it is gone. What
+other steps did in the meantime is taken out, and an edit only counts for the files it
+names. Which steps are under way is in `store/agents`; limits do not delete what those
+need. The hook answers nothing, and does nothing in a project that was not set up.
+
+An undo looks at each of these files as it is now. If it is as the step left it, the old
+one comes back. If it was edited since, the two changes are put together line by line, and
+the same or neighbouring lines are a conflict. The files are written like a restore, with a
+backup and the journal, and the undo is saved as a step.
+
 **Worktrees** (`worktree`). [docs/WORKTREES.md](../../docs/WORKTREES.md) says how they are
 made and what is done about the known dangers.
 
@@ -207,4 +222,6 @@ names and removes nothing.
 
 - Power cuts. The order of writes is meant to survive one, but the tests only
   stop the program.
+- The hooks in Cursor itself, and of any agent on Windows and macOS. Claude Code 2.1.358,
+  Codex 0.180.0 and Copilot CLI 1.0.129 were run on Linux, with a stand-in for the model.
 - macOS. The code passes the compiler's checks for it, but has not run there.

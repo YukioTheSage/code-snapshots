@@ -33,7 +33,7 @@ pub fn check<'a>(
 ) -> Vec<BrokenFile> {
     let snapshots: Vec<_> = snapshots.into_iter().collect();
     let mut has_bad_folder = false;
-    let roots = snapshots.iter().map(|snapshot| snapshot.root);
+    let roots = snapshots.iter().flat_map(|snapshot| snapshot.roots());
     let found = store.all_under(roots, |_| {
         has_bad_folder = true;
         Ok(())
@@ -72,24 +72,28 @@ fn broken_in(store: &Store, snapshot: &Snapshot, bad: &BTreeMap<Hash, String>) -
             missing: !store.objects.is_stored(&hash),
         });
     }
-    let read = store.each_file(&snapshot.root, "", &mut |path, entry| {
-        if let Some(reason) = bad.get(&entry.hash) {
+    for root in snapshot.roots() {
+        let read = store.each_file(&root, "", &mut |path, entry| {
+            if let Some(reason) = bad.get(&entry.hash) {
+                broken.push(BrokenFile {
+                    snapshot: snapshot.id.clone(),
+                    path,
+                    reason: reason.clone(),
+                    missing: !store.objects.is_stored(&entry.hash),
+                });
+            }
+        });
+        if let Err(err) = read {
             broken.push(BrokenFile {
                 snapshot: snapshot.id.clone(),
-                path,
-                reason: reason.clone(),
-                missing: !store.objects.is_stored(&entry.hash),
+                path: String::new(),
+                reason: format!("{err:#}"),
+                missing: false,
             });
         }
-    });
-    if let Err(err) = read {
-        broken.push(BrokenFile {
-            snapshot: snapshot.id.clone(),
-            path: String::new(),
-            reason: format!("{err:#}"),
-            missing: false,
-        });
     }
     broken.sort_by(|a, b| a.path.cmp(&b.path));
+    // What a step left behind is in the snapshot itself as well.
+    broken.dedup_by(|a, b| a.path == b.path && a.reason == b.reason);
     broken
 }

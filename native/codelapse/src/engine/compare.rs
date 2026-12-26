@@ -61,13 +61,6 @@ pub fn changes(store: &Store, snapshot: &Snapshot) -> Result<Comparison> {
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Difference {
-    Added,
-    Modified,
-    Deleted,
-}
-
 /// The folders read for the last two comparisons. A long history is compared
 /// step by step, and what was the new folder is then the old one.
 struct Trees<'a> {
@@ -105,7 +98,10 @@ impl<'a> Trees<'a> {
     }
 }
 
-/// Calls each(path, difference) for every file that differs between two
+/// The file on both sides, or on the one that has it.
+type Sides<'a> = (Option<&'a TreeEntry>, Option<&'a TreeEntry>);
+
+/// Calls each(path, (old, new)) for every file that differs between two
 /// folders, and steps over folders that are equal. NO_HASH stands for a folder
 /// that is not there.
 fn each_difference(
@@ -113,7 +109,7 @@ fn each_difference(
     (old, new): (Hash, Hash),
     imported: bool,
     base: &str,
-    each: &mut impl FnMut(String, Difference),
+    each: &mut impl FnMut(String, Sides),
 ) -> Result<()> {
     if old == new {
         return Ok(());
@@ -142,12 +138,29 @@ fn each_difference(
         match (old.filter(is_file), new.filter(is_file)) {
             (Some(old), Some(new)) if old.hash == new.hash && new.kind.same(old.kind, imported) => {
             }
-            (Some(_), Some(_)) => each(path, Difference::Modified),
-            (None, Some(_)) => each(path, Difference::Added),
-            (Some(_), None) => each(path, Difference::Deleted),
             (None, None) => {}
+            sides => each(path, sides),
         }
     }
+}
+
+/// A file, as it is on both sides.
+pub type Differing = (String, Option<TreeEntry>, Option<TreeEntry>);
+
+/// Every file that differs between two folders.
+pub fn differing(store: &Store, old: Hash, new: Hash) -> Result<Vec<Differing>> {
+    let mut found = Vec::new();
+    let mut trees = Trees::new(store);
+    each_difference(
+        &mut trees,
+        (old, new),
+        false,
+        "",
+        &mut |path, (old, new)| {
+            found.push((path, old.cloned(), new.cloned()));
+        },
+    )?;
+    Ok(found)
 }
 
 /// So many snapshots are compared in a row by one thread.
@@ -194,10 +207,10 @@ fn count_one(trees: &mut Trees, snapshot: &Snapshot) -> Result<Counts> {
         (old, snapshot.root),
         imported,
         "",
-        &mut |_, found| match found {
-            Difference::Added => counts.added += 1,
-            Difference::Modified => counts.modified += 1,
-            Difference::Deleted => counts.deleted += 1,
+        &mut |_, sides| match sides {
+            (None, _) => counts.added += 1,
+            (_, None) => counts.deleted += 1,
+            _ => counts.modified += 1,
         },
     )?;
     Ok(counts)

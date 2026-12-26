@@ -122,6 +122,28 @@ impl<'a> Planner<'a> {
         self.check_same_names(self.want.keys())
     }
 
+    /// Changes these files alone, from what they are now to what they should be.
+    pub fn set(&mut self, changes: Vec<(String, Option<Found>, Option<TreeEntry>)>) -> Result<()> {
+        for (path, now, wanted) in changes {
+            match (now, wanted) {
+                (Some(file), None) => {
+                    self.add_delete(&path, &file);
+                    self.have.insert(path, file);
+                }
+                (now, Some(entry)) => {
+                    if let Some(file) = now {
+                        self.have.insert(path.clone(), file);
+                    }
+                    self.want.insert(path, entry);
+                }
+                (None, None) => {}
+            }
+        }
+        // None of this was scanned.
+        self.has_unscanned = true;
+        self.check_same_names(self.want.keys())
+    }
+
     /// Compares all of the workspace with the snapshot. With save, what is read
     /// goes to the store at once, so a backup does not have to read it again.
     pub fn compare(&mut self, config: &Config, save: bool) -> Result<Scan> {
