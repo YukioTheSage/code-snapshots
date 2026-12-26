@@ -61,6 +61,8 @@ pub struct Info {
     /// Those of which something was deleted, or was about to be. A folder that is there
     /// need not be complete: files in it that somebody edited are kept.
     incomplete: Vec<String>,
+    /// Packages in those that are complete, as somebody made them.
+    own: Vec<String>,
     /// The first files that exist only here, and how many there are.
     pub at_risk: Vec<String>,
     pub at_risk_count: usize,
@@ -163,9 +165,11 @@ pub struct Leaving {
     pub filled: i64,
 }
 
+/// So many files are named.
+const NAMED: usize = 20;
+
 /// Moves the worktree aside and lets git forget it. The caller has the lock.
 pub fn keep(repo: &Repo, path: &str, worktree: &Worktree, leaving: Leaving) -> Result<Info> {
-    const NAMED: usize = 20;
     let admin = admin_dir(path)?;
     let mut at_risk = leaving.changed;
     at_risk.extend(leaving.found.at_risk);
@@ -527,6 +531,7 @@ pub fn shrink(repo: &Repo) -> Result<()> {
                 known: tracked.known,
                 changed: tracked.changed,
                 filled: info.filled,
+                main: Some(&repo.top),
                 ..Look::default()
             };
             let found = at_risk::look(&look, &[String::new()]);
@@ -542,6 +547,13 @@ pub fn shrink(repo: &Repo) -> Result<()> {
             Err(_) => now.whole = true,
             Ok((incomplete, found)) => {
                 now.again = found.again;
+                now.own = found.own;
+                for (path, bytes) in found.edited {
+                    now.at_risk_count += 1;
+                    now.at_risk_bytes += bytes;
+                    now.at_risk.push(path);
+                }
+                now.at_risk.truncate(NAMED);
                 // Said before the first one goes, as this can be stopped.
                 now.incomplete = incomplete;
                 save(repo, &now)?;
@@ -895,6 +907,7 @@ fn bring_again(
         to: path,
         stage: Some(stage),
         has: &[],
+        own: &info.own,
         drop: &|_| Ok(()),
     };
     let mut folders = super::package_folders(repo, &include);

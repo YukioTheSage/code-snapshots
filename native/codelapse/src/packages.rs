@@ -383,6 +383,8 @@ pub struct Target<'a> {
     pub stage: Option<&'a str>,
     /// The ones that it got already, because it was made in advance.
     pub has: &'a [String],
+    /// Packages in it that are complete and stay as they are.
+    pub own: &'a [String],
     /// Takes out what does not belong there.
     pub drop: &'a dyn Fn(&str) -> Result<()>,
 }
@@ -495,10 +497,11 @@ fn give_one(
         }
     }
     if target.stage.is_some() {
+        let own: HashSet<String> = target.own.iter().map(|path| join(to, path)).collect();
         // The one at the top comes last. Without it, tools see that something is missing.
         for extra in missing.iter().rev() {
             let path = &extra.path;
-            put_in_place(&join(place, path), &join(to, path))
+            put_in_place(&join(place, path), &join(to, path), &own)
                 .with_context(|| format!("Cannot move {path}"))?;
             crash_point();
         }
@@ -508,7 +511,7 @@ fn give_one(
 
 /// Moves complete packages to where they belong. Files that somebody edited can be there
 /// already, as those are kept when a worktree is removed. They stay.
-fn put_in_place(from: &str, to: &str) -> Result<()> {
+fn put_in_place(from: &str, to: &str, own: &HashSet<String>) -> Result<()> {
     if !fs::exists(to) {
         return Ok(fs::rename_folder(from, to)?);
     }
@@ -522,8 +525,8 @@ fn put_in_place(from: &str, to: &str) -> Result<()> {
         let (from, to) = (join(from, &name), join(to, &name));
         if !fs::exists(&to) {
             fs::rename(&from, &to, fs::Sync::None)?;
-        } else if is_folder(&from) && is_folder(&to) {
-            put_in_place(&from, &to)?;
+        } else if is_folder(&from) && is_folder(&to) && !own.contains(&to) {
+            put_in_place(&from, &to, own)?;
         }
         crash_point();
     }

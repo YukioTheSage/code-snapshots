@@ -342,6 +342,7 @@ fn add_with(
             to: &path,
             stage: None,
             has: &has,
+            own: &[],
             drop: &|path| spare::throw_away(repo, path),
         };
         let mut packages = packages::give(&repo.top, packages, &target)?;
@@ -1053,7 +1054,8 @@ pub fn remove(repo: &Repo, path: &str, how: &Removal, here: &str) -> Result<Opti
             if !has_work {
                 found.at_risk.extend(unlike?);
             }
-            if !has_work && found.at_risk.is_empty() {
+            // Only then nothing in it needs a second look.
+            if !has_work && found.at_risk.is_empty() && !found.is_unsure {
                 return move_away(repo, &real, worktree).map(|()| None);
             }
             let deleted = git(&real, &["ls-files", "--deleted", "-z"]);

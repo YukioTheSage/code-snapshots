@@ -21,7 +21,11 @@ export function repository(t, engine) {
   const w = workspace(t, engine);
   w.base = w.dir;
   // The home folder of whoever runs the tests stays as it is.
-  w.env = { ...env, CODELAPSE_HOME: path.join(w.base, 'home') };
+  w.env = {
+    ...env,
+    CODELAPSE_HOME: path.join(w.base, 'home'),
+    npm_config_cache: path.join(w.base, 'npm-cache'),
+  };
   w.dir = path.join(w.base, 'main');
   fs.mkdirSync(w.dir);
   w.at = (name, ...rest) => path.join(w.base, name, ...rest);

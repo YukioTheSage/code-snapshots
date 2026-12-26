@@ -129,7 +129,8 @@ branch to look in.
 If something in a worktree is nowhere else, `codelapse worktree remove` moves the worktree
 aside and keeps it for 30 days. So an edited `.env`, a local database or notes that Git
 ignores are not lost. `kept` in the answer names them. If its branch has everything, there
-is nothing to keep, and `worktree add` makes it again.
+is nothing to keep, and `worktree add` makes it again. If you installed packages in it, it is
+kept too, and `removed` in `list` names the ones that you edited as soon as they are compared.
 
 ```sh
 codelapse worktree restore                   # bring back the one that was removed last
@@ -144,8 +145,8 @@ codelapse worktree forget ../app-login       # delete it for good now
   packages in `node_modules` and Python environments as they were installed, and folders
   that a tool marks as a cache. A restore copies packages from the main folder again. What it
   does not bring back is in `missing`. Install that again.
-- Everything else is kept, also a file that you edited inside `node_modules`. It is there again
-  among the copied packages. If its folder is in `missing`, copy the file before you install,
+- Everything else is kept, also a file that you edited inside `node_modules`, whatever you
+  installed after that. It is there again among the copied packages. If its folder is in `missing`, copy the file before you install,
   as `npm ci` deletes the folder first.
 - After 30 days the next `worktree` command deletes it. `list` shows what is kept, and until
   when, in `removed`.
@@ -248,10 +249,13 @@ What stays for you to know:
 
 - `git worktree remove` still deletes ignored files without a word. Only `codelapse worktree
 remove` keeps them.
-- An edit in installed packages is not seen if you make it while the installation still runs.
-  The same goes if you replace a whole package, or files of three or more packages at once, and
-  then install something else. A file that you put into a folder which a tool marks as a cache
-  (`CACHEDIR.TAG`), such as `target` of Rust, goes with that cache.
+- An edit in installed packages is found by comparing them with what npm or pnpm downloaded,
+  with the hashes of Python packages, or with the main folder. If there is none of these, as with
+  Yarn and no packages in the main folder, only the times of files are left. Then an edit can be
+  missed if something else is installed later: one that you made within 10 seconds after the
+  first installation, or three or more packages that you replaced at once.
+- A file that you put into a folder which a tool marks as a cache (`CACHEDIR.TAG`), such as
+  `target` of Rust, goes with that cache.
 - A worktree on another drive than the repository is kept next to its old place, in
   `.codelapse-removed`.
 - A Python environment knows the folder it was made in. It is copied with a warning;

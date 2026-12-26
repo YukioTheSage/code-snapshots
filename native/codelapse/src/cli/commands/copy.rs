@@ -467,6 +467,7 @@ fn add_included(
         to,
         stage: Some(stage),
         has: &has,
+        own: &[],
         drop: &|path| Ok(fs::remove_tree(path)?),
     };
     let given = packages::give(top, packages, &target);
@@ -994,6 +995,7 @@ fn run_restore(call: &Call) -> Result<Reply> {
             to: path,
             stage: Some(&stage),
             has: &[],
+            own: &back.own,
             drop: &|_| Ok(()),
         };
         let brought = packages::bring_again(&top, &target, &folders, &mut warnings);

@@ -209,7 +209,10 @@ check('an edit is kept, also if something is installed right after it', (w) => {
     assert.deepEqual(info.onlyHere, edited);
     assert.match(message, /Not kept, as a tool makes them again: node_modules/);
     w.wt('tidy');
-    assert.deepEqual(names(keptFiles(w)), edited);
+    // The main folder does not have these two, so nothing shows how they were.
+    const unknown = ['node_modules/left-pad/index.js', 'node_modules/other/index.js'];
+    assert.deepEqual(names(keptFiles(w)), [...edited, ...unknown].sort());
+    assert.deepEqual(kept(w)[0].onlyHere, edited);
     const back = w.wt('restore');
     assert.deepEqual(back.missing, ['node_modules']);
     assert.match(back.message, /so copy those before you install/);

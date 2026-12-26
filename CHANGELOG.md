@@ -45,7 +45,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A removed worktree or copy can come back for 30 days, with changes and ignored files:
   `codelapse worktree restore` and `codelapse copy restore`. In VS Code, the message after
   removing one has **Undo**, and there are **Restore Removed Worktree** and **Restore Removed
-  Copy**. `--no-backup` keeps nothing. See [Clean up safely](docs/WORKTREES.md#clean-up-safely).
+  Copy**. Files that you edited in installed packages come back too, also if something was
+  installed after that. `--no-backup` keeps nothing. See [Clean up safely](docs/WORKTREES.md#clean-up-safely).
 - `codelapse worktree list --details` shows size, ignored files that are nowhere else, and
   whether the work is merged, also after a squash or rebase. `codelapse copy list` has
   `--details` too.

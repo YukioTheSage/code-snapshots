@@ -50,6 +50,7 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `worktree.test.mjs`     | Worktrees, against what git makes, also when stopped midway       |
 | `listed.test.mjs`       | Lists with `--details`: size, ignored files, what is merged       |
 | `removed.test.mjs`      | Removing worktrees and bringing them back, and what is kept       |
+| `edited.test.mjs`       | Edits in installed packages stay, whatever was installed later    |
 | `removed-copy.test.mjs` | The same for copies, and `.worktreeinclude` in both               |
 | `stopped.test.mjs`      | Stopping at any moment of removing and bringing back              |
 | `setup.test.mjs`        | Ports, and the command for new worktrees and copies               |
@@ -251,9 +252,19 @@ changes it. Packages go if the installer's mark is there, the installer lists th
 and pip do, and no file changed after the installation that brought its package. An
 installation writes its files without a pause, so the times that programs cannot set back
 (`ctime`) show each one as a group, also if more was installed since. A file that was
-created by one and written in place later is an edit too. A repository or snapshot store
-inside is kept as a whole. A file that is also in the main folder is not reported, but kept,
-as the one there can change.
+created by one and written in place later is an edit too.
+
+Times cannot show everything: an edit while something is installed, or many at once, looks
+like an installation. So packages that were installed after the folder was made are compared
+before anything is deleted (`downloads.rs`): with the archive in npm's cache that the lock file
+names, with the files in pnpm's store, whose names are the hashes of their content, or with
+the hashes in the `RECORD` of a Python package. Without those, the main folder shows how the
+same package was. A package that it does not have is kept. For worktrees this is done in the
+background, so `remove` only keeps the folder if there is something to compare. The list names
+what was found.
+
+A repository or snapshot store inside is kept as a whole. A file that is also in the main
+folder is not reported, but kept, as the one there can change.
 
 Before anything is deleted from packages, it is written down that they are not complete. A
 folder leaves in one step and is deleted then, so a stop never leaves half of one that looks

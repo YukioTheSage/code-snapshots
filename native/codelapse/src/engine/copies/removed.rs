@@ -44,6 +44,8 @@ pub struct Removed {
     pub again: Vec<String>,
     /// Those of which something was deleted, or was about to be.
     incomplete: Vec<String>,
+    /// Packages in those that are complete, as somebody made them.
+    own: Vec<String>,
     /// The first files that exist only here, and how many there are.
     pub at_risk: Vec<String>,
     pub at_risk_count: usize,
@@ -73,12 +75,17 @@ impl Removed {
     }
 }
 
+/// So many files are named.
+const NAMED: usize = 20;
+
 pub struct Restored {
     pub copy: Copy,
     /// What was not kept and has to be made again.
     pub missing: Vec<String>,
     /// Those of them that are there, with files that somebody edited.
     pub partly: Vec<String>,
+    /// Packages in those that are complete.
+    pub own: Vec<String>,
     pub port: Option<u16>,
     pub skipped: Vec<crate::engine::Skipped>,
 }
@@ -141,7 +148,6 @@ impl Project {
         found: Found,
         config_of: ConfigOf,
     ) -> Result<Removed> {
-        const NAMED: usize = 20;
         let copy = self.list.copies[place].clone();
         let snapshot = {
             let mut folder = copy.open(self.path(), config_of)?;
@@ -229,6 +235,7 @@ impl Project {
 
     /// Deletes the files that the store of a removed copy has, and what a tool makes again.
     pub(super) fn shrink(&mut self, config_of: ConfigOf) -> Result<()> {
+        let main = self.path().to_owned();
         for i in 0..self.list.removed.len() {
             let one = self.list.removed[i].clone();
             if one.small || one.state != State::Kept {
@@ -262,12 +269,21 @@ impl Project {
                 changed,
                 skip: vec![config.location.clone()],
                 filled: Note::read(&store.path("")).filled,
+                main: Some(&main),
                 ..Look::default()
             };
             let found = at_risk::look(&look, &[String::new()]);
             drop(store);
-            self.list.removed[i].incomplete = found.incomplete(&look);
-            self.list.removed[i].again = found.again;
+            let now = &mut self.list.removed[i];
+            now.incomplete = found.incomplete(&look);
+            now.again = found.again;
+            now.own = found.own;
+            for (path, bytes) in found.edited {
+                now.at_risk_count += 1;
+                now.at_risk_bytes += bytes;
+                now.at_risk.push(path);
+            }
+            now.at_risk.truncate(NAMED);
             self.save_list()?;
             crash_point();
             delete_rest(&one.place).with_context(|| format!("Cannot delete in {}", one.place))?;
@@ -373,6 +389,7 @@ impl Project {
         Ok(Restored {
             partly: partly.cloned().collect(),
             missing: one.incomplete.clone(),
+            own: one.own.clone(),
             port: self.give_port(path, had),
             copy: one.copy.clone(),
             skipped,

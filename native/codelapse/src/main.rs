@@ -10,6 +10,7 @@ mod at_risk;
 mod cli;
 mod dates;
 mod diff;
+mod downloads;
 mod engine;
 mod fs;
 mod git;

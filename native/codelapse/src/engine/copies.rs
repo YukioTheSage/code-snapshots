@@ -1063,7 +1063,8 @@ impl Project {
             let (found, _) = self.look_at_left_out(&copy, config_of)?;
             let is_known = work.is_ok();
             let changed = work.unwrap_or_default();
-            if !is_known || !changed.is_empty() || !found.at_risk.is_empty() {
+            let is_all_known = is_known && changed.is_empty();
+            if !is_all_known || !found.at_risk.is_empty() || found.is_unsure {
                 let removed = self.keep(place, changed, found, config_of)?;
                 return Ok((copy, Some(removed)));
             }
