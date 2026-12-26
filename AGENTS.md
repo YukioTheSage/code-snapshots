@@ -37,6 +37,8 @@ Run what fits your change, and say in the pull request what you did not run.
 - Without `--forceExit`, jest does not end.
 - After a change in Rust, build again before you run the `.mjs` tests. They use the
   program that is there.
+- The checks on GitHub use Rust 1.97.0. If a newer `clippy` complains about code you did not
+  touch, run `cargo +1.97.0 clippy` and leave that code alone.
 - `cli/HELP.md` and the methods in `cli/API.md` are written by `cli/docs.mjs`. Never
   edit them by hand.
 

@@ -56,6 +56,9 @@ node --test test/*.test.mjs
 cd ../../cli && npm test
 ```
 
+The checks on GitHub use Rust 1.97.0. A newer `clippy` can complain about code you did not touch; use
+`cargo +1.97.0 clippy` then.
+
 If you change how files are saved, restored or deleted, also run the
 [crash tests](native/codelapse/README.md#test). They stop the program at every step and look for lost
 files.
