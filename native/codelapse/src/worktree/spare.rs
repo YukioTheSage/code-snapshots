@@ -16,12 +16,14 @@
 //! taken-<id>           one that is being used
 //! removed-<id>         a worktree that git is being told to forget
 //! trash/<id>           what is to be deleted
+//! kept/<id>            a removed worktree that can come back, see kept.rs
 //! ```
 //!
 //! What else is there after a crash is deleted by the next `tidy`.
 
 use super::files::Extra;
 use super::{Place, Repo, Source, copy_extras, look_at_all};
+use crate::aside::names;
 use crate::fs::{self, Mode, Sync};
 use crate::path::{join, parent};
 use crate::util::{crash_point, random_hex, run_later, warn};
@@ -69,12 +71,6 @@ pub struct Used {
 
 fn spares(repo: &Repo) -> String {
     join(&repo.home, "spares")
-}
-
-fn names(dir: &str) -> Vec<String> {
-    let entries = fs::list(dir).unwrap_or_default();
-    let names = entries.into_iter().filter_map(|entry| entry.name.ok());
-    names.map(String::from).collect()
 }
 
 fn read_json<T: for<'a> Deserialize<'a>>(path: &str) -> Option<T> {
@@ -314,6 +310,8 @@ fn clean(repo: &Repo) -> Result<()> {
     {
         // Nobody is using a spare while this has the lock.
         let _lock = repo.lock_worktrees()?;
+        super::kept::recover(repo)?;
+        super::kept::expire(repo);
         for name in names(&repo.home) {
             let is_left = |start: &&str| name.starts_with(start);
             if ["taken-", "building-", "removed-", "t-"]
@@ -328,6 +326,7 @@ fn clean(repo: &Repo) -> Result<()> {
             throw_away(repo, &join(&spares(repo), name))?;
         }
     }
+    super::kept::shrink(repo)?;
     let trash = join(&repo.home, "trash");
     for name in names(&trash) {
         let path = join(&trash, &name);
@@ -427,7 +426,9 @@ fn build(repo: &Repo, source: &Repo, commit: &str, settings: &Settings) -> Resul
 
 /// Starts a program that does `tidy`, and does not wait for it.
 pub fn tidy_later(repo: &Repo) {
-    let has_work = settings(repo).is_some() || !names(&join(&repo.home, "trash")).is_empty();
+    let has_work = settings(repo).is_some()
+        || !names(&join(&repo.home, "trash")).is_empty()
+        || super::kept::has_work(repo);
     if !has_work || std::env::var_os("CODELAPSE_NO_BACKGROUND").is_some() {
         return;
     }

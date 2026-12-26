@@ -80,6 +80,24 @@ export function count(amount: number, one: string, many = `${one}s`): string {
   return `${amount} ${amount === 1 ? one : many}`;
 }
 
+/** The day alone, for what happens weeks from now. */
+export function dayOf(timestamp: number): string {
+  return dateFormats().day.format(timestamp);
+}
+
+/** "120 MB". Nobody needs to know it more exactly. */
+export function sizeInWords(bytes: number): string {
+  const units = ['bytes', 'KB', 'MB', 'GB', 'TB'];
+  let unit = 0;
+  while (bytes >= 1000 && unit < units.length - 1) {
+    bytes /= 1024;
+    unit += 1;
+  }
+  return `${bytes < 10 && unit > 0 ? bytes.toFixed(1) : Math.round(bytes)} ${
+    units[unit]
+  }`;
+}
+
 /** "2 modified, 1 deleted", or nothing when nothing changed. */
 export function changesInWords(summary: ChangeSummary): string {
   return (['added', 'modified', 'deleted'] as const)

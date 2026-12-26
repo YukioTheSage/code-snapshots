@@ -197,7 +197,12 @@ snapshot yourself then. The [Git Companion Guide](GIT_COMPANION.md) has more.
 
 **CodeLapse: New Worktree** makes a second folder of the project, on a branch of its
 own, next to the first. **Keep Worktrees Ready** makes them in advance, so that a new
-one takes no time. [Worktrees](WORKTREES.md) has more.
+one takes no time.
+
+**CodeLapse: Remove Worktree** shows which ones are merged, how much room they take, and
+whether they have files that are nowhere else. The message afterwards has **Undo**, and
+**CodeLapse: Restore Removed Worktree** brings one back for 30 days.
+[Worktrees](WORKTREES.md) has more, also about a command that runs in each new one.
 
 ## Using Semantic Search
 
@@ -263,7 +268,8 @@ in it does not get in the way of you or of other agents.
    **also in ...** marks a file that was changed in another copy too.
 4. Press the merge button of the copy. The message afterwards has **Undo** and **Run Tests**.
 5. Remove the copy with **...** or a right click. If it has work that is not in your project,
-   you are asked first.
+   you are asked first. The message afterwards has **Undo**, and **CodeLapse: Restore Removed
+   Copy** brings it back for 30 days.
 
 **Run your tests after a merge.** Two changes can fit together line by line and still break
 the program, for example if one agent renames a function and another one calls it by its old

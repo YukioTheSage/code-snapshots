@@ -5,6 +5,8 @@
 //! calls, and the connection to a running VS Code. The other modules are used
 //! by both.
 
+mod aside;
+mod at_risk;
 mod cli;
 mod dates;
 mod diff;
@@ -14,6 +16,7 @@ mod git;
 mod json;
 mod path;
 mod settings;
+mod setup;
 mod util;
 mod worktree;
 

@@ -13,6 +13,8 @@
 //! read or deleted: either can come from a stranger, in a cloned repository.
 //! Whoever needs both stores locks that of the project first.
 
+pub mod listed;
+pub mod removed;
 pub mod spares;
 
 use super::bring::{self, Clash, Kept, Moved, Unsettled, Wish};
@@ -28,9 +30,11 @@ use crate::diff::{as_text, count, merge};
 use crate::fs::{self, Mode, Sync};
 use crate::path::{base_name, is_full, is_under, join, parent};
 use crate::settings::DEFAULT_LOCATION;
+use crate::setup;
 use crate::util::{crash_point, now_ms, random_hex, start_threads, warn};
 use anyhow::{Context, Result, anyhow, bail};
 use rayon::prelude::*;
+use removed::Removed;
 use serde::{Deserialize, Serialize};
 use spares::{Extras, Spare, Wanted, began};
 use std::collections::{BTreeMap, BTreeSet};
@@ -70,7 +74,7 @@ fn is_id(text: &str) -> bool {
 pub struct Copy {
     pub name: String,
     pub path: String,
-    id: String,
+    pub id: String,
     pub created_at: i64,
     /// The snapshot it began with.
     pub from: String,
@@ -181,6 +185,8 @@ struct List {
     copies: Vec<Copy>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     spares: Vec<Spare>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    removed: Vec<Removed>,
     wanted: Wanted,
     /// Why there are fewer spares than there should be.
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -198,7 +204,10 @@ fn load(store: &Store) -> Result<List> {
     let mut copies = list.copies.iter();
     let is_right =
         copies.all(|copy| is_id(&copy.id) && is_full(&copy.path) && check_name(&copy.name).is_ok());
-    if !is_right || !list.spares.iter().all(Spare::is_right) {
+    if !is_right
+        || !list.spares.iter().all(Spare::is_right)
+        || !list.removed.iter().all(Removed::is_right)
+    {
         bail!("{path} is damaged");
     }
     Ok(list)
@@ -227,7 +236,10 @@ pub fn find(folder: &str, config_of: ConfigOf) -> Option<String> {
 /// The folders in the project's store that its copies need.
 pub fn needed(store: &Store) -> Result<Vec<Hash>> {
     let list = load(store)?;
-    let points = list.copies.iter().flat_map(|copy| &copy.points);
+    // One that comes back is merged like any other.
+    let removed = list.removed.iter().map(|removed| &removed.copy);
+    let points = list.copies.iter().chain(removed);
+    let points = points.flat_map(|copy| &copy.points);
     let hashes = points.flat_map(|point| [point.base, point.before, point.after]);
     Ok(hashes.filter(|hash| *hash != NO_HASH).collect())
 }
@@ -445,6 +457,7 @@ impl Project {
             kept.push(copy);
         }
         self.list.copies = kept;
+        changed |= self.settle_removed();
         changed |= self.tidy_spares();
         if changed {
             self.save_list()?;
@@ -1002,66 +1015,84 @@ impl Project {
 
     // ---- Deleting one ----
 
-    /// Deletes a copy. Without force it refuses if the project does not have all the
+    /// Deletes a copy. What exists only there is kept, and returned, unless it is to be
+    /// deleted for good. Without force it refuses if the project does not have all the
     /// work in it.
     pub fn remove(
         &mut self,
         name: &str,
         force: bool,
+        for_good: bool,
         here: &str,
         config_of: ConfigOf,
-    ) -> Result<Copy> {
+    ) -> Result<(Copy, Option<Removed>)> {
         let place = self.find(name)?;
         let copy = self.list.copies[place].clone();
         if is_under(here, &copy.path) {
             bail!("You are inside {}. Go to another folder first", copy.path);
         }
-        if fs::lstat(&copy.path).is_ok_and(|stat| stat.is_dir()) {
-            // Closed again at once, as Windows does not rename a folder in use.
-            drop(
-                copy.open(self.path(), config_of)
-                    .context("Nothing was deleted")?,
-            );
-            if !force {
-                self.check_nothing_lost(&copy, config_of)?;
-            }
-            self.list.copies[place].removing = true;
-            self.save_list()?;
-            let hidden = copy.hidden_path();
-            if let Err(err) = fs::rename_folder(&copy.path, &hidden) {
-                self.list.copies[place].removing = false;
-                self.save_list()?;
-                return Err(err).with_context(|| {
-                    format!(
-                        "Cannot delete {}, and nothing was changed. A program may be using it",
-                        copy.path
-                    )
-                });
-            }
-            crash_point();
-            self.tidy()?;
-        } else {
+        if !fs::lstat(&copy.path).is_ok_and(|stat| stat.is_dir()) {
             self.list.copies.remove(place);
             self.save_list()?;
+            return Ok((copy, None));
         }
-        Ok(copy)
-    }
-
-    fn check_nothing_lost(&mut self, copy: &Copy, config_of: ConfigOf) -> Result<()> {
-        let name = &copy.name;
-        let state = self.folder.state(String::new(), true)?;
-        let work = self.look_at(copy, &state, config_of).with_context(|| {
-            format!("It is not known what is in copy {name}. Use --force to delete it anyway")
-        })?;
-        let mut lost = work.changed;
-        lost.extend(work.skipped.into_iter().map(|skipped| skipped.path));
-        if !lost.is_empty() {
+        // Closed again at once, as Windows does not rename a folder in use.
+        drop(
+            copy.open(self.path(), config_of)
+                .context("Nothing was deleted")?,
+        );
+        if setup::is_running(&self.notes(&copy.path)) {
             bail!(
-                "Copy {name} has work that is not in the project: {}. Merge it first with: codelapse copy merge {name}. Or use --force to lose it",
-                crate::util::name_some(&lost)
+                "The setup command is still running in copy {}. Wait until it is done, or stop it",
+                copy.name
             );
         }
-        Ok(())
+        let work = self.unmerged(&copy, config_of);
+        if !force {
+            let lost = work.as_ref().map_err(|err| {
+                anyhow!("It is not known what is in copy {name}: {err:#}. Use --force to remove it anyway, which you can undo for 30 days")
+            })?;
+            if !lost.is_empty() {
+                bail!(
+                    "Copy {name} has work that is not in the project: {}. Merge it first with: codelapse copy merge {name}. Or use --force, which you can undo for 30 days",
+                    crate::util::name_some(lost)
+                );
+            }
+        }
+        if !for_good {
+            let (found, _) = self.look_at_left_out(&copy, config_of)?;
+            let is_known = work.is_ok();
+            let changed = work.unwrap_or_default();
+            if !is_known || !changed.is_empty() || !found.at_risk.is_empty() {
+                let removed = self.keep(place, changed, found, config_of)?;
+                return Ok((copy, Some(removed)));
+            }
+        }
+        self.list.copies[place].removing = true;
+        self.save_list()?;
+        let hidden = copy.hidden_path();
+        if let Err(err) = fs::rename_folder(&copy.path, &hidden) {
+            self.list.copies[place].removing = false;
+            self.save_list()?;
+            return Err(err).with_context(|| {
+                format!(
+                    "Cannot delete {}, and nothing was changed. A program may be using it",
+                    copy.path
+                )
+            });
+        }
+        crash_point();
+        self.tidy()?;
+        Ok((copy, None))
+    }
+
+    /// The files in a copy that the project does not have like this.
+    fn unmerged(&mut self, copy: &Copy, config_of: ConfigOf) -> Result<Vec<String>> {
+        let state = self.folder.state(String::new(), true)?;
+        let work = self.look_at(copy, &state, config_of)?;
+        let mut lost = work.changed;
+        lost.extend(work.skipped.into_iter().map(|skipped| skipped.path));
+        Ok(lost)
     }
 }
 

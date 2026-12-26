@@ -439,6 +439,11 @@
         "category": "CodeLapse"
       },
       {
+        "command": "vscode-snapshots.restoreCopy",
+        "title": "Restore Removed Copy...",
+        "category": "CodeLapse"
+      },
+      {
         "command": "vscode-snapshots.prepareCopies",
         "title": "Keep Copies Ready...",
         "category": "CodeLapse"
@@ -456,6 +461,11 @@
       {
         "command": "vscode-snapshots.removeWorktree",
         "title": "Remove Worktree...",
+        "category": "CodeLapse"
+      },
+      {
+        "command": "vscode-snapshots.restoreWorktree",
+        "title": "Restore Removed Worktree...",
         "category": "CodeLapse"
       },
       {
@@ -854,6 +864,10 @@
           "when": "workspaceFolderCount > 0"
         },
         {
+          "command": "vscode-snapshots.restoreCopy",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
           "command": "vscode-snapshots.prepareCopies",
           "when": "workspaceFolderCount > 0"
         },
@@ -867,6 +881,10 @@
         },
         {
           "command": "vscode-snapshots.removeWorktree",
+          "when": "workspaceFolderCount > 0"
+        },
+        {
+          "command": "vscode-snapshots.restoreWorktree",
           "when": "workspaceFolderCount > 0"
         },
         {

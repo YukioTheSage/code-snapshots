@@ -304,7 +304,7 @@ pub fn remove_tree(path: &str) -> Result<()> {
     };
     match lstat(path) {
         Err(Error::NotFound) => return Ok(()),
-        Ok(stat) if matches!(stat.kind, StatKind::File | StatKind::Other) => return remove(path),
+        Ok(stat) if !stat.is_dir() => return remove(path),
         _ => {}
     }
     match is_gone(remove_all(path)) {

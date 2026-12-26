@@ -11,6 +11,15 @@ const login: Copy = {
 const changes = { added: [], modified: ['src/a.ts'], deleted: [] };
 const snapshot = { id: 'step-1' };
 
+const kept = {
+  id: 'id-1',
+  name: 'login',
+  path: login.path,
+  removedAt: Date.now(),
+  keptUntil: new Date(2030, 0, 25).getTime(),
+  onlyHereCount: 0,
+};
+
 type Answer = unknown | ((data: never) => unknown);
 
 function harness(answers: Record<string, Answer> = {}, copy: object = {}) {
@@ -43,7 +52,9 @@ function harness(answers: Record<string, Answer> = {}, copy: object = {}) {
       copies: [{ ...login, ...copy }],
       changedInSeveral: [],
       spares: { ready: 0, wanted: 0, included: [] },
+      removed: [kept],
     },
+    removeProjectCopy: {},
     ...answers,
   };
   const ask = jest.fn(async (method: string, data?: object) => {
@@ -242,7 +253,7 @@ describe('copies for agents', () => {
     });
     await run.removeCopy(row);
     expect(vscode.window.showWarningMessage).toHaveBeenCalledWith(
-      'Remove copy "login" and lose the work in it?',
+      'Remove copy "login" anyway? You can undo that for 30 days.',
       {
         modal: true,
         detail: 'Copy login has work that is not in the project: a.ts.',
@@ -256,6 +267,23 @@ describe('copies for agents', () => {
       name: 'login',
       force: true,
     });
+  });
+
+  it('offers to undo a removal, and restores one later', async () => {
+    const { run, asked } = harness({
+      removeProjectCopy: { kept },
+      restoreProjectCopy: { path: login.path },
+    });
+    answerWith('Information', 'Undo');
+    await run.removeCopy(row);
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(
+      jest.mocked(vscode.window.showInformationMessage).mock.calls[0][0],
+    ).toMatch(/^Copy "login" removed\. You can undo that until .*25.*\.$/);
+    expect(asked('restoreProjectCopy')).toEqual([{ name: 'id-1' }]);
+
+    await run.restoreCopy();
+    expect(asked('restoreProjectCopy')).toHaveLength(2);
   });
 
   it('can remove a copy whose folder is gone, and do nothing else with it', async () => {
