@@ -44,6 +44,7 @@ Commands, paths, settings and keys go in backticks: `Ctrl+Alt+S`. Headings are i
 | JSON calls | `cli/API.md`; its table is written by `cli/docs.mjs` |
 | Rules for AI agents that use CodeLapse | `cli/AI_GUIDE.md` |
 | Rules for AI agents that change this repository | `AGENTS.md` |
+| Running a server for linked computers | `docs/LINK_SERVER.md` |
 | Git, worktrees, problems | `docs/GIT_COMPANION.md`, `docs/WORKTREES.md`, `docs/TROUBLESHOOTING.md` |
 | How the code is built up | `docs/DEVELOPER_GUIDE.md`, `native/codelapse/README.md` |
 

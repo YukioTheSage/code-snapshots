@@ -179,7 +179,9 @@ impl Current {
     pub fn went_back(&self, snapshot: &Snapshot, next: i64, files: &[String]) -> Current {
         const MOST: usize = 100;
         let mut current = self.clone();
-        if snapshot.sequence + 1 < next {
+        // It can also go forward again to the newest one, right after it went back.
+        let was_back = self.jumps.last().is_some_and(|last| last.at == next);
+        if snapshot.sequence + 1 < next || was_back {
             current.jumps.push(Jump {
                 at: next,
                 to: snapshot.sequence,
@@ -304,8 +306,11 @@ mod tests {
         let current = current.restored_to(&at(3), 6);
         assert_eq!(known(&current), [1, 2, 3, 6]);
         // Going to the newest one leaves nothing.
+        let new = Current::default().moved_to(&at(3));
+        assert!(new.restored_to(&at(3), 4).jumps.is_empty());
+        // It goes to the newest one, right after it went back.
         let same = current.restored_to(&at(5), 6);
-        assert_eq!(same.jumps.len(), 2);
+        assert_eq!(known(&same), [1, 4, 5, 6]);
         // One folder goes back alone.
         let current = same.went_back(&at(3), 7, &["src".into()]);
         assert_eq!(known(&current), known(&same));

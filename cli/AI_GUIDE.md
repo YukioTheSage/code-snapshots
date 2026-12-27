@@ -130,6 +130,7 @@ The dry run answers with the files in `changes.added`, `changes.modified` and
 | See what was changed in a copy | `codelapse copy compare <name>` |
 | Bring the work in a copy into the project | `codelapse copy merge <name>` |
 | Bring the work in another copy into yours | `codelapse copy take <name>` |
+| Bring the work on another computer into the project | `codelapse link take <name>` |
 | Commit a snapshot, if the user asked for a commit | `codelapse git commit <id> -m "<message>"` |
 | Check that nothing is damaged | `codelapse store verify` |
 
@@ -161,8 +162,9 @@ codelapse copy remove login
 `[CodeLapse]` can come with the answer of a tool, or an edit is not made and the note is the
 reason. It tells what another agent changed in its copy. The user set this up. Do this:
 
-1. Run `codelapse copy take <name>`, the command in the note. It brings the work of the other
-   agent into your copy and keeps yours. If the answer has `conflicts`, do what `settle` says.
+1. Run the command in the note: `codelapse copy take <name>`, or `codelapse link take <name>` if
+   the other agent is on another computer. It brings the work of the other
+   agent into your folder and keeps yours. If the answer has `conflicts`, do what `settle` says.
 2. Read the file again and make your edit fit.
 3. If your edit was right as it was, make it again. It is held only once.
 
@@ -188,6 +190,11 @@ a merge back, run `codelapse agent undo <snapshot.id>`.
   them. Ask the user before you include secrets such as `.env`.
 - `codelapse copy prepare --count 3` keeps copies ready, so that `copy add` takes almost no
   time. Each takes as much room as the files of the project, so ask the user first.
+- **Other computers.** `codelapse link status` says if the project is linked, and what is new on the
+  others. If `link take` answers with `twoVersionsIn`, settle those files first. If it has
+  `missing`, run it again after a few seconds. Do not run `link create`, `join`, `code` or `leave`
+  unless the user asks: the code opens the project to whoever has it, so never show it or write
+  it to a file.
 - If each agent needs a branch of its own, use `codelapse worktree add ../app-login
   feature/login` instead, and `codelapse worktree remove ../app-login` when all is committed.
 

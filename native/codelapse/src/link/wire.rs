@@ -11,7 +11,7 @@ use base64::prelude::BASE64_STANDARD;
 use serde::Deserialize;
 use std::sync::Arc;
 use std::time::Duration;
-use ureq::tls::{RootCerts, TlsConfig};
+use ureq::tls::{PemItem, RootCerts, TlsConfig, parse_pem};
 
 pub struct Client {
     agent: ureq::Agent,
@@ -62,7 +62,7 @@ impl Client {
         #[allow(deprecated)]
         let provider = Arc::new(rustls::crypto::ring::default_provider());
         let tls = TlsConfig::builder()
-            .root_certs(RootCerts::WebPki)
+            .root_certs(trusted())
             .unversioned_rustls_crypto_provider(provider)
             .build();
         let config = ureq::Agent::config_builder()
@@ -93,7 +93,12 @@ impl Client {
         body: Option<&[u8]>,
         patience: Duration,
     ) -> Result<(u16, Vec<u8>)> {
-        let sign = super::server::to_sign(method, place, &self.device, &sha256(body.unwrap_or_default()));
+        let sign = super::server::to_sign(
+            method,
+            place,
+            &self.device,
+            &sha256(body.unwrap_or_default()),
+        );
         let url = format!("{}{place}", self.server);
         let headers = [
             ("x-codelapse-room", keys.room()),
@@ -122,7 +127,10 @@ impl Client {
         let mut answer = answer.with_context(|| format!("Cannot reach {}", self.server))?;
         let status = answer.status().as_u16();
         let is_ours = answer.headers().contains_key("x-codelapse");
-        let body = answer.body_mut().with_config().limit(LARGEST_BODY as u64 * 4);
+        let body = answer
+            .body_mut()
+            .with_config()
+            .limit(LARGEST_BODY as u64 * 4);
         let data = body.read_to_vec();
         let data = data.with_context(|| format!("The answer of {} broke off", self.server))?;
         if !is_ours {
@@ -141,15 +149,28 @@ impl Client {
     /// The states that are newer than the known ones. If there are none, the server waits
     /// with its answer until there is one, but not longer than this.
     pub fn states(&self, keys: &Keys, known: &[(String, u64)], wait: Duration) -> Result<Answer> {
-        let known: Vec<_> = known.iter().map(|(device, number)| format!("{device}:{number}")).collect();
+        let known: Vec<_> = known
+            .iter()
+            .map(|(device, number)| format!("{device}:{number}"))
+            .collect();
         let wait = wait.min(ANSWER_WAITS);
-        let place = format!("/v1/states?known={}&wait={}", known.join(","), wait.as_secs());
+        let place = format!(
+            "/v1/states?known={}&wait={}",
+            known.join(","),
+            wait.as_secs()
+        );
         let patience = wait + Duration::from_secs(60);
         let (_, data) = self.ask(keys, "GET", &place, None, patience)?;
         serde_json::from_slice(&data).context("The answer of the server is damaged")
     }
 
-    pub fn put_state(&self, keys: &Keys, number: u64, needs: &[Hash], sealed: &[u8]) -> Result<Put> {
+    pub fn put_state(
+        &self,
+        keys: &Keys,
+        number: u64,
+        needs: &[Hash],
+        sealed: &[u8],
+    ) -> Result<Put> {
         let names: Vec<String> = needs.iter().map(|hash| keys.name_of(hash)).collect();
         let mut body = (names.len() as u32).to_le_bytes().to_vec();
         for name in &names {
@@ -157,7 +178,8 @@ impl Client {
         }
         body.extend(sealed);
         let place = format!("/v1/state?number={number}");
-        let (status, data) = self.ask(keys, "PUT", &place, Some(&body), patience_for(body.len()))?;
+        let (status, data) =
+            self.ask(keys, "PUT", &place, Some(&body), patience_for(body.len()))?;
         #[derive(Deserialize, Default)]
         #[serde(default)]
         struct Told {
@@ -180,7 +202,13 @@ impl Client {
         let name = keys.name_of(hash);
         let sealed = keys.seal(&format!("blob {name}"), data);
         let place = format!("/v1/blob?name={name}");
-        self.ask(keys, "PUT", &place, Some(&sealed), patience_for(sealed.len()))?;
+        self.ask(
+            keys,
+            "PUT",
+            &place,
+            Some(&sealed),
+            patience_for(sealed.len()),
+        )?;
         Ok(())
     }
 
@@ -188,7 +216,8 @@ impl Client {
     pub fn blob(&self, keys: &Keys, hash: &Hash, most: usize) -> Result<Option<Vec<u8>>> {
         let name = keys.name_of(hash);
         let place = format!("/v1/blob?name={name}");
-        let (status, sealed) = self.ask(keys, "GET", &place, None, patience_for(most.min(1 << 25)))?;
+        let (status, sealed) =
+            self.ask(keys, "GET", &place, None, patience_for(most.min(1 << 25)))?;
         if status != 200 {
             return Ok(None);
         }
@@ -207,6 +236,20 @@ impl Client {
     }
 }
 
+/// Who may say that a server is the one it claims to be. As in other programs, a company or
+/// a home with certificates of its own names them in SSL_CERT_FILE.
+fn trusted() -> RootCerts {
+    let path = std::env::var_os("SSL_CERT_FILE");
+    let Some(data) = path.and_then(|path| std::fs::read(path).ok()) else {
+        return RootCerts::WebPki;
+    };
+    let own = parse_pem(&data).filter_map(|item| match item {
+        Ok(PemItem::Certificate(one)) => Some(one),
+        _ => None,
+    });
+    RootCerts::Specific(Arc::new(own.collect()))
+}
+
 /// Whether the server is named by its address in a network, and not by a name.
 fn is_nearby(server: &str) -> bool {
     let host = server.split_once("://").map_or(server, |(_, host)| host);
@@ -220,4 +263,3 @@ fn is_nearby(server: &str) -> bool {
 fn patience_for(bytes: usize) -> Duration {
     Duration::from_secs(30 + bytes as u64 / 20_000)
 }
-

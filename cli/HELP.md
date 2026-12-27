@@ -24,6 +24,7 @@ Groups, each with its own --help:
   worktree, wt                         Git worktrees that are ready at once
   copy                                 Copies of the project in which agents work at the same time, merged when done
   agent                                Steps of AI agents: save each one, and undo one alone
+  link                                 Let agents on several computers know of each other's work
   rules, r                             Rules for automatic snapshots
   config, cfg                          Settings
   workspace, ws                        The workspace and what is open in the editor
@@ -736,6 +737,101 @@ Delete a saved request by its ID, or "all" of them, and keep the snapshots
 Usage: codelapse agent hook <agent>
 
 What the hooks run. It reads JSON, and tells agents in copies what others change
+```
+
+## link
+
+### link serve
+
+```text
+Usage: codelapse link serve
+
+Run the server that the computers meet on, until it is stopped
+
+Options:
+  --port <number>            Where it listens (default 7420)
+  --bind <address>           Listen only on this address of the computer (default 0.0.0.0)
+  --data <folder>            Where it keeps what is encrypted
+  --address <url>            How others reach it, if it is behind a proxy, such as https://link.example.com
+  --max-mb <number>          Room for each linked project (default 1000)
+```
+
+### link create
+
+```text
+Usage: codelapse link create <server>
+
+Link this project, with the address that "link serve" shows
+
+Options:
+  --name <name>              What the others call this computer (default: its own name)
+  --no-requests              Do not send what you ask your agents for, only the files they change
+```
+
+### link join
+
+```text
+Usage: codelapse link join <code>
+
+Link this project with one on another computer, with the code from there
+
+Options:
+  --name <name>              What the others call this computer (default: its own name)
+  --no-requests              Do not send what you ask your agents for, only the files they change
+```
+
+### link code
+
+```text
+Usage: codelapse link code
+
+Show the code again that another computer needs to join
+```
+
+### link status
+
+```text
+Usage: codelapse link status
+
+Show the other computers, what they changed, and whether the link works
+```
+
+### link take
+
+```text
+Usage: codelapse link take [computer]
+
+Bring what was done on another computer so far into this project
+
+Options:
+  --dry-run                  Only show what would change
+```
+
+### link sync
+
+```text
+Usage: codelapse link sync
+
+Send and get what is new now, without the program in the background
+```
+
+### link run
+
+```text
+Usage: codelapse link run
+
+Keep the link up to date until this is stopped (agents start it by themselves)
+
+Options:
+  --idle                     Stop after two hours in which nothing changed
+```
+
+### link leave
+
+```text
+Usage: codelapse link leave
+
+End the link on this computer, and delete what it sent from the server
 ```
 
 ## rules

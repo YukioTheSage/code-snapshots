@@ -258,6 +258,94 @@ them in each round, a read took 9 ms longer and an edit 35 ms (medians of 11). I
 programs the notes were seen, and held edits stayed out, with a stand-in for the model. It has not been tried
 with real models and this version, or on Windows and macOS.
 
+### Agents on several computers
+
+If you work on one project with someone else, or on two computers of your own, link them. Then
+an agent on one hears what an agent on the other changes, as in
+[copies](#agents-that-know-of-each-other), and can bring that work into its own project.
+
+The computers meet on a small server that you run yourself. It is this same program. It can be
+one of the two computers, if the other one reaches it, or any machine that is always on. What
+is sent is encrypted before it leaves your computer, and the server does not have the key.
+
+1. **Run the server** on one computer, and leave it running:
+
+   ```sh
+   codelapse link serve
+   ```
+
+   It shows its `address`, such as `http://192.168.1.5:7420/#4f6c...`. The part after `#` lets
+   people use the server. [Run your own server](../docs/LINK_SERVER.md) says how to keep it
+   running and how to reach it over the internet.
+
+2. **Link the project** on the first computer, with that address:
+
+   ```sh
+   cd my-project
+   codelapse link create "http://192.168.1.5:7420/#4f6c..."
+   ```
+
+   The answer has a `code`. Send it like a password: whoever has it can read your project and
+   change what your agents take over.
+
+3. **Join** in the same project on the other computer, for example in a clone of it:
+
+   ```sh
+   codelapse link join codelapse1-...
+   ```
+
+4. **On both computers**, run [`codelapse agent setup`](#save-every-step-of-an-agent) if you have
+   not yet. Agents then keep the link up to date by themselves.
+
+From now on:
+
+```sh
+codelapse link status         # who is there, what they changed, and any problem
+codelapse link take laptop    # bring what is new on laptop into this project
+codelapse link take --dry-run # only show what that would change
+codelapse link leave          # end the link on this computer
+```
+
+- **An agent hears of a change** after it reads a file that is different on the other computer. An
+  edit that would clash is held once, before it is made. The note names the command to run.
+- **Nothing in your files changes by itself.** Only `link take` does that. It keeps your changes, and
+  if both changed the same lines, you get both versions in the file. Until you have chosen,
+  nothing new is sent from you. `codelapse agent undo last` takes a `link take` back.
+- **Git goes on as before.** You can commit, push and pull next to it. What came by Git is not
+  told as news. Work on the same branch on both computers: files of another branch count as changes.
+- **Without a network you just work on.** The rest follows when the server can be reached again. The
+  two computers do not have to be on at the same time, only the server does.
+
+What is sent:
+
+- The names of all files, and the content of those that differ. Not sent are files that snapshots
+  leave out, files over 10 MB, and files that are there to hold secrets by their name, such as
+  `.env` and private keys. A password in other code is sent, encrypted.
+- What an agent does is sent after each step. **What you change yourself** is sent with the next
+  snapshot, so take one if an agent elsewhere should know.
+- The first 300 characters of what you asked your agent, to explain its changes. Use
+  `--no-requests` with `create` or `join` to keep them here.
+
+Good to know:
+
+- **Link only with people you trust as much as those who can push to your repository.** Their files
+  can hold scripts, and settings that run programs. Look at what a `link take` changed.
+- The server sees when each computer sends something, how much, and from which address. It cannot
+  read names or content.
+- To shut someone out, all others leave the link and make a new one. The code cannot be changed.
+- If a computer leaves and joins again, it is not known any more what both had. Without Git, files
+  that differ then keep both versions.
+- An agent in a [copy](#several-agents-at-once) does not hear of other computers, only one in the
+  project itself. Merge the copy to send its work.
+- While agents work, a small program runs in the background. It ends when nothing happened for
+  two hours. `codelapse link run` keeps the link up to date without an agent.
+- The notes work in Claude Code, Codex and GitHub Copilot CLI, not in Cursor.
+
+In a trial with three separate networks on one Linux computer, and 40 ms each way to the server, an
+agent heard of a step 0.5 s after it ended (median of 10). With 10,000 small files, reads and
+edits took as long as without a link. **Not tried yet:** two real computers, Windows, macOS, and
+real models.
+
 ## With Git
 
 ```sh

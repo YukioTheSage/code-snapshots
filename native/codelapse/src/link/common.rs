@@ -12,8 +12,8 @@ use super::Link;
 use super::log::short;
 use super::state::{Item, LARGEST, Listing, Maybe, NOW, State, Version, item_of, key};
 use crate::diff::{as_text, merge};
-use crate::engine::objects::sha256;
 use crate::engine::Kind;
+use crate::engine::objects::sha256;
 use crate::git::{self, git};
 use anyhow::{Context, Result};
 use std::collections::HashSet;
@@ -90,8 +90,14 @@ pub fn last_common(mine: &[Version], me: &str, theirs: &[Version], them: &str) -
     };
     let mut met: Option<((i64, i64), Version)> = None;
     for version in mine[after..].iter().filter(|version| is_own(version, me)) {
-        for other in theirs[after_there..].iter().filter(|other| is_own(other, them)) {
-            let order = (version.until.min(other.until), version.until.max(other.until));
+        for other in theirs[after_there..]
+            .iter()
+            .filter(|other| is_own(other, them))
+        {
+            let order = (
+                version.until.min(other.until),
+                version.until.max(other.until),
+            );
             if key(&version.item) == key(&other.item)
                 && met.as_ref().is_none_or(|(best, _)| *best < order)
             {
@@ -115,7 +121,13 @@ pub fn last_common(mine: &[Version], me: &str, theirs: &[Version], them: &str) -
 }
 
 /// What a merge starts from if the ways parted at these versions.
-fn base_of(link: &Link, parted_at: &[Version], mine: &[Version], theirs: &[Version], depth: usize) -> Base {
+fn base_of(
+    link: &Link,
+    parted_at: &[Version],
+    mine: &[Version],
+    theirs: &[Version],
+    depth: usize,
+) -> Base {
     const DEEPEST: usize = 5;
     let Some((first, others)) = parted_at.split_first() else {
         return Base::Unknown;
@@ -131,7 +143,9 @@ fn base_of(link: &Link, parted_at: &[Version], mine: &[Version], theirs: &[Versi
             } else {
                 (mine, theirs)
             };
-            let far = far.iter().filter(|one| !near.iter().any(|known| known.is_same(one)));
+            let far = far
+                .iter()
+                .filter(|one| !near.iter().any(|known| known.is_same(one)));
             let past = far.chain(near).filter(|one| one.is_part_of(version));
             past.chain([version]).cloned().collect()
         };
@@ -194,7 +208,11 @@ impl Peer {
         let data = crate::fs::read(&link.path("files")).unwrap_or_default();
         let mine = super::state::decode(&data).unwrap_or_default();
         let mut files = mine.iter();
-        !files.any(|(path, item)| self.files.get(path).is_some_and(|one| one.hash == item.hash))
+        !files.any(|(path, item)| {
+            self.files
+                .get(path)
+                .is_some_and(|one| one.hash == item.hash)
+        })
     }
 
     /// What it had of a file. The one that it has now is last.
@@ -225,7 +243,9 @@ fn is_same(a: &Maybe, b: &Maybe, no_modes: bool) -> bool {
 /// The files that differ, without what both had.
 pub fn differing(mine: &Listing, peer: &Peer) -> Vec<Difference> {
     let no_modes = peer.state.no_modes || cfg!(windows);
-    let paths = mine.keys().chain(peer.files.keys().filter(|path| !mine.contains_key(*path)));
+    let paths = mine
+        .keys()
+        .chain(peer.files.keys().filter(|path| !mine.contains_key(*path)));
     let all = paths.map(|path| (path, mine.get(path).copied(), peer.files.get(path).copied()));
     let differing = all.filter(|(_, mine, theirs)| !is_same(mine, theirs, no_modes));
     let differing = differing.map(|(path, mine, mut theirs)| {
@@ -325,11 +345,7 @@ pub fn commits_of(workspace: &str) -> Vec<String> {
 
 /// When a commit was made, and these files as they are in it. Nothing for a file that
 /// cannot be told.
-fn files_at(
-    link: &Link,
-    commit: &str,
-    paths: &[Difference],
-) -> Result<(i64, Vec<Option<Maybe>>)> {
+fn files_at(link: &Link, commit: &str, paths: &[Difference]) -> Result<(i64, Vec<Option<Maybe>>)> {
     let workspace = &link.settings.project;
     let args = ["show", "-s", "--format=%ct", commit];
     let at = git(workspace, &args).only_folder().run()?;
@@ -359,7 +375,11 @@ fn files_at(
             continue;
         }
         let mut words = line.rsplit(' ');
-        let size: usize = words.next().unwrap_or_default().parse().context("git said")?;
+        let size: usize = words
+            .next()
+            .unwrap_or_default()
+            .parse()
+            .context("git said")?;
         let is_file = words.next() == Some("blob");
         let data = rest.get(..size).context("git stopped early")?;
         rest = rest.get(size + 1..).context("git stopped early")?;
@@ -381,19 +401,29 @@ fn files_at(
 mod tests {
     use super::*;
 
-    fn version(by: &str, number: u64, text: &str, until: i64, builds_on: &[(&str, u64)]) -> Version {
+    fn version(
+        by: &str,
+        number: u64,
+        text: &str,
+        until: i64,
+        builds_on: &[(&str, u64)],
+    ) -> Version {
         Version {
             item: (!text.is_empty()).then(|| item_of(Kind::File, text.into()).0),
             until,
             by: by.into(),
             number,
-            builds_on: builds_on.iter().map(|(by, number)| ((*by).into(), *number)).collect(),
+            builds_on: builds_on
+                .iter()
+                .map(|(by, number)| ((*by).into(), *number))
+                .collect(),
             is_without: false,
         }
     }
 
     fn find(mine: &[Version], theirs: &[Version]) -> Vec<Maybe> {
-        let items = |found: Vec<Version>| -> Vec<Maybe> { found.iter().map(|one| one.item).collect() };
+        let items =
+            |found: Vec<Version>| -> Vec<Maybe> { found.iter().map(|one| one.item).collect() };
         let found = items(last_common(mine, "a", theirs, "b"));
         let mut other = items(last_common(theirs, "b", mine, "a"));
         if found != other {
@@ -408,17 +438,24 @@ mod tests {
         let sides = |mine: &[(&str, i64)], theirs: &[(&str, i64)]| {
             let all = |by: &str, side: &[(&str, i64)]| -> Vec<Version> {
                 let side = side.iter().zip(0..);
-                side.map(|((text, until), number)| version(by, number, text, *until, &[])).collect()
+                side.map(|((text, until), number)| version(by, number, text, *until, &[]))
+                    .collect()
             };
             find(&all("a", mine), &all("b", theirs))
         };
         let is = |text: &str| vec![version("", 0, text, 0, &[]).item];
         assert_eq!(sides(&[("0", 5), ("1", NOW)], &[("0", NOW)]), is("0"));
-        assert_eq!(sides(&[("0", 5), ("1", 9), ("2", NOW)], &[("0", 6), ("1", NOW)]), is("1"));
+        assert_eq!(
+            sides(&[("0", 5), ("1", 9), ("2", NOW)], &[("0", 6), ("1", NOW)]),
+            is("1")
+        );
         assert_eq!(sides(&[("", 5), ("1", NOW)], &[("", NOW)]), is(""));
         assert_eq!(sides(&[("1", NOW)], &[("2", NOW)]), vec![]);
         // One made it and took it back after the other had got it.
-        assert_eq!(sides(&[("0", 5), ("1", 9), ("0", NOW)], &[("0", 7), ("1", NOW)]), is("1"));
+        assert_eq!(
+            sides(&[("0", 5), ("1", 9), ("0", NOW)], &[("0", 7), ("1", NOW)]),
+            is("1")
+        );
     }
 
     #[test]

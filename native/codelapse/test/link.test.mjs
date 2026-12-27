@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import http from 'node:http';
+import https from 'node:https';
 import path from 'node:path';
 import { test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -392,6 +393,51 @@ test('a server that is gone, or lost everything, costs nothing', async (t) => {
   ann.ok('link', 'take');
   bob.ok('link', 'take');
   assert.deepEqual(ann.files(), bob.files());
+});
+
+test('a server behind a proxy with a certificate of its own', async (t) => {
+  const { outer, server, all } = await computers(t, two);
+  const [ann, bob] = all;
+  const made = spawnSync('openssl', [
+    ...['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=test'],
+    ...['-addext', 'subjectAltName=IP:127.0.0.1', '-addext', 'basicConstraints=CA:FALSE'],
+    ...['-keyout', 'key.pem', '-out', 'cert.pem'],
+  ], { cwd: outer.dir });
+  if (made.status !== 0) {
+    t.skip('There is no openssl here');
+    return;
+  }
+  const options = { key: outer.read('key.pem'), cert: outer.read('cert.pem') };
+  const proxy = https.createServer(options, (request, response) => {
+    const { method, url: place, headers } = request;
+    const to = http.request({ port: server.port, host: '127.0.0.1', method, path: place, headers });
+    to.on('response', (from) => {
+      response.writeHead(from.statusCode, from.headers);
+      from.pipe(response);
+    });
+    to.on('error', () => response.destroy());
+    request.pipe(to);
+  });
+  await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    proxy.closeAllConnections();
+    proxy.close();
+  });
+  const address = `https://127.0.0.1:${proxy.address().port}/#${server.address.split('#')[1]}`;
+  // The proxy answers from this process, so nothing here may wait for a program.
+  const run = async (w, ...args) => (await w.start(['link', ...args])).out;
+  const { error } = await run(ann, 'create', address, '--name', 'ann');
+  assert.match(error, /certificate/i);
+  all.forEach((w) => (w.env.SSL_CERT_FILE = outer.path('cert.pem')));
+  const { code, error: none } = await run(ann, 'create', address, '--name', 'ann');
+  assert.equal(none, undefined);
+  const joined = await run(bob, 'join', code, '--name', 'bob');
+  assert.equal(joined.success, true, joined.error);
+  ann.write('a.txt', LINES.replace('line 1', 'ann 1'));
+  ann.create();
+  await run(ann, 'sync');
+  await run(bob, 'sync');
+  assert.deepEqual(changed(bob), ['a.txt']);
 });
 
 test('a server has only so much room', async (t) => {

@@ -4,8 +4,9 @@
 
 use crate::diff::as_text;
 use crate::engine::objects::{hash_from_hex, sha256};
+use crate::engine::search::may_hold_secrets;
 use crate::engine::{CONNECTION_FILE, Hash, Kind};
-use crate::path::{base_name, is_safe};
+use crate::path::is_safe;
 use crate::util::hex;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -117,21 +118,8 @@ pub fn item_of(kind: Kind, data: Vec<u8>) -> (Item, Vec<u8>) {
 /// is about this computer alone. It is asked for files of both sides, as a file that only
 /// one of them leaves out would seem to be deleted there.
 pub fn is_shared(path: &str) -> bool {
-    let name = base_name(path).to_ascii_lowercase();
-    let is_example = [".example", ".sample", ".template"]
-        .iter()
-        .any(|end| name.ends_with(end));
-    let is_env = (name == ".env" || name.starts_with(".env.")) && !is_example;
-    let is_key = [".pem", ".key", ".p12", ".pfx", ".keystore", ".jks"]
-        .iter()
-        .any(|end| name.ends_with(end));
-    let is_login = matches!(
-        &name[..],
-        "id_rsa" | "id_dsa" | "id_ecdsa" | "id_ed25519" | ".npmrc" | ".netrc" | ".pypirc"
-            | ".git-credentials"
-    );
     let is_store = path.split('/').any(|part| part == ".snapshots");
-    is_safe(path) && !is_env && !is_key && !is_login && !is_store && !OWN.contains(&path)
+    is_safe(path) && !may_hold_secrets(path) && !is_store && !OWN.contains(&path)
 }
 
 // ---- All files ----
@@ -211,12 +199,18 @@ impl Version {
     }
 
     pub fn is_part_of(&self, other: &Version) -> bool {
-        !self.by.is_empty() && other.builds_on.get(&self.by).is_some_and(|last| *last >= self.number)
+        !self.by.is_empty()
+            && other
+                .builds_on
+                .get(&self.by)
+                .is_some_and(|last| *last >= self.number)
     }
 
     /// Notes that this and all that it builds on is part of something.
     pub fn add_to(&self, builds: &mut Builds) {
-        let own = [(&self.by, &self.number)].into_iter().filter(|(by, _)| !by.is_empty());
+        let own = [(&self.by, &self.number)]
+            .into_iter()
+            .filter(|(by, _)| !by.is_empty());
         for (by, number) in self.builds_on.iter().chain(own) {
             let last = builds.entry(by.clone()).or_insert(*number);
             *last = (*last).max(*number);
@@ -279,7 +273,9 @@ impl State {
         if let Some((hash, before)) = sent {
             let gone = before.keys().filter(|path| !files.contains_key(*path));
             let mut changes: Vec<_> = gone.map(|path| (path.clone(), None)).collect();
-            let new = files.iter().filter(|(path, item)| before.get(*path) != Some(item));
+            let new = files
+                .iter()
+                .filter(|(path, item)| before.get(*path) != Some(item));
             changes.extend(new.map(|(path, item)| (path.clone(), Some(*item))));
             if changes.len() <= WORTH {
                 (self.listing, self.changes) = (hex(&hash), changes);
@@ -360,12 +356,24 @@ mod tests {
     #[test]
     fn secrets_and_what_runs_programs_stay_here() {
         for path in [
-            ".env", "app/.env.local", "a/server.pem", "id_rsa", ".git/config", "../x",
-            ".vscode/codelapse.json", ".claude/settings.local.json", ".snapshots/x",
+            ".env",
+            "app/.env.local",
+            "a/server.pem",
+            "id_rsa",
+            ".git/config",
+            "../x",
+            ".vscode/codelapse.json",
+            ".claude/settings.local.json",
+            ".snapshots/x",
         ] {
             assert!(!is_shared(path), "{path}");
         }
-        for path in ["a.js", ".env.example", "src/keys.ts", ".github/workflows/ci.yml"] {
+        for path in [
+            "a.js",
+            ".env.example",
+            "src/keys.ts",
+            ".github/workflows/ci.yml",
+        ] {
             assert!(is_shared(path), "{path}");
         }
     }

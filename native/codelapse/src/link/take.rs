@@ -48,7 +48,12 @@ fn details(description: String) -> Details {
 
 /// Puts a version of the other side in the store, with the ends of lines that the file
 /// has here. Nothing if its content is not at hand.
-fn adopt(link: &Link, store: &Store, item: &Maybe, crlf: Option<bool>) -> Option<Option<TreeEntry>> {
+fn adopt(
+    link: &Link,
+    store: &Store,
+    item: &Maybe,
+    crlf: Option<bool>,
+) -> Option<Option<TreeEntry>> {
     let Some(item) = item else {
         return Some(None);
     };
@@ -96,7 +101,9 @@ pub fn take(link: &Link, config: &Config, name: &str, for_show: bool) -> Result<
             brought.push(one);
             continue;
         }
-        let here = fs::read(&join(project, path)).ok().filter(|_| one.mine.is_some());
+        let here = fs::read(&join(project, path))
+            .ok()
+            .filter(|_| one.mine.is_some());
         let crlf = here.map(|data| is_crlf(&data));
         let is_large = one.theirs.is_some_and(|item| item.size > LARGEST);
         let mut parted_at = one.parted_at.iter().filter_map(|last| last.item);
@@ -183,12 +190,25 @@ pub fn take(link: &Link, config: &Config, name: &str, for_show: bool) -> Result<
     // If this is not reached, the same is offered again, and merging it twice changes
     // nothing where nobody went on.
     let mut own = Own::load(link, &store)?;
-    let sequence = taken.snapshot.as_ref().map_or(now.sequence, |made| made.sequence);
+    let sequence = taken
+        .snapshot
+        .as_ref()
+        .map_or(now.sequence, |made| made.sequence);
     let (at, ahead) = (now_ms(), link.ahead());
     for one in brought.iter().filter(|one| !left_out.contains(&one.path)) {
         let is_changed = changed.contains(&one.path);
-        let step = if is_changed { step.clone() } else { String::new() };
-        own.took(&one.path, &peer.versions(&one.path), &(step, sequence), at, ahead);
+        let step = if is_changed {
+            step.clone()
+        } else {
+            String::new()
+        };
+        own.took(
+            &one.path,
+            &peer.versions(&one.path),
+            &(step, sequence),
+            at,
+            ahead,
+        );
     }
     // Who made or deleted the other files also counts: a third computer may still have
     // them as they were before.
@@ -197,7 +217,8 @@ pub fn take(link: &Link, config: &Config, name: &str, for_show: bool) -> Result<
             own.took(path, versions, &(String::new(), sequence), at, ahead);
         }
     }
-    own.save(link).context("The files were taken, but the link could not note it")?;
+    own.save(link)
+        .context("The files were taken, but the link could not note it")?;
     Ok(taken)
 }
 

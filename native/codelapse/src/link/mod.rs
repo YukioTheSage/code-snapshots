@@ -158,7 +158,19 @@ impl Link {
     pub fn delete(&self) -> Result<()> {
         // First, as whoever runs in the background stops when this is gone.
         let _ = fs::remove(&self.path(SETTINGS));
-        fs::remove_tree(&self.dir).with_context(|| format!("Cannot delete {}", self.dir))
+        let started = Instant::now();
+        while self.is_running() && started.elapsed() < Duration::from_secs(3) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        loop {
+            // It can still write something while this deletes.
+            match fs::remove_tree(&self.dir) {
+                Err(_) if started.elapsed() < Duration::from_secs(5) => {
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                done => return done.with_context(|| format!("Cannot delete {}", self.dir)),
+            }
+        }
     }
 
     pub fn is_there(&self) -> bool {
@@ -179,19 +191,21 @@ impl Link {
     }
 
     pub fn write(&self, name: &str, value: &impl Serialize) -> Result<()> {
-        self.write_bytes(name, &serde_json::to_vec(value)?)
+        let (path, data) = (self.path(name), serde_json::to_vec(value)?);
+        fs::write_safely(&path, &data, &self.path("tmp"), private())
+            .with_context(|| format!("Cannot write {path}"))
+    }
+
+    /// The same for what can be got again.
+    pub fn note(&self, name: &str, value: &impl Serialize) -> Result<()> {
+        self.write_soon(name, &serde_json::to_vec(value)?)
     }
 
     /// Whoever reads the file sees the old or the new version. After a power cut the old
-    /// one can be back, which costs nothing but a repeated talk with the server.
-    pub fn write_bytes(&self, name: &str, data: &[u8]) -> Result<()> {
-        let mode = if cfg!(unix) {
-            Mode::Exact(0o600)
-        } else {
-            Mode::File
-        };
+    /// one can be back.
+    pub fn write_soon(&self, name: &str, data: &[u8]) -> Result<()> {
         let path = self.path(name);
-        fs::write_safely(&path, data, &self.path("tmp"), mode)
+        fs::write_soon(&path, data, &self.path("tmp"), private())
             .with_context(|| format!("Cannot write {path}"))
     }
 
@@ -251,7 +265,7 @@ impl Link {
                 ..self.contact()
             },
         };
-        let _ = self.write(CONTACT, &contact);
+        let _ = self.note(CONTACT, &contact);
     }
 
     /// How far the clock of the server is ahead of the one here, in ms. All computers
@@ -263,7 +277,7 @@ impl Link {
     pub fn note_ahead(&self, ahead: i64) -> Result<()> {
         const WORTH: i64 = 1000;
         if (ahead - self.ahead()).abs() > WORTH {
-            self.write(AHEAD, &ahead)?;
+            self.note(AHEAD, &ahead)?;
         }
         Ok(())
     }
@@ -284,9 +298,7 @@ impl Link {
         if self.has_blob(hash) {
             return Ok(());
         }
-        let path = self.path(&blob_name(hash));
-        fs::write_soon(&path, data, &self.path("tmp"), Mode::File)
-            .with_context(|| format!("Cannot write {path}"))
+        self.write_soon(&blob_name(hash), data)
     }
 
     /// Deletes the content that is not among these.
@@ -298,6 +310,15 @@ impl Link {
                 let _ = fs::remove(&self.path(&format!("blobs/{name}")));
             }
         }
+    }
+}
+
+/// Only this user can read what is written.
+fn private() -> Mode {
+    if cfg!(unix) {
+        Mode::Exact(0o600)
+    } else {
+        Mode::File
     }
 }
 

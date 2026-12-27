@@ -52,6 +52,7 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `why.test.mjs`       | Saved requests, and who wrote a line, in random histories         |
 | `copy.test.mjs`      | Copies of a project, and bringing changes together                |
 | `spare.test.mjs`     | Copies made in advance, against others, also when stopped midway  |
+| `link.test.mjs`      | Linked computers, each a folder here, with a real server, in random histories too |
 | `extension.test.mjs` | What is passed on to the extension, with a stand-in for it        |
 
 The Node CLI is still on npm (`npm install codelapse-cli@2.1.0`). With
@@ -73,6 +74,7 @@ read are skipped for root.
 | `src/fs`       | Files, folders and flushing, with one part per kind of system     |
 | `src/engine`   | The store, saving, restoring, comparing. Knows nothing of the CLI |
 | `src/worktree` | Making and removing git worktrees                                 |
+| `src/link`     | The link between computers, and its server                        |
 | `src/cli`      | Commands as tables, the API, `serve`, `watch`, talking to VS Code |
 
 `unsafe` is only used in `src/fs/windows.rs` and `src/cli/channel/windows.rs`,
@@ -246,6 +248,31 @@ the end. The lock of its own store then shows that somebody is at work on it. Wh
 `--include` names is kept in `.snapshots/included` in the spare, where no scan looks, and is
 used only if it is still the same in the project.
 
+**Links between computers** (`link`). Computers never talk to each other directly. Each sends its newest
+state to a small server (`link/server.rs`, the same program) and gets those of the others from there. So neither has to be
+on at the same time or be reachable, and the server only stores and passes on. A server that somebody
+else runs would need nothing more than another way to give out permits. A state (`link/state.rs`) has the list of all files as hashes, what the agent was asked, and which
+content can be fetched: that of files which differ on another computer. Requests wait at the server for
+up to 25 seconds until there is news.
+
+The computers share a secret of 32 bytes (`link/crypt.rs`). From it come a key for ChaCha20-Poly1305, one that turns the hashes
+of content into names, and a pair of keys for signatures. The public one is the name of the link on the server, and every request is signed.
+States have numbers that go up and are sealed with them, so an old one cannot pass for a new one. A permit is an HMAC of that
+name with the key of the server, so the server keeps no list of links.
+
+For a merge it has to be known what two computers both had. Each gives a number to every version of a
+file that it makes, and notes which versions of others it took over (`link/log.rs`). The last version that both know is
+where a merge starts, and if there are two, both are merged first (`link/common.rs`). Times alone are not enough: a computer
+can take a state that is out of date on the other one by then. If a take is undone, what came with it no longer counts, and
+versions made in the meantime are noted as they would have been without it. Work that came by Git or by hand has no
+number. There the content, the times and the last commit that both have are used, but only for what is newer than the last
+known version. `CODELAPSE_HISTORIES=100` and `CODELAPSE_FIRST=1000` make more and other random histories in the tests.
+
+A program in the background (`link/sync.rs`) keeps all of this up to date and writes what is new to a file. The hooks read
+only that, so an agent never waits for the network. They start the program if none runs. Nothing about a link is in the project, as a cloned project could
+otherwise make a computer send its files somewhere. It is in the folder of the user, under the hash of the project's path.
+Text is exchanged with `\n` and gets the line ends that the file has here.
+
 **Worktrees** (`worktree`). [docs/WORKTREES.md](../../docs/WORKTREES.md) says how they are
 made and what is done about the known dangers.
 
@@ -297,4 +324,6 @@ names and removes nothing.
 - Saving requests with Copilot CLI and Cursor.
 - Copies, and notes between agents in them, on Windows and macOS, and this version of the notes
   with real models. An early trial with hand-made notes and Claude Sonnet is what they are based on.
+- Links between two real computers, on Windows and macOS, and with real models. The tests use folders on one computer. A trial
+  had a network of its own for each of them on Linux, with 40 ms each way to the server and a cable that was pulled for 8 seconds.
 - macOS. The code passes the compiler's checks for it, but has not run there.

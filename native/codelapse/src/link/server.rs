@@ -106,7 +106,11 @@ impl Server {
         let mut key = fs::read_text(&path);
         if key.is_empty() {
             key = random_hex::<16>();
-            let mode = if cfg!(unix) { Mode::Exact(0o600) } else { Mode::File };
+            let mode = if cfg!(unix) {
+                Mode::Exact(0o600)
+            } else {
+                Mode::File
+            };
             fs::write_safely(&path, key.as_bytes(), &join(dir, "tmp"), mode)
                 .with_context(|| format!("Cannot write {path}"))?;
         }
@@ -144,7 +148,9 @@ impl Server {
                 }
                 guest.connections.fetch_sub(1, Ordering::SeqCst);
             };
-            let thread = std::thread::Builder::new().stack_size(512 * 1024).spawn(work);
+            let thread = std::thread::Builder::new()
+                .stack_size(512 * 1024)
+                .spawn(work);
             if thread.is_err() {
                 server.connections.fetch_sub(1, Ordering::SeqCst);
             }
@@ -194,7 +200,9 @@ impl Server {
                     if headers.contains_key("transfer-encoding") {
                         return refuse(411, "Say how long the body is");
                     }
-                    let length = headers.get("content-length").map(|text| text.trim().parse());
+                    let length = headers
+                        .get("content-length")
+                        .map(|text| text.trim().parse());
                     let Ok(length) = length.unwrap_or(Ok(0)) else {
                         return refuse(400, "This is not HTTP");
                     };
@@ -260,7 +268,10 @@ impl Server {
     }
 
     fn answer(&self, request: &Request) -> Answer {
-        let (path, query) = request.place.split_once('?').unwrap_or((&request.place, ""));
+        let (path, query) = request
+            .place
+            .split_once('?')
+            .unwrap_or((&request.place, ""));
         if path == "/" {
             return told(200, "This is a CodeLapse server. It works.");
         }
@@ -271,7 +282,12 @@ impl Server {
             request.header("x-codelapse-room"),
             request.header("x-codelapse-device"),
         );
-        let message = to_sign(&request.method, &request.place, device, &sha256(&request.body));
+        let message = to_sign(
+            &request.method,
+            &request.place,
+            device,
+            &sha256(&request.body),
+        );
         if !is_signed(room, message.as_bytes(), request.header("x-codelapse-sign")) {
             return told(403, "The request is not signed by this link");
         }
@@ -284,7 +300,9 @@ impl Server {
         };
         let value = |name: &str| {
             let mut pairs = query.split('&').filter_map(|pair| pair.split_once('='));
-            pairs.find(|(key, _)| *key == name).map_or("", |(_, value)| value)
+            pairs
+                .find(|(key, _)| *key == name)
+                .map_or("", |(_, value)| value)
         };
         let number = value("number").parse::<u64>().unwrap_or(0);
         let name = value("name");
@@ -299,7 +317,12 @@ impl Server {
             ("DELETE", "/v1/state") if number > 0 => room.leave(self, device, number),
             ("PUT", "/v1/blob") if is_name(name, 64) => room.put_blob(self, name, &request.body),
             ("GET", "/v1/blob") if is_name(name, 64) => room.blob(name),
-            _ => return told(400, "This server does not know that request. Update both sides"),
+            _ => {
+                return told(
+                    400,
+                    "This server does not know that request. Update both sides",
+                );
+            }
         };
         answer.unwrap_or_else(|err| {
             eprintln!("{err:#}");
@@ -351,7 +374,8 @@ impl Server {
     }
 }
 
-const NO_PERMIT: &str = "This server is not for this link. Ask whoever runs it for its address with the key";
+const NO_PERMIT: &str =
+    "This server is not for this link. Ask whoever runs it for its address with the key";
 
 impl Request {
     fn header(&self, name: &str) -> &str {
@@ -386,9 +410,15 @@ impl Room {
             if let Some(own) = inner.devices.get_mut(device) {
                 own.seen = Some(Instant::now());
             }
-            let there: Vec<_> = inner.devices.iter().filter(|(_, one)| !one.is_gone).collect();
+            let there: Vec<_> = inner
+                .devices
+                .iter()
+                .filter(|(_, one)| !one.is_gone)
+                .collect();
             let has_news = there.len() != known.len()
-                || there.iter().any(|(name, one)| known.get(&name[..]) != Some(&one.number));
+                || there
+                    .iter()
+                    .any(|(name, one)| known.get(&name[..]) != Some(&one.number));
             let now = Instant::now();
             if !has_news && now < until {
                 let rest = until - now;
@@ -428,7 +458,10 @@ impl Room {
         if let Some(old) = &old
             && old.number >= number
         {
-            return Ok(Answer(410, serde_json::to_vec(&json!({ "number": old.number }))?));
+            return Ok(Answer(
+                410,
+                serde_json::to_vec(&json!({ "number": old.number }))?,
+            ));
         }
         if old.is_none() && inner.devices.len() >= MOST_DEVICES {
             return Ok(told(507, "There are too many computers in this link"));
@@ -462,7 +495,10 @@ impl Room {
             return Ok(Answer(200, b"{}".to_vec()));
         };
         if old.number >= number {
-            return Ok(Answer(410, serde_json::to_vec(&json!({ "number": old.number }))?));
+            return Ok(Answer(
+                410,
+                serde_json::to_vec(&json!({ "number": old.number }))?,
+            ));
         }
         let gone = Device {
             number,

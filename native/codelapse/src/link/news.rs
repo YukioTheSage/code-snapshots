@@ -1,9 +1,9 @@
 //! What others did, for the agents here. The program in the background works it out and
 //! writes it down, so that a hook only has to read one small file and what it shows.
 
+use super::Link;
 use super::common::{Difference, Peer};
 use super::state::{Maybe, is_crlf, with_ends};
-use super::Link;
 use crate::diff::as_text;
 use crate::engine::copies::others::{Content, LARGEST, MOST_READ, Other, Theirs};
 use crate::engine::steps::Task;
@@ -61,7 +61,7 @@ impl News {
 }
 
 pub fn save(link: &Link, news: &[News]) -> Result<()> {
-    link.write(NEWS, &news)
+    link.note(NEWS, &news)
 }
 
 pub fn load(link: &Link) -> Vec<News> {
@@ -73,7 +73,7 @@ pub fn seen(link: &Link) -> Seen {
 }
 
 pub fn save_seen(link: &Link, seen: &Seen) -> Result<()> {
-    link.write(SEEN, seen)
+    link.note(SEEN, seen)
 }
 
 /// The same as look_at_others for copies. Files in first are always read.

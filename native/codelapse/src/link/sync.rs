@@ -104,10 +104,12 @@ impl Worker {
     fn look(&self) -> Result<Look> {
         let link = &self.link;
         let _held = link.hold(LOCK_PATIENCE)?;
-        let store = Store::open(&link.settings.project, &self.config, Access::Read)?;
-        let own = Own::load(link, &store)?;
         let ahead = self.link.ahead();
         let commits = commits_of(&link.settings.project);
+        let peers = load_peers(link);
+        // An agent that saves something waits as long as this is open.
+        let store = Store::open(&link.settings.project, &self.config, Access::Read)?;
+        let own = Own::load(link, &store)?;
 
         let mut state = State::new(&link.settings.name);
         if let Some(task) = steps::last_task(&store.path("")) {
@@ -119,7 +121,6 @@ impl Worker {
         let mut keeps: HashSet<Hash> = own.hashes().collect();
         let mut wants = Vec::new();
         let mut all_news = Vec::new();
-        let peers = load_peers(link);
         let has_others = peers.len() > 1;
         for peer in peers {
             let mut found = differing(&own.list, &peer);
@@ -134,12 +135,16 @@ impl Worker {
                     // A file that is damaged in the store stops only itself.
                     let _ = own.keep_content(link, &store, &one.path);
                 }
-                let sends = one.mine.filter(|item| one.is_changed_here() && item.size <= left);
+                let sends = one
+                    .mine
+                    .filter(|item| one.is_changed_here() && item.size <= left);
                 if let Some(item) = sends.filter(|item| link.has_blob(&item.hash)) {
                     left -= item.size;
                     state.offer(&item.hash);
                 }
-                let gets = one.theirs.filter(|item| one.is_changed_there() && item.size <= LARGEST);
+                let gets = one
+                    .theirs
+                    .filter(|item| one.is_changed_there() && item.size <= LARGEST);
                 if let Some(item) = gets
                     && peer.state.offers(&item.hash)
                     && !link.has_blob(&item.hash)
@@ -172,12 +177,17 @@ impl Worker {
                         wants.push(item.hash);
                     }
                 }
-                keeps.extend(one.parted_at.iter().filter_map(|last| Some(last.item?.hash)));
+                keeps.extend(
+                    one.parted_at
+                        .iter()
+                        .filter_map(|last| Some(last.item?.hash)),
+                );
                 state.versions.insert(one.path.clone(), versions);
             }
             keeps.extend(peer.state.listing().into_iter().chain(peer.state.commits()));
             all_news.push(News::new(&peer, &found));
         }
+        drop(store);
         for path in own.newest(ALWAYS_TOLD) {
             let versions = state.versions.entry(path.clone());
             versions.or_insert_with(|| own.versions(path, ahead));
@@ -211,7 +221,10 @@ impl Worker {
 
     /// Tells the server what is new here, if anything is.
     pub fn send(&self) -> Result<()> {
-        let _sending = self.sending.lock().unwrap_or_else(|broken| broken.into_inner());
+        let _sending = self
+            .sending
+            .lock()
+            .unwrap_or_else(|broken| broken.into_inner());
         let look = self.look()?;
         let Some(state) = look.state else {
             return Ok(());
@@ -234,7 +247,7 @@ impl Worker {
                         // It was left meanwhile.
                         return Ok(());
                     }
-                    return link.write(
+                    return link.note(
                         SENT,
                         &Sent {
                             number,
@@ -265,7 +278,7 @@ impl Worker {
             print: String::new(),
             ..sent
         };
-        self.link.write(SENT, &sent)
+        self.link.note(SENT, &sent)
     }
 
     // ---- Receiving ----
@@ -345,7 +358,9 @@ impl Worker {
 
     fn take_in(&self, device: &str, number: u64, sealed: &[u8]) -> Result<()> {
         let read = || -> Result<State> {
-            let data = self.keys.open(&about(device, number), sealed, LONGEST_LIST)?;
+            let data = self
+                .keys
+                .open(&about(device, number), sealed, LONGEST_LIST)?;
             State::read(&data)
         };
         let known = match read() {
@@ -370,7 +385,7 @@ impl Worker {
             },
         };
         let _held = self.link.hold(LOCK_PATIENCE)?;
-        self.link.write(&format!("peers/{device}"), &known)
+        self.link.note(&format!("peers/{device}"), &known)
     }
 
     // ---- In the background ----
@@ -439,7 +454,11 @@ impl Worker {
         let project = &self.link.settings.project;
         let store = join(&join(project, &self.config.location), "store");
         let mut print = read_head(project).1;
-        for path in [join(&store, "current"), join(&store, "agents"), self.link.path("log")] {
+        for path in [
+            join(&store, "current"),
+            join(&store, "agents"),
+            self.link.path("log"),
+        ] {
             let stat = fs::lstat(&path).unwrap_or_default();
             print += &format!(" {} {} {}", stat.mtime, stat.size, stat.inode);
         }
@@ -470,7 +489,9 @@ fn about(device: &str, number: u64) -> String {
 }
 
 fn load_known(link: &Link) -> Vec<(String, Known)> {
-    let there = fs::list(&link.path("peers")).unwrap_or_default().into_iter();
+    let there = fs::list(&link.path("peers"))
+        .unwrap_or_default()
+        .into_iter();
     let known = there.filter_map(|entry| {
         let device = entry.name.ok()?.to_string();
         let known = link.read(&format!("peers/{device}"))?;
@@ -532,8 +553,14 @@ pub fn find_peer(peers: Vec<Peer>, name: &str) -> Result<Peer> {
     let mut meant = peers.into_iter().filter(is_meant);
     match (meant.next(), meant.next()) {
         (Some(peer), None) => Ok(peer),
-        (Some(_), Some(_)) => bail!("Name the computer to take from. There are: {}", names.join(", ")),
+        (Some(_), Some(_)) => bail!(
+            "Name the computer to take from. There are: {}",
+            names.join(", ")
+        ),
         _ if names.is_empty() => Err(anyhow!("No other computer has joined this link yet")),
-        _ => bail!("There is no computer {name} in this link. There are: {}", names.join(", ")),
+        _ => bail!(
+            "There is no computer {name} in this link. There are: {}",
+            names.join(", ")
+        ),
     }
 }

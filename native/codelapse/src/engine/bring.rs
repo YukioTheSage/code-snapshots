@@ -81,7 +81,11 @@ fn title(from: &str) -> String {
 
 /// How the lines between two versions call the two sides.
 fn titles(from: &str) -> [String; 2] {
-    let mine = if from.starts_with(COMPUTER) { HERE } else { MINE };
+    let mine = if from.starts_with(COMPUTER) {
+        HERE
+    } else {
+        MINE
+    };
     [mine.into(), title(from)]
 }
 

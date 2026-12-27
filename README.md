@@ -12,7 +12,7 @@ single file. Use snapshots for your own checkpoints, and Git for the history you
 
 - **Safe to restore.** You see what will change first. Work that is in no snapshot is
   saved before anything is replaced, so you can undo a restore.
-- **Private.** Snapshots stay in your project folder. No account, no network.
+- **Private.** Snapshots stay in your project folder. No account, and no network unless you turn it on.
 - **Small and quick.** Files that did not change are stored once, so a long history
   takes little space.
 - **For people, scripts and AI agents.** The VS Code extension and the `codelapse`
@@ -68,9 +68,11 @@ Claude Code, Codex, GitHub Copilot CLI and Cursor.
 If several agents work at once, give each its own copy of the project: with **+** next to
 **Copies for Agents** in the panel, or with `codelapse copy add <name>`. You see what each one
 changed, and bring the work together with a click or with `codelapse copy merge <name>`.
-If two changed the same lines, you get both versions and choose. It works without Git, on your computer
-only. See the guide for [VS Code](docs/USER_GUIDE.md#copies-for-several-agents) or for
+If two changed the same lines, you get both versions and choose. It works without Git. See the guide for [VS Code](docs/USER_GUIDE.md#copies-for-several-agents) or for
 [the command line](cli/README.md#several-agents-at-once).
+
+Agents on several computers can know of each other too, if you
+[link the computers](cli/README.md#agents-on-several-computers) over a server that you run yourself.
 
 ## What else it does
 
@@ -96,8 +98,9 @@ CodeLapse keeps 1,000 snapshots, and favorites forever. As an example, the last 
 commits of Django take 70 MB. Large files that change often are stored whole each time:
 leave them out, or set `vscode-snapshots.maxSnapshotStoreBytes`.
 
-**Nothing leaves your computer, with one exception that you turn on yourself.** With a
-Gemini API key, search also finds code by its meaning. The text of your code and your
+**Nothing leaves your computer, with two exceptions that you turn on yourself.** If you link
+computers, files go to the others over your own server, [encrypted](cli/README.md#agents-on-several-computers).
+With a Gemini API key, search also finds code by its meaning. The text of your code and your
 questions then go to Google, which may charge for it. See
 [Search by meaning](docs/USER_GUIDE.md#search-by-meaning-optional) first.
 

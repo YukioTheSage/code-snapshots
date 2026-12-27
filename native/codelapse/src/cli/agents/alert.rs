@@ -117,7 +117,10 @@ impl Listener<'_> {
     }
 
     fn is_news(&self, told: &mut Told, other: &Other, file: &Theirs) -> bool {
-        self.is_new(told, &["change", &key_of(other), &file.path, &print_of(file)])
+        self.is_new(
+            told,
+            &["change", &key_of(other), &file.path, &print_of(file)],
+        )
     }
 
     /// The answer that holds an edit, unless it can go on.
@@ -337,7 +340,11 @@ impl Listener<'_> {
             name => format!("codelapse copy take {name}"),
         };
         if can_take {
-            let to = if other.is_computer { "this folder" } else { "your copy" };
+            let to = if other.is_computer {
+                "this folder"
+            } else {
+                "your copy"
+            };
             format!(
                 "Both works will be merged, so yours has to fit this. Run \"{command}\" now: it brings everything that is new there into {to}, and your own changes stay. Then go on with your task on top of it."
             )

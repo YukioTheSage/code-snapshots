@@ -13,13 +13,13 @@ CodeLapse should stay simple: easy to start with, quick, next to Git and not in 
 - Test and time `codelapse copy` on Windows and macOS.
 - Try `codelapse agent` in Cursor itself, and with all agents on Windows and macOS.
 - Try the new panel, with copies for agents, and the search page in VS Code itself on Windows and macOS.
-
 - Try the notes between agents in copies with real models, and on Windows and macOS.
+- Try `codelapse link` on two real computers, on Windows and macOS, and with real models.
 
 ## Next
 
-- Tell agents on two computers of each other's changes, as `codelapse copy` does on one.
-
+- Show the link with other computers in VS Code. `codelapse link` does it in a terminal.
+- Tell agents in copies what happens on other computers.
 - Compare any two snapshots in VS Code. The command line can.
 - Compare a snapshot with a commit in VS Code. The command line can.
 - Show the steps of agents in VS Code, and undo them there.

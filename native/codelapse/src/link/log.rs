@@ -11,14 +11,15 @@
 //! another computer has one of them already, the notes say what it would have been without
 //! that work.
 
+use super::Link;
 use super::common::{Base, merge_items};
 use super::state::{
-    Item, LARGEST, Listing, Maybe, NOW, Version, decode, encode, is_shared, item_of, key,
+    Builds, Item, LARGEST, Listing, Maybe, NOW, Version, decode, encode, is_shared, item_of, key,
 };
-use super::Link;
 use crate::engine::compare::differing;
-use crate::engine::snapshot::{Current, as_hex};
-use crate::engine::{Hash, Kind, NO_HASH, Snapshot, Store, TreeEntry, steps};
+use crate::engine::objects::sha256;
+use crate::engine::snapshot::{Current, Undo, as_hex};
+use crate::engine::{Hash, Kind, NO_HASH, Store, TreeEntry, steps};
 use crate::fs;
 use crate::util::{now_ms, start_threads};
 use anyhow::{Context, Result};
@@ -58,6 +59,9 @@ struct Log {
     sequence: i64,
     /// The number of the newest version. Those that were there at first have 0.
     count: u64,
+    /// Of the list of files that goes with this.
+    #[serde(with = "as_hex")]
+    list: Hash,
     /// Files that never changed since then are not in here.
     files: BTreeMap<String, Vec<Entry>>,
 }
@@ -76,66 +80,97 @@ impl Own {
     /// Looks at all snapshots that are new since the last time.
     pub fn load(link: &Link, store: &Store) -> Result<Own> {
         let log: Log = link.read(LOG).unwrap_or_default();
-        let list = fs::read(&link.path(FILES)).ok().and_then(|data| decode(&data).ok());
+        let list = fs::read(&link.path(FILES)).ok();
+        let list = list.filter(|data| sha256(data) == log.list);
+        let list = list.and_then(|data| decode(&data).ok());
         let current = store.current().clone();
-        let undos = steps::undos_for_copies(store).into_iter();
-        let undone = steps::still_undone(undos.filter(|undo| current.builds_on(undo.sequence)));
+        let undos = steps::undos_for_copies(store);
         let mut own = Own {
             current,
-            undone,
+            undone: HashSet::new(),
             log,
             by: short(&link.settings.device),
-            list: list.unwrap_or_default(),
+            list: Listing::new(),
         };
+        own.stand_at(store, &undos, i64::MAX);
         let Some(now) = store.last_full_snapshot() else {
             return Ok(own);
         };
+        let before = (own.log.root, own.log.sequence);
         let is_first = own.log.root == NO_HASH;
-        let sequence = own.log.sequence;
         if is_first {
-            own.begin(store, now)?;
+            own.list = read_list(store, now.root)?;
+            (own.log.root, own.log.sequence) = (now.root, now.sequence);
         } else {
+            own.list = match list {
+                Some(list) => list,
+                // It was not written whole, or is not of the same time as the log.
+                None => read_list(store, own.log.root)?,
+            };
             let new = store.snapshots().iter();
             let new = new.filter(|new| new.sequence > own.log.sequence && !new.is_selective);
             let new: Vec<_> = new.cloned().collect();
             for snapshot in new {
-                own.follow(link, store, snapshot.root, snapshot.sequence, snapshot.timestamp)?;
+                // The files can have gone back to an older one before they were changed.
+                let went_back = store.current().jumps.iter().filter(|jump| {
+                    jump.files.is_empty()
+                        && jump.at > own.log.sequence
+                        && jump.at <= snapshot.sequence
+                });
+                let went_back: Vec<_> = went_back.map(|jump| (jump.at, jump.to)).collect();
+                for (at, to) in went_back {
+                    own.stand_at(store, &undos, at);
+                    let mut all = store.snapshots().iter();
+                    if let Some(old) = all.find(|old| old.sequence == to && !old.is_selective) {
+                        own.follow(link, store, old.root, at - 1, snapshot.timestamp - 1)?;
+                    }
+                }
+                own.stand_at(store, &undos, snapshot.sequence);
+                own.follow(
+                    link,
+                    store,
+                    snapshot.root,
+                    snapshot.sequence,
+                    snapshot.timestamp,
+                )?;
             }
+            own.stand_at(store, &undos, i64::MAX);
             if own.log.root != now.root {
-                // The files went back to an older snapshot.
-                own.follow(link, store, now.root, store.next_sequence(), now_ms())?;
+                own.follow(link, store, now.root, own.log.sequence, now_ms())?;
             }
         }
         let has_new = own.renew(link);
-        if is_first || has_new || own.log.sequence != sequence {
+        if has_new || (own.log.root, own.log.sequence) != before {
             own.save(link)?;
         }
         Ok(own)
     }
 
-    pub fn save(&self, link: &Link) -> Result<()> {
-        // First, as a list that is too new is put right by the next look.
-        link.write_bytes(FILES, &encode(&self.list))?;
+    /// What had been undone, and where the files had gone back, when this snapshot was made.
+    fn stand_at(&mut self, store: &Store, undos: &[Undo], sequence: i64) {
+        self.current = store.current().clone();
+        self.current.jumps.retain(|jump| jump.at <= sequence);
+        let undos = undos.iter().filter(|undo| undo.sequence <= sequence);
+        let undos = undos.filter(|undo| self.current.builds_on(undo.sequence));
+        self.undone = steps::still_undone(undos.cloned());
+    }
+
+    pub fn save(&mut self, link: &Link) -> Result<()> {
+        let list = encode(&self.list);
+        self.log.list = sha256(&list);
+        link.write_soon(FILES, &list)?;
+        // This has the numbers of versions that others get to know.
         link.write(LOG, &self.log)
     }
 
-
-    fn begin(&mut self, store: &Store, now: &Snapshot) -> Result<()> {
-        start_threads();
-        let files = store.flatten(&now.root)?;
-        let files = files.par_iter().filter(|(path, _)| is_shared(path));
-        let list = files.map(|(path, entry)| Ok((path.clone(), read_item(None, store, entry)?)));
-        self.list = list.collect::<Result<_>>()?;
-        self.log = Log {
-            root: now.root,
-            sequence: now.sequence,
-            count: 0,
-            files: BTreeMap::new(),
-        };
-        Ok(())
-    }
-
-    fn follow(&mut self, link: &Link, store: &Store, root: Hash, sequence: i64, at: i64) -> Result<()> {
+    fn follow(
+        &mut self,
+        link: &Link,
+        store: &Store,
+        root: Hash,
+        sequence: i64,
+        at: i64,
+    ) -> Result<()> {
         if root != self.log.root {
             for (path, before, after) in changes(store, self.log.root, root, &self.list)? {
                 if !is_shared(&path) {
@@ -188,7 +223,8 @@ impl Own {
     fn renew(&mut self, link: &Link) -> bool {
         let is_lost = |(path, entries): (&String, &Vec<Entry>)| {
             let last = entries.iter().rfind(|entry| entry.taken.is_none());
-            last.is_some_and(|last| !self.counts(path, last)).then(|| path.clone())
+            last.is_some_and(|last| !self.counts(path, last))
+                .then(|| path.clone())
         };
         let lost: Vec<String> = self.log.files.iter().filter_map(is_lost).collect();
         for path in &lost {
@@ -214,11 +250,17 @@ impl Own {
         entries[last].version.until = at - 1;
         let before = entries[last].clone();
 
-        let (mut kept, lost): (Vec<_>, Vec<_>) =
-            entries.into_iter().partition(|entry| self.counts(path, entry));
+        let (mut kept, lost): (Vec<_>, Vec<_>) = entries
+            .into_iter()
+            .partition(|entry| self.counts(path, entry));
         // Newer ones come later, and only they can be known to others by the same number.
         let mut without: Vec<Entry> = Vec::new();
-        for mut entry in lost.iter().rev().filter(|entry| entry.taken.is_none()).cloned() {
+        for mut entry in lost
+            .iter()
+            .rev()
+            .filter(|entry| entry.taken.is_none())
+            .cloned()
+        {
             let mut known = kept.iter().chain(&without);
             if self.counts(path, &before) || known.any(|one| one.version.is_same(&entry.version)) {
                 continue;
@@ -229,6 +271,15 @@ impl Own {
             };
             entry.version.item = item;
             entry.version.is_without = true;
+            // It builds only on what still counts.
+            let mut builds_on = Builds::new();
+            kept.iter()
+                .for_each(|entry| entry.version.add_to(&mut builds_on));
+            entry.version.builds_on.retain(|by, number| {
+                let last = builds_on.get(by).copied();
+                *number = last.unwrap_or_default().min(*number);
+                last.is_some()
+            });
             entry.with.retain(|take| !self.is_lost(path, take));
             without.push(entry);
         }
@@ -292,9 +343,18 @@ impl Own {
             let own = entries.iter().filter(|entry| entry.taken.is_none());
             own.map(|entry| entry.version.number).max()
         };
-        let mut files: Vec<_> = self.log.files.iter().map(|(path, all)| (newest(all), path)).collect();
+        let mut files: Vec<_> = self
+            .log
+            .files
+            .iter()
+            .map(|(path, all)| (newest(all), path))
+            .collect();
         files.sort_unstable_by(|a, b| b.cmp(a));
-        files.into_iter().take(count).map(|(_, path)| path).collect()
+        files
+            .into_iter()
+            .take(count)
+            .map(|(_, path)| path)
+            .collect()
     }
 
     /// Notes that all of these versions are part of what the file is now.
@@ -305,7 +365,11 @@ impl Own {
         for version in versions {
             let mut known = entries.iter().filter(|entry| self.counts(path, entry));
             let is_known = known.any(|entry| entry.version.is_same(version));
-            if version.by.is_empty() || version.is_without || is_known || version.is_same(&now.version) {
+            if version.by.is_empty()
+                || version.is_without
+                || is_known
+                || version.is_same(&now.version)
+            {
                 continue;
             }
             entries.push(Entry {
@@ -360,6 +424,15 @@ fn shorten(entries: &mut Vec<Entry>) {
     entries.drain(..old);
 }
 
+/// All files of a snapshot.
+fn read_list(store: &Store, root: Hash) -> Result<Listing> {
+    start_threads();
+    let files = store.flatten(&root)?;
+    let files = files.par_iter().filter(|(path, _)| is_shared(path));
+    let list = files.map(|(path, entry)| Ok((path.clone(), read_item(None, store, entry)?)));
+    list.collect()
+}
+
 type Change = (String, Option<TreeEntry>, Option<TreeEntry>);
 
 /// What changed between two listings. If the first is gone from the store, as limits can
@@ -373,7 +446,10 @@ fn changes(store: &Store, old: Hash, new: Hash, known: &Listing) -> Result<Vec<C
     let now = store.flatten(&new)?;
     let gone = known.keys().filter(|path| !now.contains_key(*path));
     let mut all: Vec<Change> = gone.map(|path| (path.clone(), None, None)).collect();
-    all.extend(now.into_iter().map(|(path, entry)| (path, None, Some(entry))));
+    all.extend(
+        now.into_iter()
+            .map(|(path, entry)| (path, None, Some(entry))),
+    );
     Ok(all)
 }
 
@@ -387,7 +463,11 @@ fn read_item(link: Option<&Link>, store: &Store, entry: &TreeEntry) -> Result<It
             crlf: false,
         });
     }
-    let kind = if entry.kind == Kind::Dir { Kind::File } else { entry.kind };
+    let kind = if entry.kind == Kind::Dir {
+        Kind::File
+    } else {
+        entry.kind
+    };
     let (item, data) = item_of(kind, store.objects.get(&entry.hash)?);
     if let Some(link) = link {
         link.put_blob(&item.hash, &data)?;

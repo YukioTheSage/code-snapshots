@@ -36,6 +36,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on one computer. Run `codelapse agent setup` again to get the notes after reads, and set
   `agentAlerts` to `false` to turn it off. See
   [Agents that know of each other](cli/README.md#agents-that-know-of-each-other).
+- `codelapse link` tells agents on several computers what the others change, and
+  `codelapse link take <name>` brings the work from another computer into the project. The
+  computers meet on a small server that you run yourself with `codelapse link serve`, and which
+  cannot read what is sent. Nothing is sent before you run `link create` or `link join`. It has not been tried on two
+  real computers, Windows or macOS yet. See
+  [Agents on several computers](cli/README.md#agents-on-several-computers).
 - `codelapse why src/cart.js:12` says which agent wrote a line and what you had asked for. If
   you turn on `saveAgentRequests`, CodeLapse saves each message to an agent after which files
   changed, and its final answer. `codelapse agent undo` also takes back a whole request by its

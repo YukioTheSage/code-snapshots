@@ -123,14 +123,18 @@ fn run_serve(call: &Call) -> Result<Reply> {
     };
     let most = call.number("max-mb", 1)?.unwrap_or(1000) as u64 * 1024 * 1024;
     let bind: IpAddr = bind.parse().context("This is not an address")?;
-    let listener = TcpListener::bind((bind, port))
-        .with_context(|| format!("Cannot listen on port {port}"))?;
+    let listener =
+        TcpListener::bind((bind, port)).with_context(|| format!("Cannot listen on port {port}"))?;
     let port = listener.local_addr()?.port();
     let server = Server::open(&dir, most)?;
     let address = match call.text("address") {
         Some(typed) => check_address(typed)?.0,
         None => {
-            let own = if bind.is_unspecified() { own_address() } else { bind };
+            let own = if bind.is_unspecified() {
+                own_address()
+            } else {
+                bind
+            };
             match own {
                 IpAddr::V6(own) => format!("http://[{own}]:{port}"),
                 IpAddr::V4(own) => format!("http://{own}:{port}"),
@@ -164,7 +168,9 @@ fn own_address() -> IpAddr {
 fn check_address(typed: &str) -> Result<(String, &str)> {
     let (address, key) = typed.split_once('#').unwrap_or((typed, ""));
     let address = address.trim().trim_end_matches('/');
-    let host = address.strip_prefix("http://").or(address.strip_prefix("https://"));
+    let host = address
+        .strip_prefix("http://")
+        .or(address.strip_prefix("https://"));
     if host.is_none_or(|host| host.is_empty() || host.contains(['?', '@', ' '])) {
         bail!("{address:?} is not the address of a server. It looks like http://192.168.1.5:7420");
     }
@@ -202,7 +208,9 @@ fn find(call: &Call) -> Result<(Link, Config)> {
 fn run_create(call: &Call) -> Result<Reply> {
     let (server, key) = check_address(call.arg(0))?;
     if key.is_empty() {
-        bail!("The address has no key. Copy all of what \"codelapse link serve\" shows, with the part after #");
+        bail!(
+            "The address has no key. Copy all of what \"codelapse link serve\" shows, with the part after #"
+        );
     }
     let secret = hex(&crypt::random());
     let room = crypt::Keys::new(&secret)?.room();
@@ -228,7 +236,10 @@ fn run_join(call: &Call) -> Result<Reply> {
     let peers = load_peers(&link);
     let names: Vec<_> = peers.iter().map(|peer| peer.state.name.clone()).collect();
     let is_empty = |peer: &crate::link::common::Peer| peer.files.is_empty();
-    if let Some(peer) = peers.iter().find(|peer| !is_empty(peer) && peer.shares_nothing(&link)) {
+    if let Some(peer) = peers
+        .iter()
+        .find(|peer| !is_empty(peer) && peer.shares_nothing(&link))
+    {
         reply.set(
             "warning",
             format!(
@@ -252,8 +263,15 @@ fn begin(call: &Call, code: &Code) -> Result<(Link, Reply)> {
     };
     check_name(&name).with_context(|| "Name this computer with --name")?;
     let mut store = Store::open(&project, &config, Access::Write)?;
-    if store.copy_of.as_ref().is_some_and(|of: &CopyOf| !of.project.is_empty()) {
-        bail!("This folder is a copy. Link the project itself: {}", shown(store.project()));
+    if store
+        .copy_of
+        .as_ref()
+        .is_some_and(|of: &CopyOf| !of.project.is_empty())
+    {
+        bail!(
+            "This folder is a copy. Link the project itself: {}",
+            shown(store.project())
+        );
     }
     let about = Details {
         description: "Before linking with other computers".into(),
@@ -303,7 +321,9 @@ fn begin(call: &Call, code: &Code) -> Result<(Link, Reply)> {
 
 /// The name of this computer, as far as it can be one here.
 fn own_name() -> String {
-    let named = ["COMPUTERNAME", "HOSTNAME"].iter().find_map(|name| std::env::var(name).ok());
+    let named = ["COMPUTERNAME", "HOSTNAME"]
+        .iter()
+        .find_map(|name| std::env::var(name).ok());
     let name = named
         .filter(|name| !name.is_empty())
         .or_else(|| std::fs::read_to_string("/etc/hostname").ok())
@@ -312,14 +332,23 @@ fn own_name() -> String {
             String::from_utf8(asked.stdout).ok()
         });
     let name = name.unwrap_or_default();
-    let name = name.trim().split('.').next().unwrap_or_default().to_lowercase();
+    let name = name
+        .trim()
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .to_lowercase();
     let name: String = name
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .take(40)
         .collect();
     let name = name.trim_matches('-');
-    if name.is_empty() { "computer".into() } else { name.into() }
+    if name.is_empty() {
+        "computer".into()
+    } else {
+        name.into()
+    }
 }
 
 fn run_code(call: &Call) -> Result<Reply> {
@@ -506,7 +535,10 @@ fn show_taken(link: &Link, taken: &Taken, for_show: bool) -> Reply {
     }
     if taken.is_refused {
         reply.fail();
-        reply.set("error", "Nothing was changed, because of the files in conflicts");
+        reply.set(
+            "error",
+            "Nothing was changed, because of the files in conflicts",
+        );
         return reply;
     }
     let count = taken.added.len() + taken.modified.len() + taken.deleted.len();
