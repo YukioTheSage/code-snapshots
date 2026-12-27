@@ -176,7 +176,8 @@ taken whose record also points to two listings: the files that the step changed,
 were and as they are. So a step can be undone when the snapshot before it is gone. What
 other steps did in the meantime is taken out, and an edit only counts for the files it
 names. Which steps are under way is in `store/agents`; limits do not delete what those
-need. The hook answers nothing, and does nothing in a project that was not set up.
+need. The hook does nothing in a project that was not set up. It answers only if there is
+something to tell, see below.
 
 An undo looks at each of these files as it is now. If it is as the step left it, the old
 one comes back. If it was edited since, the two changes are put together line by line, and
@@ -206,6 +207,23 @@ changes the file, but does not stop a merge, as there is only one version.
 A file that is gone on one side and has a new name there gets the changes of the other side, if
 at least half of the lines are the same. `moved`, next to the files that both had last, says
 which names belong together. Without it, a merge after an undo would lose those changes.
+
+`copy take` (`engine/copies/exchanges.rs`) brings the work of one copy into another. The project
+keeps a log of what went from one folder to another, and each entry knows which earlier ones were in
+it, and which of them were undone since. From this comes the version of a file that two folders
+have in common, also when work went around through a third one. If several entries
+count, their versions are put together. An entry that is part of a later one does not count: its
+version can hold what was taken back since, and a merge would then take the wrong side
+without a conflict.
+
+What agents hear (`engine/copies/others.rs`, `engine/alerts.rs`, `cli/agents/alert.rs`) comes from
+the last snapshot of each other folder, which every step makes. The hook before an edit works out
+what the file would be and tries to merge it. Only if this fails, or the new code uses a name
+that is gone or defined in another way (`engine/names.rs`), the edit is refused. The hook after a
+tool adds notes, as Claude Code, Codex and Copilot CLI show what the hook before it says
+only when the edit is made. `store/told` has what was said, so nothing is held or told
+twice. A folder that is busy for more than 300 ms, or cannot be read, is left out, and an error never
+stops the agent.
 
 A spare (`engine/copies/spares.rs`) is a finished copy with a hidden name. `copy add` takes
 one, restores it to the files that the copy begins with, and renames it. So it does not
@@ -265,5 +283,6 @@ names and removes nothing.
   stop the program.
 - The hooks in Cursor itself, and of any agent on Windows and macOS. Claude Code 2.1.358,
   Codex 0.180.0 and Copilot CLI 1.0.129 were run on Linux, with a stand-in for the model.
-- Copies on Windows and macOS, and with real agents in them.
+- Copies, and notes between agents in them, on Windows and macOS, and this version of the notes
+  with real models. An early trial with hand-made notes and Claude Sonnet is what they are based on.
 - macOS. The code passes the compiler's checks for it, but has not run there.

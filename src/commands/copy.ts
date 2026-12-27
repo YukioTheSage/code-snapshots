@@ -599,10 +599,11 @@ async function openConflict(
     vscode.Uri.joinPath(vscode.Uri.file(folder), file);
   const file = uri(conflict.path);
   if (conflict.projectVersion) {
+    const other = conflict.from ? `copy ${conflict.from}` : 'project';
     await showDiff(
       uri(conflict.projectVersion),
       file,
-      `${path.posix.basename(conflict.path)} (project ↔ copy ${name})`,
+      `${path.posix.basename(conflict.path)} (${other} ↔ copy ${name})`,
     );
     return;
   }

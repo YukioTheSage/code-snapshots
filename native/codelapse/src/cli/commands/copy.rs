@@ -79,13 +79,31 @@ pub static COMMANDS: &[Command] = &[
     )
     .options(&[DRY_RUN]),
     Command::new(
+        "copy take",
+        "[name]",
+        "Bring what was done in another copy so far into this one, before either is merged",
+        run_take,
+    )
+    .options(&[
+        Opt::value(
+            "copy",
+            "name",
+            "Which copy gets it (default: the one this is run in)",
+        ),
+        DRY_RUN,
+    ]),
+    Command::new(
         "copy settle",
         "<file>",
         "Solve a conflict in a copy by taking the version of one side",
         run_settle,
     )
     .options(&[
-        Opt::value("keep", "side", "\"copy\" or \"project\""),
+        Opt::value(
+            "keep",
+            "side",
+            "\"copy\" for the version it had, \"project\" for the other one",
+        ),
         Opt::value(
             "copy",
             "name",
@@ -467,11 +485,19 @@ fn show_copy(seen: &Seen, here: Option<&str>) -> Value {
                 if !one.beside.is_empty() {
                     open["projectVersion"] = one.beside.as_str().into();
                 }
+                if !one.from.is_empty() {
+                    open["from"] = one.from.as_str().into();
+                }
                 open
             });
             let undecided = work.undecided.iter();
-            let undecided =
-                undecided.map(|(path, side)| json!({ "path": path, "deletedIn": side }));
+            let undecided = undecided.map(|one| {
+                let mut open = json!({ "path": one.path, "deletedIn": one.deleted_in });
+                if !one.from.is_empty() {
+                    open["from"] = one.from.as_str().into();
+                }
+                open
+            });
             let open: Vec<_> = two.chain(undecided).collect();
             if !open.is_empty() {
                 item["conflicts"] = open.into();
@@ -643,6 +669,54 @@ fn run_update(call: &Call) -> Result<Reply> {
     Ok(reply)
 }
 
+fn run_take(call: &Call) -> Result<Reply> {
+    let mut project = open(call)?;
+    let into = call.text("copy").map(str::to_owned);
+    let into = into.or_else(|| project.here.clone());
+    let into =
+        into.context("Run this in the copy that is to get it, or name that one with --copy")?;
+    let others = project.others(&into);
+    let from = match (call.arg(0), &others[..]) {
+        ("", [only]) => only.clone(),
+        ("", []) => bail!("There is no other copy to take from"),
+        ("", _) => bail!(
+            "Name the copy to take from. There are: {}",
+            others.join(", ")
+        ),
+        (name, _) => name.to_owned(),
+    };
+    let for_show = call.has("dry-run");
+    let config_of = |folder: &str| config_of(call, folder);
+    let brought = project.take(&into, &from, &config_of, for_show)?;
+    let name = &brought.copy.name;
+    let mut reply = show_brought(&project, &brought);
+    reply.set("from", from.as_str());
+    match brought.outcome {
+        Outcome::Unsettled => fail_unsettled(&mut reply, name),
+        Outcome::Refused => {
+            reply.fail();
+            reply.set(
+                "error",
+                "Nothing was changed, because of the files in conflicts",
+            );
+        }
+        Outcome::Done if !for_show => {
+            let count = count(&brought);
+            let text = match (count, brought.clashes.is_empty()) {
+                (0, true) => format!("Copy {name} already has everything from copy {from}"),
+                (_, true) => format!("Took {} from copy {from}", files(count)),
+                (_, false) => format!(
+                    "Took {} from copy {from}. Both changed the files in conflicts. Settle them before you go on",
+                    files(count)
+                ),
+            };
+            reply.set("message", text);
+        }
+        Outcome::Done => {}
+    }
+    Ok(reply)
+}
+
 fn fail_unsettled(reply: &mut Reply, name: &str) {
     reply.fail();
     reply.set(
@@ -708,7 +782,7 @@ fn show_clash(clash: &Clash) -> Value {
         Some(Kept::Beside(path)) => {
             item["projectVersion"] = path.as_str().into();
             item["settle"] =
-                "The version of the project is in projectVersion. Take over what you need, and delete that file".into();
+                "The other version is in projectVersion. Take over what you need, and delete that file".into();
         }
         Some(Kept::Only) => {
             item["settle"] =

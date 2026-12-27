@@ -264,11 +264,21 @@ fn parts<'x, 'a>(a: &'x LineDiff<'a>, b: &'x LineDiff<'a>) -> Vec<Part<'x, 'a>> 
 /// lines, or lines right next to each other, in different ways: which of them
 /// counts is not for a program to say.
 pub fn merge(base: &str, a: &str, b: &str) -> Option<String> {
+    merged(base, a, b, false)
+}
+
+/// The same, but where both changed the same lines it takes the first version.
+pub fn merge_or_first(base: &str, a: &str, b: &str) -> String {
+    merged(base, a, b, true).unwrap_or_else(|| a.to_owned())
+}
+
+fn merged(base: &str, a: &str, b: &str, first_wins: bool) -> Option<String> {
     let (a, b) = (LineDiff::new(base, a, false), LineDiff::new(base, b, false));
     let mut lines: Vec<&Line> = Vec::new();
     for part in parts(&a, &b) {
         match part {
             Part::One(same) => lines.extend(same),
+            Part::Both(first, _) if first_wins => lines.extend(first),
             Part::Both(..) => return None,
         }
     }
@@ -285,7 +295,7 @@ pub fn merge(base: &str, a: &str, b: &str) -> Option<String> {
     Some(out)
 }
 
-/// The same, but where both changed the same lines it keeps both versions, one
+/// Like merge, but where both changed the same lines it keeps both versions, one
 /// after the other, between lines that name them.
 pub fn merge_with_both(base: &str, a: &str, b: &str, names: [&str; 2]) -> String {
     let end = if a.contains("\r\n") { "\r\n" } else { "\n" };

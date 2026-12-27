@@ -216,13 +216,15 @@ function copyFileRow(file: CopyFileState, namesAgents: boolean): HTMLElement {
 
 function conflictRow({
   path,
+  from,
   deletedIn,
   projectVersion,
 }: ConflictState): HTMLElement {
+  const other = from ? `copy ${from}` : 'the project';
   const reason = deletedIn
     ? deletedIn === 'copy'
-      ? 'Deleted in the copy, changed in the project'
-      : 'Deleted in the project, changed in the copy'
+      ? `Deleted in this copy, changed in ${other}`
+      : `Deleted in ${other}, changed in this copy`
     : projectVersion
     ? 'Both changed it, and it is not text'
     : 'Both changed the same lines';
@@ -252,12 +254,12 @@ function conflictRow({
         choice(
           "Keep copy's",
           copy,
-          'Where both changed the same, take what the copy has',
+          'Where both changed the same, take what this copy has',
         ),
         choice(
-          "Keep project's",
+          from ? `Take ${from}'s` : "Keep project's",
           project,
-          'Where both changed the same, take what the project has',
+          `Where both changed the same, take what ${other} has`,
         ),
       ];
   return make(

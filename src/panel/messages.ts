@@ -71,9 +71,11 @@ export interface PendingState {
 /** What somebody has to decide in a copy before its work can be merged. */
 export interface ConflictState {
   path: string;
+  /** The other copy that the second version is from, if it is not from the project. */
+  from?: string;
   /** Which side deleted the file that the other one changed. */
-  deletedIn?: 'copy' | 'project';
-  /** The file with the version of the project, if both cannot be in one file. */
+  deletedIn?: 'copy' | 'project' | 'other';
+  /** The file with the other version, if both cannot be in one file. */
   projectVersion?: string;
 }
 

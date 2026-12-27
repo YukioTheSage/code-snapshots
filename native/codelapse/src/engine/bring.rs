@@ -6,6 +6,7 @@
 use super::absent::{Absences, Reason};
 use super::change::{Files, InTheWay, State};
 use super::compare::differing_across;
+use super::copies::exchanges::Common;
 use super::tree::FileMap;
 use super::{Hash, Kind, Snapshot, Store, TreeEntry};
 use crate::diff::{BOTH_END, BOTH_START, as_text, likeness, merge, merge_with_both, take_side};
@@ -18,6 +19,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// How messages call the folders, and the lines between two versions in a copy.
 pub const PROJECT: &str = "project";
 pub const COPY: &str = "copy";
+/// The other copy, when things are taken from one.
+pub const OTHER: &str = "other";
 const MINE: &str = "this copy";
 
 /// A file that both sides changed, in ways that cannot be put together.
@@ -58,14 +61,25 @@ pub struct Unsettled {
     /// The file with the other version. Without it both are in the file.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub beside: String,
+    /// The copy that the other version is from. Empty for the project.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub from: String,
 }
 
-/// The text with only the version of the copy, or of the project.
-pub fn take_version(text: &str, of_copy: bool) -> Option<String> {
-    take_side(text, [MINE, PROJECT], of_copy)
+/// How the lines between two versions call the other side.
+fn title(from: &str) -> String {
+    match from {
+        "" => PROJECT.into(),
+        name => format!("{COPY} {name}"),
+    }
 }
 
 impl Unsettled {
+    /// The text with only the version of the copy, or of the other side.
+    pub fn take_version(&self, text: &str, of_copy: bool) -> Option<String> {
+        take_side(text, [MINE, &title(&self.from)], of_copy)
+    }
+
     /// Whether both versions are still there.
     pub fn is_open(&self, workspace: &str) -> bool {
         if !self.beside.is_empty() {
@@ -73,7 +87,7 @@ impl Unsettled {
         }
         let marks = [
             format!("{BOTH_START} {MINE}"),
-            format!("{BOTH_END} {PROJECT}"),
+            format!("{BOTH_END} {}", title(&self.from)),
         ];
         let data = fs::read(&join(workspace, &self.path)).unwrap_or_default();
         let text = String::from_utf8_lossy(&data);
@@ -95,12 +109,35 @@ pub struct Wish<'a> {
     /// Into a copy, where both versions are kept if there is a clash. In the
     /// project nothing is written then.
     pub into_copy: bool,
+    /// The copy that things are taken from, if both are copies.
+    pub other: &'a str,
+    /// What else both had at some time, for files that clash without it.
+    pub common: &'a Common<'a>,
+}
+
+impl Wish<'_> {
+    /// How messages call the folder to be changed, and the other one.
+    fn sides(&self) -> (&'static str, &'static str) {
+        match (self.into_copy, self.other) {
+            (false, _) => (PROJECT, COPY),
+            (true, "") => (COPY, PROJECT),
+            (true, _) => (COPY, OTHER),
+        }
+    }
+}
+
+/// How a sentence calls a side.
+fn spoken(side: &str) -> &str {
+    if side == OTHER { "other copy" } else { side }
 }
 
 pub struct Plan<'a> {
     /// The files that the other side changed.
     paths: Vec<String>,
     pub files: Files<'a>,
+    common: &'a Common<'a>,
+    /// The copy that things are taken from, if both are copies.
+    other: &'a str,
     /// Files that were changed on both sides, and are put together.
     pub merged: BTreeSet<String>,
     pub clashes: Vec<Clash>,
@@ -143,6 +180,8 @@ pub fn plan<'a>(wish: &Wish<'a>) -> Result<Plan<'a>> {
     let mut plan = Plan {
         paths: Vec::new(),
         files: Files::new(wish.to, Some(wish.from)),
+        common: wish.common,
+        other: wish.other,
         merged: BTreeSet::new(),
         clashes: Vec::new(),
         is_blocked: false,
@@ -199,7 +238,11 @@ impl Plan<'_> {
     fn clash_with_deleted(&mut self, path: &str, side: &'static str, by: &str, kept: Option<Kept>) {
         self.clash(
             path,
-            format!("the {side} deleted it and the {by} changed it"),
+            format!(
+                "the {} deleted it and the {} changed it",
+                spoken(side),
+                spoken(by)
+            ),
             kept,
         );
         if let Some(clash) = self.clashes.last_mut() {
@@ -210,11 +253,7 @@ impl Plan<'_> {
     /// A file that one side deleted and the other changed was often renamed. Then the
     /// change belongs in the file with the new name.
     fn follow_renames(&mut self, wish: &Wish, old: &FileMap, new: &FileMap) -> Result<()> {
-        let (here, there) = if wish.into_copy {
-            (COPY, PROJECT)
-        } else {
-            (PROJECT, COPY)
-        };
+        let (here, there) = wish.sides();
         let deleted = self.clashes.iter();
         let deleted = deleted.filter_map(|clash| Some((clash.path.clone(), clash.deleted_in?)));
         let deleted: Vec<_> = deleted.collect();
@@ -263,11 +302,14 @@ impl Plan<'_> {
                 }
                 (renamed, new[&path].clone())
             };
-            let state = match self.put_together(&to, Some(before), Some(&change), Some(mine))? {
+            let together =
+                self.put_together_knowing(&path, &to, Some(before), Some(&change), Some(mine))?;
+            let state = match together {
                 Together::Is(state) => state,
                 Together::SameLines(text) => {
                     let reason = format!(
-                        "the {side} renamed {path} to this, and both changed the same lines"
+                        "the {} renamed {path} to this, and both changed the same lines",
+                        spoken(side)
                     );
                     self.clashes.retain(|clash| clash.path != path);
                     self.clash(&to, reason, wish.into_copy.then_some(Kept::InFile));
@@ -342,11 +384,7 @@ impl Plan<'_> {
         all_old: &FileMap,
         beside: &mut BTreeMap<String, String>,
     ) -> Result<()> {
-        let (here, there) = if wish.into_copy {
-            (COPY, PROJECT)
-        } else {
-            (PROJECT, COPY)
-        };
+        let (here, there) = wish.sides();
         let now = match self.files.now(path, all_old) {
             Ok(now) => now,
             // It is gone here as well.
@@ -367,7 +405,7 @@ impl Plan<'_> {
             }
         };
         let kept = |kept| wish.into_copy.then_some(kept);
-        let state = match self.put_together(path, old, new, now)? {
+        let state = match self.put_together_knowing(path, path, old, new, now)? {
             Together::Is(state) => state,
             Together::SameLines(text) => {
                 self.clash(path, "both changed the same lines", kept(Kept::InFile));
@@ -394,6 +432,33 @@ impl Plan<'_> {
         Ok(())
     }
 
+    /// Puts two versions together, going by all that both had of the file. That can be
+    /// more than in the files that both had last. was is the path that it had there.
+    fn put_together_knowing(
+        &mut self,
+        was: &str,
+        path: &str,
+        old: Option<&TreeEntry>,
+        new: Option<&TreeEntry>,
+        now: State,
+    ) -> Result<Together> {
+        let more = self.common.version(was);
+        let more = more.filter(|(more, _)| !super::change::is_same(Some(more), old));
+        let Some((more, data)) = more else {
+            return self.put_together(path, old, new, now);
+        };
+        self.files.make(data);
+        let better = self.put_together(path, Some(&more), new, now.clone())?;
+        if matches!(better, Together::Is(_)) {
+            return Ok(better);
+        }
+        let together = self.put_together(path, old, new, now)?;
+        Ok(match together {
+            Together::Is(_) => together,
+            _ => better,
+        })
+    }
+
     fn put_together(
         &mut self,
         path: &str,
@@ -405,7 +470,7 @@ impl Plan<'_> {
         if is(now.as_ref(), old) {
             return Ok(Together::Is(new.cloned()));
         }
-        if is(now.as_ref(), new) {
+        if is(now.as_ref(), new) || is(new, old) {
             return Ok(Together::Is(now));
         }
         let (Some(new), Some(now)) = (new, &now) else {
@@ -438,7 +503,7 @@ impl Plan<'_> {
                 return Ok(Together::NoText);
             };
             let Some(text) = merge(base, mine, theirs) else {
-                let text = merge_with_both(base, mine, theirs, [MINE, PROJECT]);
+                let text = merge_with_both(base, mine, theirs, [MINE, &title(self.other)]);
                 return Ok(Together::SameLines(text));
             };
             (state.hash, state.size) = self.files.make(text.into_bytes());
@@ -530,6 +595,10 @@ impl Plan<'_> {
         while !folder.is_empty() && !is_folder(self, folder) {
             folder = parent(folder);
         }
+        let from = match self.other {
+            "" => PROJECT,
+            name => name,
+        };
         let name = base_name(path);
         let (stem, end) = match name.rfind('.') {
             Some(at) if at > 0 => name.split_at(at),
@@ -540,7 +609,7 @@ impl Plan<'_> {
                 1 => String::new(),
                 number => format!("-{number}"),
             };
-            let place = join(folder, &format!("{stem}.from-{PROJECT}{number}{end}"));
+            let place = join(folder, &format!("{stem}.from-{from}{number}{end}"));
             let is_taken = self.files.wanted.contains_key(&place)
                 || !matches!(self.files.now(&place, &FileMap::new()), Ok(None));
             if !is_taken {
@@ -569,6 +638,7 @@ impl Plan<'_> {
             Some(Unsettled {
                 path: clash.path.clone(),
                 beside,
+                from: self.other.to_owned(),
             })
         });
         open.collect()

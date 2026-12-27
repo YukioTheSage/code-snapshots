@@ -158,6 +158,7 @@ finds the name of the pattern as a word.
 | `settleProjectCopy` | `copy settle` | **filePath**, name, keep |
 | `streamLogs` |  |  |
 | `switchBranch` | `git checkout` | **name** |
+| `takeFromProjectCopy` | `copy take` | from, name, dryRun |
 | `takeSnapshot` | `snapshot create` | description, tags, notes, taskReference, isFavorite, isSelective, selectedFiles, skipUnchanged |
 | `testAutoSnapshotRule` | `rules test` | **pattern**, samplePaths, testPath |
 | `toggleAutoSnapshotRule` | `rules toggle` | **ruleId**, enabled |

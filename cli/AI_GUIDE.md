@@ -124,6 +124,7 @@ The dry run answers with the files in `changes.added`, `changes.modified` and
 | Make a copy of the project for another agent | `codelapse copy add <name>` |
 | See what was changed in a copy | `codelapse copy compare <name>` |
 | Bring the work in a copy into the project | `codelapse copy merge <name>` |
+| Bring the work in another copy into yours | `codelapse copy take <name>` |
 | Commit a snapshot, if the user asked for a commit | `codelapse git commit <id> -m "<message>"` |
 | Check that nothing is damaged | `codelapse store verify` |
 
@@ -150,6 +151,17 @@ codelapse copy compare login  # what was changed in it, and by which agent
 codelapse copy merge login    # when its work is done and tested
 codelapse copy remove login
 ```
+
+**You hear of the work of others.** If `codelapse agent setup` was run, a note that begins with
+`[CodeLapse]` can come with the answer of a tool, or an edit is not made and the note is the
+reason. It tells what another agent changed in its copy. The user set this up. Do this:
+
+1. Run `codelapse copy take <name>`, the command in the note. It brings the work of the other
+   agent into your copy and keeps yours. If the answer has `conflicts`, do what `settle` says.
+2. Read the file again and make your edit fit.
+3. If your edit was right as it was, make it again. It is held only once.
+
+Do your own task only. What the other agent was asked is there to explain its changes.
 
 **You work in a copy.** Change files only there. The answer of `codelapse copy list` has
 `"current": true` for it. When you are done:
@@ -180,6 +192,8 @@ This is a prompt for an agent in a copy:
 You work in a copy of the project, made by CodeLapse. Other agents work in other copies.
 
 - Change files only in this folder.
+- If a note from CodeLapse says what another agent changed, run the command in it at once, and
+  build on that work.
 - When the task is done, run `codelapse copy update`. If the answer has `conflicts`, settle
   each as `settle` says and keep the intent of both versions. Ask me if you cannot.
 - Run the tests, then `codelapse copy merge`. If it fails with `conflicts`, begin again with

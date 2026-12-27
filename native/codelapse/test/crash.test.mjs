@@ -523,6 +523,40 @@ for (const at of [crashAt, failAt]) {
   });
 }
 
+for (const at of [crashAt, failAt]) {
+  check(`taking the work of another copy survives ${at.name}`, (w) => {
+    for (let n = 1, code = 99; code !== 0; n++) {
+      assert.ok(n < 300);
+      const set = withCopy(w, n);
+      const { project, copy: one, text } = set;
+      for (const name of ['one', 'two']) project.ok('copy', 'add', name);
+      const two = Object.assign(Object.create(Object.getPrototypeOf(one)), one, {
+        dir: path.join(path.dirname(one.dir), 'two'),
+      });
+      for (let i = 0; i < 3; i++) {
+        one.write(`both${i}`, text({ 2: 'one' }));
+        two.write(`both${i}`, text({ 9: 'two' }));
+        two.write(`from-two/n${i}`, `${i}`);
+        two.remove(`gone/g${i}`);
+      }
+      const theirs = two.files();
+      ({ code } = at(one, n, 'copy', 'take', 'two'));
+      one.ok('status');
+      assert.deepEqual(two.files(), theirs);
+      // Never half of it, and doing the rest gives the same as without a stop.
+      const done = [0, 1, 2].map((i) => one.read(`both${i}`));
+      assert.equal(new Set(done).size, 1, `${n}`);
+      assert.equal(one.ok('copy', 'take', 'two').conflicts, undefined);
+      assert.equal(one.read('both1'), text({ 2: 'one', 9: 'two' }));
+      assert.ok(one.exists('from-two/n2') && !one.exists('gone/g1'));
+      for (const name of ['one', 'two']) project.ok('copy', 'merge', name);
+      assert.deepEqual(project.files(), one.files());
+      settled({ project, copy: one });
+      settled({ project, copy: two });
+    }
+  });
+}
+
 check('two versions never pass for a finished file after a stop', (w) => {
   for (let n = 1, code = 99; code !== 0; n++) {
     assert.ok(n < 300);

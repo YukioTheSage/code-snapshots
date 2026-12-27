@@ -13,6 +13,8 @@
 //! read or deleted: either can come from a stranger, in a cloned repository.
 //! Whoever needs both stores locks that of the project first.
 
+pub mod exchanges;
+pub mod others;
 pub mod spares;
 
 use super::bring::{self, Clash, Kept, Moved, Unsettled, Wish};
@@ -30,6 +32,7 @@ use crate::path::{base_name, is_full, is_under, join, parent};
 use crate::settings::DEFAULT_LOCATION;
 use crate::util::{crash_point, now_ms, random_hex, start_threads, warn};
 use anyhow::{Context, Result, anyhow, bail};
+use exchanges::{Common, Exchange, Past, Start};
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use spares::{Extras, Spare, Wanted, began};
@@ -98,13 +101,29 @@ pub struct Copy {
 #[serde(default, rename_all = "camelCase")]
 struct Undecided {
     path: String,
+    /// The project stands for the other side, whichever that was.
     deleted_in: Side,
+    /// The copy that it was taken from. Empty for the project.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    from: String,
     /// As the update left it. Whoever edits or deletes the file has decided.
     #[serde(with = "as_hex")]
     hash: Hash,
 }
 
 impl Undecided {
+    fn shown(&self) -> Open {
+        Open {
+            path: self.path.clone(),
+            deleted_in: match self.deleted_in {
+                Side::Copy => bring::COPY,
+                Side::Project if self.from.is_empty() => bring::PROJECT,
+                Side::Project => bring::OTHER,
+            },
+            from: self.from.clone(),
+        }
+    }
+
     fn is_open(&self, workspace: &str) -> bool {
         fs::read(&join(workspace, &self.path)).is_ok_and(|data| sha256(&data) == self.hash)
     }
@@ -145,18 +164,12 @@ struct Point {
     /// in the old one was put in the new one.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     moved: Vec<String>,
+    /// The change came from another copy, and the project may not have it.
+    #[serde(skip_serializing_if = "is_false")]
+    taken: bool,
     /// It was taken back, and the points after it know that. It can still come back.
     #[serde(skip_serializing_if = "is_false")]
     gone: bool,
-}
-
-impl Side {
-    fn name(self) -> &'static str {
-        match self {
-            Side::Project => bring::PROJECT,
-            Side::Copy => bring::COPY,
-        }
-    }
 }
 
 /// Nothing if it is not text. A file that is not there is an empty one.
@@ -179,6 +192,9 @@ fn is_no_hash(hash: &Hash) -> bool {
 #[serde(default)]
 struct List {
     copies: Vec<Copy>,
+    /// What went from one folder to another, oldest first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    exchanges: Vec<Exchange>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     spares: Vec<Spare>,
     wanted: Wanted,
@@ -188,12 +204,17 @@ struct List {
 }
 
 fn load(store: &Store) -> Result<List> {
-    let path = store.path(LIST);
+    load_from(&store.path(""))
+}
+
+fn load_from(store_dir: &str) -> Result<List> {
+    let path = join(store_dir, LIST);
     let data = match fs::read(&path) {
         Err(fs::Error::NotFound) => return Ok(List::default()),
         other => other.with_context(|| format!("Cannot read {path}"))?,
     };
-    let list: List = serde_json::from_slice(&data).with_context(|| format!("{path} is damaged"))?;
+    let mut list: List =
+        serde_json::from_slice(&data).with_context(|| format!("{path} is damaged"))?;
     // It can be made by a stranger, and folders are named after these.
     let mut copies = list.copies.iter();
     let is_right =
@@ -201,6 +222,7 @@ fn load(store: &Store) -> Result<List> {
     if !is_right || !list.spares.iter().all(Spare::is_right) {
         bail!("{path} is damaged");
     }
+    list.complete();
     Ok(list)
 }
 
@@ -229,6 +251,8 @@ pub fn needed(store: &Store) -> Result<Vec<Hash>> {
     let list = load(store)?;
     let points = list.copies.iter().flat_map(|copy| &copy.points);
     let hashes = points.flat_map(|point| [point.base, point.before, point.after]);
+    let exchanged = list.exchanges.iter().map(|exchange| exchange.files);
+    let hashes = hashes.chain(exchanged);
     Ok(hashes.filter(|hash| *hash != NO_HASH).collect())
 }
 
@@ -408,6 +432,13 @@ impl Project {
         Ok(())
     }
 
+    /// The names of all copies but this one.
+    pub fn others(&self, name: &str) -> Vec<String> {
+        let names = self.list.copies.iter().map(|copy| &copy.name);
+        let others = names.filter(|other| !other.eq_ignore_ascii_case(name));
+        others.cloned().collect()
+    }
+
     fn find(&self, name: &str) -> Result<usize> {
         let mut copies = self.list.copies.iter();
         copies
@@ -470,6 +501,8 @@ impl Project {
         {
             bail!("There is a copy {name} already");
         }
+        let before = &self.folder.store;
+        let project = Past::new(exchanges::PROJECT, before);
         let store = &mut self.folder.store;
         let from = match from {
             Some(typed) => store.find_snapshot(typed)?.clone(),
@@ -487,11 +520,17 @@ impl Project {
             unfinished: true,
             ..Copy::default()
         };
+        let project = match self.folder.newest() {
+            newest if newest == from.sequence => project,
+            _ => project.at(from.sequence),
+        };
         if let Some((copy, extras)) = self.take_spare(&copy, &from)? {
+            self.note_begin(&copy, &project, from.sequence)?;
             return Ok((copy, Some(extras)));
         }
         self.list.copies.push(copy.clone());
         self.save_list()?;
+        let sequence = from.sequence;
         let made = self.make(&copy, from);
         if made.is_err() {
             // It has no name yet, so this deletes it.
@@ -499,7 +538,27 @@ impl Project {
                 warn(format!("Warning: {err:#}"));
             }
         }
-        Ok((made?, None))
+        let made = made?;
+        self.note_begin(&made, &project, sequence)?;
+        Ok((made, None))
+    }
+
+    /// Notes what a new copy got from the project. If this is stopped before, only that
+    /// is known which its first point says.
+    fn note_begin(&mut self, copy: &Copy, project: &Past, sequence: i64) -> Result<()> {
+        let Some(point) = copy.points.last() else {
+            return Ok(());
+        };
+        let start = Start {
+            from: exchanges::PROJECT.into(),
+            to: copy.id.clone(),
+            from_at: sequence,
+            knows: project.known(&self.list.exchanges),
+            known: exchanges::Known::default(),
+        };
+        self.list
+            .note(start, point.base, point.copy_at, String::new());
+        self.save_list()
     }
 
     /// A folder with nothing but a store, which has this snapshot of the project.
@@ -580,7 +639,7 @@ impl Project {
 
     fn look_at(&self, copy: &Copy, state: &Snapshot, config_of: ConfigOf) -> Result<Work> {
         let project = &self.folder.store;
-        let (folder, now, base) = self.last_common(copy, state, config_of)?;
+        let (folder, now, base) = self.last_common(copy, config_of)?;
         let differing = |from, to| -> Result<Vec<Differing>> {
             differing_across(project, Some(&folder.store), from, to)
         };
@@ -604,10 +663,7 @@ impl Project {
             changed: paths(changed),
             behind: differing(base, state.root)?.len(),
             unsettled: open,
-            undecided: undecided
-                .into_iter()
-                .map(|one| (one.path, one.deleted_in.name()))
-                .collect(),
+            undecided: undecided.iter().map(Undecided::shown).collect(),
             agents: agents.into_iter().collect(),
             under_way: steps::under_way(&folder.store),
             skipped: now.skipped,
@@ -615,12 +671,7 @@ impl Project {
     }
 
     /// Opens a copy. Returns it with its files as they are now, and the ones that both had last.
-    fn last_common(
-        &self,
-        copy: &Copy,
-        state: &Snapshot,
-        config_of: ConfigOf,
-    ) -> Result<(Folder, Snapshot, Hash)> {
+    fn last_common(&self, copy: &Copy, config_of: ConfigOf) -> Result<(Folder, Snapshot, Hash)> {
         let project = &self.folder.store;
         if copy.removing {
             bail!("It is being deleted");
@@ -630,8 +681,6 @@ impl Project {
         let base = Since {
             project,
             copy: &folder.store,
-            project_root: state.root,
-            copy_root: now.root,
         }
         .last_common(&mut copy.points.clone())?;
         Ok((folder, now, base))
@@ -648,8 +697,7 @@ impl Project {
         /// Every step is read for this.
         const STEPS: usize = 500;
         let copy = self.list.copies[self.find(name)?].clone();
-        let state = self.folder.state(String::new(), true)?;
-        let (folder, now, base) = self.last_common(&copy, &state, config_of)?;
+        let (folder, now, base) = self.last_common(&copy, config_of)?;
         let (project, store) = (&self.folder.store, &folder.store);
 
         let mut agents: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
@@ -702,20 +750,20 @@ impl Project {
         let place = self.find(name)?;
         let entry = self.list.copies[place].clone();
         let mut copy = entry.open(self.path(), config_of)?;
-        let title = format!(
-            "Settled {path} with the version of the {}",
-            if keep_copy {
-                bring::COPY
-            } else {
-                bring::PROJECT
-            }
-        );
-        let near = copy.state(format!("Before: {title}"), false)?;
         let workspace = copy.store.workspace.clone();
         let mut two = entry.unsettled.iter();
         let two = two.find(|one| one.path == path && one.is_open(&workspace));
         let mut undecided = entry.undecided.iter();
         let undecided = undecided.find(|one| one.path == path && one.is_open(&workspace));
+        let from = two.map(|one| &one.from[..]);
+        let from = from.or(undecided.map(|one| &one.from[..]));
+        let side = match from.unwrap_or_default() {
+            _ if keep_copy => bring::COPY.to_owned(),
+            "" => bring::PROJECT.to_owned(),
+            name => format!("copy {name}"),
+        };
+        let title = format!("Settled {path} with the version of the {side}");
+        let near = copy.state(format!("Before: {title}"), false)?;
 
         let mut files = Files::new(&copy.store, None);
         let none = FileMap::new();
@@ -725,7 +773,7 @@ impl Project {
             if two.beside.is_empty() {
                 let file = now(&mut files, path)?.with_context(by_hand)?;
                 let data = files.content(path, &file.hash)?;
-                let text = as_text(&data).and_then(|text| bring::take_version(text, keep_copy));
+                let text = as_text(&data).and_then(|text| two.take_version(text, keep_copy));
                 let text = text.with_context(|| {
                     format!(
                         "Nothing was changed. The lines around the versions in {path} were edited, so finish it by hand"
@@ -788,25 +836,42 @@ impl Project {
     /// Brings what was done in a copy into the project, or changes nothing if both
     /// changed the same.
     pub fn merge(&mut self, name: &str, config_of: ConfigOf, for_show: bool) -> Result<Brought> {
-        self.bring(name, Side::Project, config_of, for_show)
+        self.bring(name, Side::Project, None, config_of, for_show)
     }
 
     /// Brings what is new in the project into a copy. Where both changed the same, the
     /// copy gets both versions.
     pub fn update(&mut self, name: &str, config_of: ConfigOf, for_show: bool) -> Result<Brought> {
-        self.bring(name, Side::Copy, config_of, for_show)
+        self.bring(name, Side::Copy, None, config_of, for_show)
+    }
+
+    /// Brings what was done in another copy so far into a copy, like an update.
+    pub fn take(
+        &mut self,
+        name: &str,
+        from: &str,
+        config_of: ConfigOf,
+        for_show: bool,
+    ) -> Result<Brought> {
+        self.bring(name, Side::Copy, Some(from), config_of, for_show)
     }
 
     fn bring(
         &mut self,
         name: &str,
         into: Side,
+        other: Option<&str>,
         config_of: ConfigOf,
         for_show: bool,
     ) -> Result<Brought> {
         let place = self.find(name)?;
         let mut entry = self.list.copies[place].clone();
         let name = entry.name.clone();
+        let other = other.map(|other| self.find(other)).transpose()?;
+        if other == Some(place) {
+            bail!("Copy {name} is the one that this is for. Name another one");
+        }
+        let other = other.map(|other| self.list.copies[other].clone());
         let mut copy = entry.open(self.path(), config_of)?;
         let mut brought = Brought {
             copy: entry.clone(),
@@ -821,40 +886,76 @@ impl Project {
             return Ok(brought);
         }
 
-        let title = match into {
-            Side::Project => format!("copy {name} into the project"),
-            Side::Copy => format!("the project into copy {name}"),
+        if let Some(other) = &other {
+            let mut open = other.unsettled.iter();
+            if open.any(|one| one.is_open(&other.path)) {
+                bail!(
+                    "Nothing was changed. Copy {0} still has two versions of some files, which have to be settled there first. \"codelapse copy list\" names them",
+                    other.name
+                );
+            }
+        }
+
+        let title = match (into, &other) {
+            (_, Some(other)) => format!("copy {} into copy {name}", other.name),
+            (Side::Project, _) => format!("copy {name} into the project"),
+            (Side::Copy, _) => format!("the project into copy {name}"),
         };
         let of_copy = copy.state(format!("Before merging {title}"), for_show)?;
-        let of_project = self
-            .folder
+        // The side that is not this copy.
+        let mut taken = match &other {
+            Some(other) => Some(other.open(self.path(), config_of)?),
+            None => None,
+        };
+        let of_other = taken
+            .as_mut()
+            .unwrap_or(&mut self.folder)
             .state(format!("Before merging {title}"), for_show)?;
-        let base = Since {
+        let shared = Since {
             project: &self.folder.store,
             copy: &copy.store,
-            project_root: of_project.root,
-            copy_root: of_copy.root,
         }
         .last_common(&mut entry.points)?;
 
-        let (from, state) = match into {
-            Side::Project => (&copy.store, &of_copy),
-            Side::Copy => (&self.folder.store, &of_project),
+        let other_folder = taken.as_ref().unwrap_or(&self.folder);
+        let other_id = other
+            .as_ref()
+            .map_or(exchanges::PROJECT, |other| &other.id[..]);
+        let sides = [
+            (&copy.store, &of_copy, &entry.id[..]),
+            (&other_folder.store, &of_other, other_id),
+        ];
+        let [(to, now, to_id), (from, state, from_id)] = match into {
+            Side::Copy => sides,
+            Side::Project => [sides[1], sides[0]],
         };
-        let to = match into {
-            Side::Project => &self.folder.store,
-            Side::Copy => &copy.store,
+        let start = Start {
+            from: from_id.to_owned(),
+            to: to_id.to_owned(),
+            from_at: state.sequence,
+            knows: Past::new(from_id, from).known(&self.list.exchanges),
+            known: Past::new(to_id, to).known(&self.list.exchanges),
+        };
+        let common = Common::new(
+            &self.folder.store,
+            to,
+            [to.current().clone(), from.current().clone()],
+            &self.list.exchanges,
+            [&start.known, &start.knows],
+        );
+        let base = match &other {
+            Some(_) => common.files(now.root)?,
+            None => shared,
         };
         let plan = bring::plan(&Wish {
             to,
             from,
             state,
             base,
-            files: match into {
-                Side::Project => of_project.root,
-                Side::Copy => of_copy.root,
-            },
+            files: now.root,
             into_copy: into == Side::Copy,
+            other: other.as_ref().map_or("", |other| &other.name),
+            common: &common,
         })?;
         let changes = plan.files.changes();
         brought.added = changes.added.clone();
@@ -868,6 +969,9 @@ impl Project {
             let is_kept = clash.kept == Some(Kept::Only);
             is_kept.then(|| Undecided {
                 path: clash.path.clone(),
+                from: other
+                    .as_ref()
+                    .map_or(String::new(), |other| other.name.clone()),
                 hash: file.hash,
                 deleted_in: match clash.deleted_in {
                     Some(bring::COPY) => Side::Copy,
@@ -907,6 +1011,8 @@ impl Project {
         let project = &self.folder.store;
         if into == Side::Project {
             adopt(project, &copy.store, next, base)?;
+        } else if let Some(taken) = &taken {
+            adopt(project, &taken.store, next, shared)?;
         }
         if !plan.left_out.is_empty() {
             let mut files = project.flatten(&next)?;
@@ -922,7 +1028,7 @@ impl Project {
         if next == base && changes.is_empty() {
             return Ok(brought);
         }
-        project.also_needed = vec![base, next];
+        project.also_needed = vec![shared, next];
         if !unsettled.is_empty() {
             // First, so that two versions never look like a finished file.
             entry.unsettled = unsettled;
@@ -937,13 +1043,19 @@ impl Project {
             moved,
             ..Point::default()
         };
+        if taken.is_some() {
+            // The project does not have it yet.
+            point.base = shared;
+            point.taken = true;
+            point.same.clear();
+        }
         if !changes.is_empty() {
             let target = match into {
                 Side::Project => &mut self.folder,
                 Side::Copy => &mut copy,
             };
             let near = match into {
-                Side::Project => &of_project,
+                Side::Project => &of_other,
                 Side::Copy => &of_copy,
             };
             let wish = Writing {
@@ -954,6 +1066,7 @@ impl Project {
                     agent: COPY.into(),
                     session: name.clone(),
                     tool: match into {
+                        _ if taken.is_some() => "take".into(),
                         Side::Project => "merge".into(),
                         Side::Copy => "update".into(),
                     },
@@ -982,6 +1095,11 @@ impl Project {
         }
         point.project_at = self.folder.newest();
         point.copy_at = copy.newest();
+        let to_at = match into {
+            Side::Project => point.project_at,
+            Side::Copy => point.copy_at,
+        };
+        self.list.note(start, next, to_at, point.step.clone());
         entry.points.push(point);
         forget_oldest(&mut entry.points);
         match into {
@@ -1125,15 +1243,13 @@ fn forget_oldest(points: &mut Vec<Point>) {
 struct Since<'a> {
     project: &'a Store,
     copy: &'a Store,
-    project_root: Hash,
-    copy_root: Hash,
 }
 
 impl Since<'_> {
-    fn store_of(&self, side: Side) -> (&Store, Hash) {
+    fn store_of(&self, side: Side) -> &Store {
         match side {
-            Side::Project => (self.project, self.project_root),
-            Side::Copy => (self.copy, self.copy_root),
+            Side::Project => self.project,
+            Side::Copy => self.copy,
         }
     }
 
@@ -1150,8 +1266,8 @@ impl Since<'_> {
         let base = last.base;
         let since = [last.project_at, last.copy_at];
         let undos =
-            [Side::Project, Side::Copy].map(|side| steps::undos_for_copies(self.store_of(side).0));
-        let current = |side| self.store_of(side).0.current();
+            [Side::Project, Side::Copy].map(|side| steps::undos_for_copies(self.store_of(side)));
+        let current = |side| self.store_of(side).current();
         // Which steps are undone, going by the undos that these files build on.
         let undone = |side: Side, counts: &dyn Fn(i64) -> bool| {
             let undos = undos[side as usize].iter().cloned();
@@ -1204,6 +1320,9 @@ impl Since<'_> {
                     continue;
                 } else if is_gone || is_file_gone(point, path) {
                     self.without(with, new, old, older(path))?
+                } else if is_moved && point.taken {
+                    // It came back in the copy, and the project may still lack it.
+                    continue;
                 } else if is_moved {
                     // It came back. If that cannot be put in, less is known, as before.
                     self.without(with.clone(), old, new, with)?
@@ -1317,8 +1436,8 @@ pub struct Work {
     pub behind: usize,
     /// Files that hold two versions.
     pub unsettled: Vec<Unsettled>,
-    /// Files that one side deleted and the other changed, and which side deleted them.
-    pub undecided: Vec<(String, &'static str)>,
+    /// Files that one side deleted and the other changed.
+    pub undecided: Vec<Open>,
     /// When a changed file was last written, in ms. Unknown if files were only deleted.
     pub changed_at: Option<i64>,
     /// The agents that worked in it, if their steps are saved.
@@ -1327,6 +1446,15 @@ pub struct Work {
     pub under_way: Vec<String>,
     /// Files that no snapshot has, so that they cannot be merged.
     pub skipped: Vec<Skipped>,
+}
+
+/// A file of which nobody has said yet whether it is to stay.
+pub struct Open {
+    pub path: String,
+    /// The side that deleted it.
+    pub deleted_in: &'static str,
+    /// The copy that it was taken from. Empty for the project.
+    pub from: String,
 }
 
 pub struct Compared {

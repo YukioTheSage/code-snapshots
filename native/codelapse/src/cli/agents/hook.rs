@@ -1,11 +1,15 @@
 //! What runs before and after every step of an agent. It reads what the agent's
-//! program tells, one JSON object, and prints nothing: whatever it printed could
+//! program tells, one JSON object, and mostly prints nothing: whatever it prints can
 //! end up in the conversation, or be taken for an answer to whether the step may
-//! go on. It never stops the agent either. If a snapshot fails, it says so.
+//! go on. Only if others work in copies of the same project it says something, see
+//! alert. If a snapshot fails, it says so, and the agent goes on.
 
+use super::alert::{Done, Listener, hears, wrote};
+use super::edits::edited;
 use super::{Agent, find, names, project_of};
 use crate::cli::call::{Call, Reply, Session, is_top_of_drive};
-use crate::engine::steps::{self, NO_ID, Work};
+use crate::engine::copies::others::Content;
+use crate::engine::steps::{self, Asked, NO_ID, Work};
 use crate::engine::{Access, Store};
 use crate::fs;
 use crate::json;
@@ -18,7 +22,11 @@ use std::io::Read;
 pub fn run(call: &Call) -> Result<Reply> {
     let agent = find(call.arg(0))
         .with_context(|| format!("Unknown agent {:?}. Use one of: {}", call.arg(0), names()))?;
-    if let Err(err) = follow(call, agent) {
+    let answer = follow(call, agent);
+    if let Ok(Some(answer)) = &answer {
+        println!("{answer}");
+    }
+    if let Err(err) = answer {
         let text = format!("CodeLapse could not save this step: {err:#}");
         // These two show this to the user and not to the model.
         if matches!(agent.name, "claude" | "codex") {
@@ -30,7 +38,7 @@ pub fn run(call: &Call) -> Result<Reply> {
     Ok(Reply::printed())
 }
 
-fn follow(call: &Call, agent: &'static Agent) -> Result<()> {
+fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
     let mut data = Vec::new();
     std::io::stdin()
         .read_to_end(&mut data)
@@ -41,24 +49,27 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<()> {
     let worker = first_text(&said, &["agent_id"]);
     let turn = first_text(&said, &["prompt_id", "turn_id", "generation_id"]);
 
-    let event = json::text(&said, "hook_event_name").to_lowercase();
+    let named_event = json::text(&said, "hook_event_name");
+    let event = named_event.to_lowercase();
+    let tool = plain(json::text(&said, "tool_name"));
+    let is_read = event == "posttooluse" && is_read(&tool) && hears(agent);
     let mut work = None;
     if event.contains("tooluse") {
-        if !can_change_files(&plain(json::text(&said, "tool_name"))) {
-            return Ok(());
+        if !can_change_files(&tool) && !is_read {
+            return Ok(None);
         }
     } else if !matches!(
         &event[..],
         "userpromptsubmit" | "beforesubmitprompt" | "stop" | "subagentstop" | "interrupt"
     ) {
-        return Ok(());
+        return Ok(None);
     }
 
     let folders = folders_of(&said, &call.session.folder);
     // An agent can go anywhere on the computer. Only projects that somebody set
     // up get a store.
     let Some(workspace) = folders.iter().find_map(|folder| project_of(folder)) else {
-        return Ok(());
+        return Ok(None);
     };
     let folder = folders[0].clone();
     let here = Session {
@@ -66,6 +77,41 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<()> {
         workspace: workspace.clone(),
         ..call.session.clone()
     };
+    let config = here.config()?;
+    let input = &said["tool_input"];
+    let config_of = |folder: &str| {
+        let session = Session {
+            folder: folder.to_owned(),
+            workspace: folder.to_owned(),
+            ..call.session.clone()
+        };
+        session.config()
+    };
+    let listener = Listener {
+        agent,
+        event: named_event,
+        session,
+        worker,
+        workspace: &workspace,
+        config: &config,
+        config_of: &config_of,
+    };
+    let is_told = config.agent_alerts && hears(agent);
+    if is_read {
+        let read = named_files(input);
+        let read = read
+            .iter()
+            .filter_map(|path| place(path, &workspace, &folder));
+        let done = Done {
+            read: read.collect(),
+            ..Done::default()
+        };
+        // Whoever does not hear the news is not worse off than without them.
+        let has_file = is_told && !done.read.is_empty();
+        return Ok(has_file
+            .then(|| listener.note(&done).ok().flatten())
+            .flatten());
+    }
     if event.contains("tooluse") {
         let named = Work {
             session: session.to_owned(),
@@ -75,26 +121,71 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<()> {
         };
         // An edit of something outside the project.
         if named.files.as_ref().is_some_and(Vec::is_empty) {
-            return Ok(());
+            return Ok(None);
+        }
+        if event == "pretooluse" && is_told && named.files.is_some() {
+            let full = |path: &str| place(path, &workspace, &folder);
+            let read = |path: &str| {
+                full(path).map_or(Content::Unread, |path| Content::read(&workspace, &path))
+            };
+            let edits = edited(&tool, input, &read).into_iter();
+            let edits = edits.filter_map(|(path, content)| Some((full(&path)?, content)));
+            let edits: Vec<_> = edits.collect();
+            // Held before it is a step, as nobody tells how it ended.
+            if let Ok(Some(answer)) = listener.hold(&edits) {
+                return Ok(Some(answer));
+            }
         }
         work = Some(named);
     }
-    let config = here.config()?;
     let mut store = Store::open(&workspace, &config, Access::Write)?;
     match (&event[..], work) {
-        ("pretooluse", Some(work)) => steps::begin(&mut store, &config, work),
-        (_, Some(work)) => steps::end(&mut store, &config, &work).map(drop),
+        ("pretooluse", Some(work)) => steps::begin(&mut store, &config, work)?,
+        (_, Some(work)) => {
+            let saved = steps::end(&mut store, &config, &work)?;
+            if event != "posttooluse" || !is_told {
+                return Ok(None);
+            }
+            let step = saved.and_then(|saved| saved.step);
+            let done = Done {
+                wrote: step.map_or(Vec::new(), |step| wrote(&store, &step.before, &step.after)),
+                command: command_in(input).unwrap_or_default().to_owned(),
+                ..Done::default()
+            };
+            // The others may be waiting for it.
+            drop(store);
+            return Ok(listener.note(&done).ok().flatten());
+        }
         ("stop" | "subagentstop" | "interrupt", None) => {
-            steps::end_all(&mut store, &config, session, worker)
+            steps::end_all(&mut store, &config, session, worker)?;
         }
         (_, None) => {
             let id = match turn {
                 "" => random_hex::<8>(),
                 id => id.to_owned(),
             };
-            steps::begin_turn(&mut store, &config, session, &id)
+            let mut asked = Asked {
+                id,
+                ..Asked::default()
+            };
+            if config.agent_alerts {
+                asked.request = in_short(json::text(&said, "prompt"));
+            }
+            steps::begin_turn(&mut store, &config, session, asked)?;
         }
     }
+    Ok(None)
+}
+
+/// A request in one line, cut short, for others who want to know what it is about.
+fn in_short(request: &str) -> String {
+    const MOST: usize = 300;
+    let words: Vec<&str> = request.split_whitespace().collect();
+    let line = words.join(" ");
+    if line.chars().count() <= MOST {
+        return line;
+    }
+    line.chars().take(MOST).chain("...".chars()).collect()
 }
 
 /// Cursor and Copilot also run the hooks of Claude Code. Only Cursor names its
@@ -179,6 +270,11 @@ fn can_change_files(tool: &str) -> bool {
     )
 }
 
+/// Tools that show a file they name.
+fn is_read(tool: &str) -> bool {
+    matches!(tool, "read" | "readfile" | "view")
+}
+
 /// Tools that change the files they name and no others.
 fn is_edit(tool: &str) -> bool {
     matches!(
@@ -237,6 +333,15 @@ fn describe(agent: &Agent, said: &Value, workspace: &str, folder: &str) -> Work 
     }
 }
 
+fn command_in(input: &Value) -> Option<&str> {
+    match &input["command"] {
+        Value::String(command) => Some(command),
+        // ["bash", "-lc", "npm test"]
+        Value::Array(parts) => parts.last()?.as_str(),
+        _ => None,
+    }
+}
+
 /// What a command was for, if the agent says so, and else which program it was.
 /// The command itself is not kept, because it can hold a password.
 fn what_ran(input: &Value) -> Option<String> {
@@ -246,12 +351,7 @@ fn what_ran(input: &Value) -> Option<String> {
         let line = said.lines().next().unwrap_or_default();
         return Some(line.chars().take(MOST).collect());
     }
-    let command = match &input["command"] {
-        Value::String(command) => command.as_str(),
-        // ["bash", "-lc", "npm test"]
-        Value::Array(parts) => parts.last()?.as_str()?,
-        _ => return None,
-    };
+    let command = command_in(input)?;
     let is_plain = |c: char| c.is_ascii_alphanumeric() || "-_./\\:,+@%".contains(c);
     // "cd app && npm test" is about npm.
     let mut parts = command.split(['&', ';', '\n']).map(str::trim);

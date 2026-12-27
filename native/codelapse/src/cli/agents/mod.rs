@@ -2,6 +2,8 @@
 //! user, called hooks, before and after a tool is used. `setup` puts
 //! "codelapse agent hook" there, and `hook` is what that command does.
 
+mod alert;
+mod edits;
 pub mod hook;
 pub mod setup;
 
@@ -23,6 +25,8 @@ pub struct Agent {
     events: &'static [&'static str],
     /// The events that come with a tool, of which this pattern picks some.
     tools: &'static str,
+    /// More of them after which it is told what others changed.
+    reads: &'static str,
     /// What the user has to know or do after the setup.
     pub note: &'static str,
 }
@@ -53,6 +57,7 @@ pub static AGENTS: &[Agent] = &[
             "SubagentStop",
         ],
         tools: "Bash|PowerShell|Monitor|Edit|MultiEdit|Write|NotebookEdit|mcp__.*",
+        reads: "Read",
         note: "Start Claude Code again in this project. The file is for you alone; do not commit it.",
     },
     Agent {
@@ -69,6 +74,7 @@ pub static AGENTS: &[Agent] = &[
             "Interrupt",
         ],
         tools: "",
+        reads: "",
         note: "Codex runs these hooks only once you trust them: start it in this project and type /hooks.",
     },
     Agent {
@@ -84,6 +90,7 @@ pub static AGENTS: &[Agent] = &[
             "Stop",
         ],
         tools: "",
+        reads: "",
         note: "Start Copilot again in this project, and trust the folder when it asks. If you commit the file, it also counts for others; without CodeLapse it does nothing.",
     },
     Agent {
@@ -99,6 +106,7 @@ pub static AGENTS: &[Agent] = &[
             "stop",
         ],
         tools: "",
+        reads: "",
         note: "Cursor runs these hooks only in a project that you trust.",
     },
 ];
