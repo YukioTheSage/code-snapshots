@@ -98,6 +98,28 @@ describe('ChangeNotifier rule scheduling', () => {
     notifier.dispose();
   });
 
+  it('takes one snapshot when many files are saved at once', async () => {
+    const takeSnapshot = jest.fn().mockResolvedValue({
+      created: true,
+      snapshot: { id: 'snap-1' },
+    });
+    const { notifier } = buildNotifier({
+      intervalMinutes: 10,
+      lastFiredAt: Date.now() - 20 * 60 * 1000,
+      takeSnapshot,
+    });
+
+    // As "Save All" does.
+    await Promise.all(
+      [1, 2, 3].map(() =>
+        internals(notifier).checkRuleBasedAutoSnapshot(savedDocument()),
+      ),
+    );
+
+    expect(takeSnapshot).toHaveBeenCalledTimes(1);
+    notifier.dispose();
+  });
+
   it('fires a rule whose interval has elapsed', async () => {
     const takeSnapshot = jest.fn().mockResolvedValue({
       created: true,

@@ -149,6 +149,16 @@ pub fn crash_point() {
     }
 }
 
+/// The same in the middle of a step that is made of many: half of it is done first.
+#[inline(always)]
+pub fn crash_halfway(_half: impl FnOnce()) {
+    #[cfg(feature = "crash-test")]
+    if crash::CRASH.is_now() {
+        _half();
+        std::process::exit(99);
+    }
+}
+
 #[inline(always)]
 pub fn fail_point() -> bool {
     #[cfg(feature = "crash-test")]

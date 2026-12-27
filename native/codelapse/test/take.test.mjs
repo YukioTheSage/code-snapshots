@@ -37,6 +37,71 @@ function fails(w, pattern, ...args) {
   return out;
 }
 
+check('what its writer took back goes from the project too, whoever brought it', (w) => {
+  const [one, two] = [copy(w, 'one'), copy(w, 'two')];
+  two.write('a.txt', lines({ 2: 'by two', 12: 'also by two' }));
+  two.write('new.txt', 'by two\n');
+  two.remove('b.txt');
+  take(one, 'two');
+  two.write('a.txt', lines({ 12: 'also by two' }));
+  two.remove('new.txt');
+  two.write('b.txt', TWENTY);
+
+  w.ok('copy', 'merge', 'one');
+  assert.deepEqual([w.exists('new.txt'), w.exists('b.txt')], [true, false]);
+  w.write('own.txt', 'by the project\n');
+  w.ok('copy', 'merge', 'two');
+  assert.equal(w.read('a.txt'), lines({ 12: 'also by two' }));
+  assert.deepEqual([w.exists('new.txt'), w.exists('b.txt')], [false, true]);
+  assert.equal(w.read('own.txt'), 'by the project\n');
+});
+
+const undo = (side, { snapshot }) => side.ok('agent', 'undo', snapshot.id);
+
+check('a deleted file stays deleted after an undone take of something else', (w) => {
+  const [one, two, three] = [copy(w, 'one'), copy(w, 'two'), copy(w, 'three')];
+  two.write('a.txt', lines({ 2: 'by two' }));
+  one.write('old.txt', 'by one\n');
+  const taken = take(one, 'two');
+  take(three, 'one');
+  one.remove('old.txt');
+  undo(one, taken);
+  for (const name of ['one', 'two', 'three']) {
+    w.ok('copy', 'merge', name);
+  }
+  assert.equal(w.exists('old.txt'), false);
+  assert.equal(w.read('a.txt'), lines({ 2: 'by two' }));
+});
+
+check('what one copy took and undid can go on elsewhere without a conflict', (w) => {
+  const [one, two] = [copy(w, 'one'), copy(w, 'two')];
+  two.write('a.txt', lines({ 2: 'first' }));
+  const taken = take(one, 'two');
+  w.ok('copy', 'merge', 'one');
+  one.write('a.txt', lines({ 2: 'first', 12: 'by one' }));
+  undo(one, taken);
+  two.write('a.txt', lines({ 2: 'second' }));
+  w.ok('copy', 'merge', 'one');
+  assert.equal(w.read('a.txt'), lines({ 2: 'first', 12: 'by one' }));
+  w.ok('copy', 'merge', 'two');
+  assert.equal(w.read('a.txt'), lines({ 2: 'second', 12: 'by one' }));
+});
+
+check('a line stays with its writer after others undid the merge that brought it', (w) => {
+  const [one, two] = [copy(w, 'one'), copy(w, 'two')];
+  one.write('a.txt', lines({ 2: 'by one' }));
+  two.write('b.txt', lines({ 2: 'by two' }));
+  take(two, 'one');
+  const merge = w.ok('copy', 'merge', 'two');
+  w.ok('copy', 'merge', 'one');
+  undo(w, merge);
+  w.write('a.txt', lines({ 2: 'by the project' }));
+  const { conflicts } = w.ok('copy', 'update', 'one');
+  assert.deepEqual(conflicts?.map(({ path }) => path), ['a.txt']);
+  assert.match(one.read('a.txt'), /by one/);
+  assert.match(one.read('a.txt'), /by the project/);
+});
+
 check('a copy gets all that another one did so far', (w) => {
   const [one, two] = [copy(w, 'one'), copy(w, 'two')];
   two.write('a.txt', lines({ 2: 'by two' }));
@@ -159,6 +224,64 @@ check('both versions are kept where two copies changed the same lines', (w) => {
   w.ok('copy', 'merge', 'one');
   assert.equal(w.read('b.bin'), 'one\0');
   assert.deepEqual(w.files(), one.files());
+});
+
+// ---- After an older snapshot is restored ----
+
+const back = (side, { id }, ...files) =>
+  side.ok('snapshot', 'restore', id, ...files.flatMap((file) => ['--files', file]));
+const newest = (side) => side.ok('snapshot', 'list').snapshots.at(-1);
+
+for (const files of [['a.txt'], []]) {
+  const what = files.length ? 'a file' : 'a folder';
+
+  check(`${what} that went back to where it began can be merged`, (w) => {
+    const [one, two] = [copy(w, 'one'), copy(w, 'two')];
+    const began = newest(one);
+    one.write('a.txt', lines({ 2: 'by one' }));
+    back(one, began, ...files);
+    two.write('a.txt', lines({ 2: 'by two' }));
+    assert.equal(take(one, 'two').conflicts, undefined);
+    assert.equal(one.read('a.txt'), lines({ 2: 'by two' }));
+  });
+
+  check(`${what} that went back after its work was taken can be merged`, (w) => {
+    const [one, two] = [copy(w, 'one'), copy(w, 'two')];
+    const began = newest(one);
+    one.write('a.txt', lines({ 2: 'by one' }));
+    take(two, 'one');
+    back(one, began, ...files);
+    one.write('a.txt', lines({ 12: 'also by one' }));
+    two.write('a.txt', lines({ 2: 'by two over it' }));
+    // The other one builds on what is gone here.
+    assert.equal(take(one, 'two').conflicts, undefined);
+    assert.equal(one.read('a.txt'), lines({ 2: 'by two over it', 12: 'also by one' }));
+  });
+
+  check(`${what} that went back part of the way can be merged`, (w) => {
+    const one = copy(w, 'one');
+    one.write('a.txt', lines({ 2: 'good' }));
+    one.create();
+    const good = newest(one);
+    one.write('a.txt', lines({ 2: 'good', 12: 'bad' }));
+    w.ok('copy', 'merge', 'one');
+    back(one, good, ...files);
+    one.write('a.txt', lines({ 2: 'better' }));
+    // Both had the good line, although only the state after it was ever merged.
+    const done = w.ok('copy', 'merge', 'one');
+    assert.equal(done.conflicts, undefined);
+    assert.match(w.read('a.txt'), /^better$/m);
+  });
+}
+
+check('what both changed after one went back is still a conflict', (w) => {
+  const [one, two] = [copy(w, 'one'), copy(w, 'two')];
+  const began = newest(one);
+  one.write('a.txt', lines({ 2: 'gone again' }));
+  back(one, began, 'a.txt');
+  one.write('a.txt', lines({ 2: 'by one' }));
+  two.write('a.txt', lines({ 2: 'by two' }));
+  assert.deepEqual(take(one, 'two').conflicts?.map(({ path }) => path), ['a.txt']);
 });
 
 check('undoing it after a merge takes nothing from the project', (w) => {
@@ -290,7 +413,9 @@ for (const mode of ['', 'undo', 'restore']) {
             } else if (one !== own && !isNewer(one, own)) {
               // It went back, or something else took its place. Only somebody who had
               // it can decide that, and an undo never takes it from who wrote it.
-              assert.ok(had.get(from).has(own), story());
+              // A restore can go back to the history before this one, which is not followed.
+              const isOld = mode === 'restore' && !own.startsWith(`${seed}-`);
+              assert.ok(isOld || had.get(from).has(own), story());
               assert.ok(mode === 'restore' || by.get(own) !== to, story());
             }
           });
@@ -329,6 +454,10 @@ for (const mode of ['', 'undo', 'restore']) {
           done.push(args.join(' '));
           if (out.snapshot) steps.push([to, out.snapshot.id]);
           join(to, from, old, theirs, out);
+          if (mode === 'restore' && out.success) {
+            // What somebody took back before is passed on like any other change.
+            had.get(from).forEach((one) => had.get(to).add(one));
+          }
         } else if (what < 17 && mode && steps.length) {
           const [where, id] = steps[pick(steps.length)];
           const { out } = where.run(['agent', 'undo', id]);

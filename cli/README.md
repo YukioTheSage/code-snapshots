@@ -181,7 +181,8 @@ codelapse copy compare login        # what was changed in one, and by which agen
 codelapse copy merge login          # bring the work into the project
 codelapse copy update search        # bring what is new in the project into a copy
 codelapse copy take login           # in copy search: bring what was done in login so far
-codelapse copy remove login         # refuses if work would be lost
+codelapse copy remove login         # refuses if there is work that is not in the project
+codelapse copy restore login        # undo that, for 30 days
 ```
 
 Each copy is an ordinary folder with the files of a snapshot, so agents do not get in each
@@ -207,16 +208,26 @@ two versions in it.
   takes it back and keeps later edits.
 - A copy has no `.git`, so commit in the project after a merge. For a branch for each agent,
   use [worktrees](#worktrees).
-- Ignored files, such as `node_modules` and `.env`, do not come along. Name them with
-  `--include node_modules,.env` if the agent needs them, and think before you add secrets.
-  Changes to ignored files are not merged.
+- Installed packages in `node_modules` come along, unless you use `--no-packages`. See
+  [Packages without installing them again](https://github.com/YukioTheSage/code-snapshots/blob/main/docs/WORKTREES.md#packages-without-installing-them-again).
+- Other ignored files, such as `.env`, do not. Name them with
+  `--include .env` if the agent needs them, or once for all copies and worktrees
+  in a file `.worktreeinclude`, which has the format of `.gitignore`. Think before you add
+  secrets. Changes to ignored files are not merged.
+- A removed copy is kept for 30 days if something in it is nowhere else, also an ignored file.
+  Only what can surely be made again, such as installed packages, is not. `copy forget <name>` deletes it now, and
+  `copy remove --no-backup` keeps nothing.
+- `copy list --details` also says how much room each copy takes, and which ignored files are
+  only there.
+- Each copy has a `port` of its own, and a command can run in each new one. See
+  [Ports and a command for each new one](https://github.com/YukioTheSage/code-snapshots/blob/main/docs/WORKTREES.md#ports-and-a-command-for-each-new-one).
 - `--from <snapshot>` begins with an older snapshot, and `--path <folder>` puts the copy
   somewhere else. `merge` and `update` have `--dry-run`.
 - `codelapse copy prepare` keeps a copy ready, so that the next one takes almost no time.
   It takes as much room as the files of the project. When it is used, the next one is made
   in the background. It may be older than your project, as each new copy is brought up to
-  date first. `--count 3` keeps more, `--count 0` stops it, and `--include node_modules` has
-  them ready as well.
+  date first. `--count 3` keeps more, `--count 0` stops it, and `--include .env` has
+  that ready as well.
 - The same is in the panel of the [VS Code extension](../docs/USER_GUIDE.md#copies-for-several-agents).
 - If an agent took the work of another copy, a merge brings that too, finished or not. `message`
   says so, and `alsoFrom` names the copies and whether their agents are still at work. To take
@@ -271,6 +282,94 @@ Six real Claude agents, three at a time, also worked on the Python library Click
 overlap. All of the work fit together at the end. They called CodeLapse through a script that does
 what Claude Code does, not through Claude Code itself. It has not been tried on Windows and macOS.
 
+### Agents on several computers
+
+If you work on one project with someone else, or on two computers of your own, link them. Then
+an agent on one hears what an agent on the other changes, as in
+[copies](#agents-that-know-of-each-other), and can bring that work into its own project.
+
+The computers meet on a small server that you run yourself. It is this same program. It can be
+one of the two computers, if the other one reaches it, or any machine that is always on. What
+is sent is encrypted before it leaves your computer, and the server does not have the key.
+
+1. **Run the server** on one computer, and leave it running:
+
+   ```sh
+   codelapse link serve
+   ```
+
+   It shows its `address`, such as `http://192.168.1.5:7420/#4f6c...`. The part after `#` lets
+   people use the server. [Run your own server](../docs/LINK_SERVER.md) says how to keep it
+   running and how to reach it over the internet.
+
+2. **Link the project** on the first computer, with that address:
+
+   ```sh
+   cd my-project
+   codelapse link create "http://192.168.1.5:7420/#4f6c..."
+   ```
+
+   The answer has a `code`. Send it like a password: whoever has it can read your project and
+   change what your agents take over.
+
+3. **Join** in the same project on the other computer, for example in a clone of it:
+
+   ```sh
+   codelapse link join codelapse1-...
+   ```
+
+4. **On both computers**, run [`codelapse agent setup`](#save-every-step-of-an-agent) if you have
+   not yet. Agents then keep the link up to date by themselves.
+
+From now on:
+
+```sh
+codelapse link status         # who is there, what they changed, and any problem
+codelapse link take laptop    # bring what is new on laptop into this project
+codelapse link take --dry-run # only show what that would change
+codelapse link leave          # end the link on this computer
+```
+
+- **An agent hears of a change** after it reads a file that is different on the other computer. An
+  edit that would clash is held once, before it is made. The note names the command to run.
+- **Nothing in your files changes by itself.** Only `link take` does that. It keeps your changes, and
+  if both changed the same lines, you get both versions in the file. Until you have chosen,
+  nothing new is sent from you. `codelapse agent undo last` takes a `link take` back.
+- **Git goes on as before.** You can commit, push and pull next to it. What came by Git is not
+  told as news. Work on the same branch on both computers: files of another branch count as changes.
+- **Without a network you just work on.** The rest follows when the server can be reached again. The
+  two computers do not have to be on at the same time, only the server does.
+
+What is sent:
+
+- The names of all files, and the content of those that differ. Not sent are files that snapshots
+  leave out, files over 10 MB, and files that are there to hold secrets by their name, such as
+  `.env` and private keys. A password in other code is sent, encrypted.
+- What an agent does is sent after each step. **What you change yourself** is sent with the next
+  snapshot, so take one if an agent elsewhere should know.
+- The first 300 characters of what you asked your agent, to explain its changes. Use
+  `--no-requests` with `create` or `join` to keep them here.
+
+Good to know:
+
+- **Link only with people you trust as much as those who can push to your repository.** Their files
+  can hold scripts, and settings that run programs. Look at what a `link take` changed.
+- The server sees when each computer sends something, how much, and from which address. It cannot
+  read names or content.
+- To shut someone out, all others leave the link and make a new one. The code cannot be changed.
+- If a computer leaves and joins again, it is not known any more what both had. Without Git, files
+  that differ then keep both versions.
+- An agent in a [copy](#several-agents-at-once) does not hear of other computers, only one in the
+  project itself. Merge the copy to send its work.
+- While agents work, a small program runs in the background. It ends when nothing happened for
+  two hours. `codelapse link run` keeps the link up to date without an agent.
+- The notes work in Claude Code, Codex and GitHub Copilot CLI, not in Cursor.
+
+In a trial with three separate networks on one Linux computer, and 40 ms each way to the server, an
+agent heard of a step 0.5 s after it ended (median of 10). With 10,000 small files, reads and
+edits took as long as without a link. **Not tried yet:** two real computers, Windows, macOS, and
+real models.
+
 ## With Git
 
 ```sh
@@ -290,12 +389,15 @@ stops Git. A pull or merge that only moves the branch forward starts no hook.
 ## Worktrees
 
 ```sh
-codelapse worktree prepare --include node_modules # keep one ready from now on
+codelapse worktree prepare                        # keep one ready from now on
 codelapse worktree add ../app-login feature/login # takes no time then
-codelapse worktree remove ../app-login            # refuses if work would be lost
+codelapse worktree list --details                # size, ignored files, and what is merged
+codelapse worktree remove ../app-login            # refuses if something is not committed
+codelapse worktree restore ../app-login           # undo that, for 30 days
+codelapse setup "npm ci"                          # run this in each new worktree and copy
 ```
 
-These are ordinary Git worktrees, made faster.
+These are ordinary Git worktrees, made faster. Each has a `port` of its own.
 [Worktrees](https://github.com/YukioTheSage/code-snapshots/blob/main/docs/WORKTREES.md) has the details.
 
 ## Settings

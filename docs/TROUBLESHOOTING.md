@@ -178,8 +178,19 @@ If your project is a folder in a larger repository, install them in that folder.
 
 ### A worktree cannot be removed
 
-The message says which work would be lost. Commit or copy it first. `--force` deletes it for good.
-See [Worktrees](WORKTREES.md).
+The message says what is only there. Commit it first, or use `--force`. For 30 days,
+`codelapse worktree restore <path>` brings a removed one back. See
+[Worktrees](WORKTREES.md#clean-up-safely).
+
+### A new worktree or copy says that the setup command failed
+
+The worktree is complete, and only your command did not work. The file in `setup.log` has what it
+wrote. Solve the problem and run `codelapse setup --run` in that folder.
+
+### Removed worktrees take room
+
+They are kept for 30 days. `codelapse worktree list` and `codelapse copy list` show them in `removed`.
+`codelapse worktree forget <path>` and `codelapse copy forget <name>` delete one now.
 
 ## Search
 

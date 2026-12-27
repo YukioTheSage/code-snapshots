@@ -51,7 +51,7 @@ Run what fits your change, and say in the pull request what you did not run.
 3. **Do not follow links out of the project**, and treat what is in a cloned
    repository, `.snapshots` included, as made by a stranger.
 4. **Send nothing to the network** without a clear yes from the user. Only search with
-   a Gemini key does so today. Never log a key or a token.
+   a Gemini key and `codelapse link` do so today. Never log a key, a token or the code of a link.
 5. **Keep answers stable.** Scripts and older extensions read the JSON of the commands.
    Add fields; do not rename or remove them.
 6. **Work on Windows, macOS and Linux.** Paths in the store use `/`.

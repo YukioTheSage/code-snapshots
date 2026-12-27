@@ -13,15 +13,22 @@ mod hook;
 // Windows only asks it what git tracks.
 #[cfg_attr(windows, allow(dead_code))]
 mod index;
+pub mod kept;
+pub mod merged;
+pub mod note;
 pub mod spare;
 
+use crate::at_risk::{self, Look};
+use crate::engine::ignore::Rules;
 use crate::fs::{self, StatKind};
 use crate::git::{self, Git, Repository, check_branch_name, git, is_commit, read_ref};
 use crate::json;
+use crate::packages::{self, Given, Packages};
 use crate::path::{base_name, from_system, inside, is_full, is_safe, is_under, join, parent};
 use crate::settings;
+use crate::setup::{self, Note};
 use crate::util::{cores, crash_point, hex, random_hex, start_threads};
-use anyhow::{Context, Result, bail};
+use anyhow::{Context, Result, anyhow, bail};
 use files::{Extra, Folder};
 use serde_json::Value;
 use sha1::{Digest, Sha1};
@@ -33,7 +40,7 @@ use std::time::{Duration, Instant};
 const UNFINISHED: &str = "codelapse has not finished this worktree";
 
 /// Paths that every new worktree gets, in the way of a .gitignore file.
-const INCLUDE_FILE: &str = ".worktreeinclude";
+pub const INCLUDE_FILE: &str = ".worktreeinclude";
 
 /// The repository, seen from one of its worktrees.
 pub struct Repo {
@@ -41,7 +48,7 @@ pub struct Repo {
     pub top: String,
     git_dir: String,
     /// The .git folder that all worktrees share.
-    common: String,
+    pub common: String,
     /// What this module keeps, inside common.
     home: String,
 }
@@ -66,6 +73,11 @@ impl Repo {
 
     fn git<'a>(&'a self, args: &'a [&'a str]) -> Git<'a> {
         git(&self.top, args).only_folder()
+    }
+
+    /// The folder where git keeps what is only about this worktree.
+    pub fn admin(&self, worktree: &str) -> Result<String> {
+        admin_dir(&real_path(worktree)?)
     }
 
     /// The commit something stands for.
@@ -201,6 +213,8 @@ pub struct Wish<'a> {
     pub detach: bool,
     /// Paths that git does not track, to have in the worktree as well.
     pub include: Vec<String>,
+    /// Installed packages come along as well.
+    pub packages: bool,
 }
 
 pub struct Added {
@@ -211,6 +225,9 @@ pub struct Added {
     pub from_spare: bool,
     /// The paths that were included.
     pub included: Vec<String>,
+    pub packages: Given,
+    /// The first of those that are for it.
+    pub port: Option<u16>,
     /// What the user should know, although the worktree can be used.
     pub warnings: Vec<String>,
 }
@@ -234,7 +251,26 @@ pub fn add(repo: &Repo, wish: &Wish) -> Result<Added> {
         add_include(&mut include, path);
     }
     add_listed(repo, &mut include)?;
+    std::thread::scope(|scope| {
+        // Git registers the worktree meanwhile.
+        let packages = scope.spawn(|| match wish.packages {
+            true => Packages::look(&repo.top, &package_folders(repo, &include), &wish.path),
+            false => Packages::default(),
+        });
+        add_with(repo, wish, &start, &include, || {
+            let looked = packages.join();
+            looked.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        })
+    })
+}
 
+fn add_with(
+    repo: &Repo,
+    wish: &Wish,
+    start: &Start,
+    include: &[String],
+    packages: impl FnOnce() -> Packages,
+) -> Result<Added> {
     let lock = repo.lock_worktrees()?;
     // Another command may have made it while this one waited.
     check_free(&wish.path)?;
@@ -242,7 +278,7 @@ pub fn add(repo: &Repo, wish: &Wish) -> Result<Added> {
     let settings = Settings::ask(repo);
     // Asked now, because git answers while the worktree is registered.
     let source = spare.is_none().then(|| Source::ask(repo, &start.commit));
-    let admin = match register(repo, wish, &start) {
+    let admin = match register(repo, wish, start) {
         Ok(admin) => admin,
         Err(err) => {
             if let Some(spare) = spare {
@@ -254,6 +290,8 @@ pub fn add(repo: &Repo, wish: &Wish) -> Result<Added> {
     let mut lock = Some(lock);
     let filled = (|| {
         let path = real_path(&wish.path)?;
+        // While others wait, so that no two get the same.
+        let port = note::give_port(repo, &path, &admin, None);
         let settings = settings.answer();
         let place = Place::worktree(&path, &admin);
         let commit = git::read_head(&path).1;
@@ -262,9 +300,11 @@ pub fn add(repo: &Repo, wish: &Wish) -> Result<Added> {
         } else {
             commit
         };
-        let extras = look_at_all(&repo.top, &include, &path)?;
+        let extras = look_at_all(&repo.top, include, &path)?;
+        let packages = packages();
         let used = match &spare {
             Some(spare) if spare.has_rules(&settings.rules(repo)) => {
+                let extras: Vec<&Extra> = extras.iter().chain(packages.extras()).collect();
                 spare.move_to(repo, &path, &admin, &extras)?
             }
             Some(spare) => {
@@ -295,9 +335,22 @@ pub fn add(repo: &Repo, wish: &Wish) -> Result<Added> {
             .collect();
         let mut warnings = copy_extras(&repo.top, &path, &missing)?;
         for extra in &extras {
-            files::move_links(&repo.top, &path, &extra.links)?;
+            files::move_links(&repo.top, &path, &path, &extra.links)?;
         }
         warnings.extend(python_warning(&extras));
+        let target = packages::Target {
+            to: &path,
+            stage: None,
+            has: &has,
+            own: &[],
+            drop: &|path| spare::throw_away(repo, path),
+        };
+        let mut packages = packages::give(&repo.top, packages, &target)?;
+        if warnings.is_empty() {
+            packages.note_named(&repo.top, &path, &extras);
+        }
+        warnings.append(&mut packages.warnings);
+        Note::complete(port, &admin);
         crash_point();
         // Only now does it count as a worktree like any other.
         fs::remove(&join(&admin, "locked")).context("Cannot unlock the worktree")?;
@@ -311,12 +364,14 @@ pub fn add(repo: &Repo, wish: &Wish) -> Result<Added> {
             commit,
             from_spare,
             included: extras.into_iter().map(|extra| extra.path).collect(),
+            packages,
+            port,
             warnings,
         })
     })();
     drop(lock);
     if filled.is_err() {
-        take_back(repo, wish, &start);
+        take_back(repo, wish, start);
     }
     filled
 }
@@ -691,6 +746,22 @@ pub fn add_include(include: &mut Vec<String>, path: &str) {
     }
 }
 
+/// A file in node_modules alone is of no use, and tools would take the folder for an
+/// installation. So a pattern has to name all of the folder. Git also names a folder in
+/// which all files match, which can be a single one.
+fn is_part_of_packages(wanted: &Rules, path: &str) -> bool {
+    let ends = path.match_indices('/').map(|(end, _)| end);
+    let mut folders = ends.chain([path.len()]).map(|end| &path[..end]);
+    let named = |folder: &str| wanted.ignores(parent(folder), base_name(folder), true);
+    folders
+        .clone()
+        .any(|folder| base_name(folder) == "node_modules")
+        && !folders
+            .by_ref()
+            .take_while(|folder| !parent(folder).split('/').any(|name| name == "node_modules"))
+            .any(named)
+}
+
 /// Adds the ignored files that .worktreeinclude names.
 fn add_listed(repo: &Repo, include: &mut Vec<String>) -> Result<()> {
     if !fs::exists(&join(&repo.top, INCLUDE_FILE)) {
@@ -709,22 +780,82 @@ fn add_listed(repo: &Repo, include: &mut Vec<String>) -> Result<()> {
     if named.is_empty() {
         return Ok(());
     }
+    let text = fs::read(&join(&repo.top, INCLUDE_FILE)).unwrap_or_default();
+    let wanted = Rules::none(false).with("", &text);
     // It ends with an error when none of them is ignored.
-    let ignored = repo.git(&["check-ignore", "-z", "--stdin"]).input(named);
-    for path in ignored.run().unwrap_or_default().split('\0') {
+    let ignored = |names: &str| {
+        let args = ["check-ignore", "-z", "--stdin"];
+        let answer = repo.git(&args).input(names.to_owned()).run();
+        answer.unwrap_or_default()
+    };
+    let first = ignored(&named);
+    let mut found = names_in(&first);
+    // A pattern can name a folder that is not ignored, but has ignored files.
+    let known: std::collections::HashSet<&str> = first.split('\0').collect();
+    let partly: Vec<&str> = named
+        .split('\0')
+        .filter(|path| !known.contains(path))
+        .filter_map(|path| path.strip_suffix('/'))
+        .filter(|path| wanted.ignores(parent(path), base_name(path), true))
+        .collect();
+    // Windows limits how long a command line can be.
+    for some in partly.chunks(100) {
+        let mut args = vec![
+            "--literal-pathspecs",
+            "ls-files",
+            "--others",
+            "--ignored",
+            "--exclude-standard",
+            "--directory",
+            "-z",
+            "--",
+        ];
+        args.extend(some);
+        found.extend(names_in(&ignored(&repo.git(&args).run()?)));
+    }
+    for path in &found {
         let path = path.trim_end_matches('/');
-        if is_safe(path) {
+        // Half a store of snapshots would be a damaged one.
+        let is_store = path.split('/').any(|name| name == ".snapshots");
+        if is_safe(path) && !is_store && !is_part_of_packages(&wanted, path) {
             add_include(include, path);
         }
     }
     Ok(())
 }
 
+/// The folders with packages that come along without being named: those next to a
+/// package.json of git, if git ignores them.
+fn package_folders(repo: &Repo, include: &[String]) -> Vec<String> {
+    let index = index::Index::read(&join(&repo.git_dir, "index"));
+    let mut folders = match index {
+        Some(index) => {
+            let paths = index.entries.iter().map(|entry| index.path(entry));
+            packages::beside(&repo.top, paths)
+        }
+        None => {
+            let names = repo.git(&["ls-files", "-z"]).run().unwrap_or_default();
+            packages::beside(&repo.top, names.split('\0'))
+        }
+    };
+    packages::not_in(&mut folders, include);
+    if folders.is_empty() {
+        return folders;
+    }
+    let names = folders.join("\0") + "\0";
+    let args = ["check-ignore", "-z", "--stdin"];
+    // It ends with an error when none of them is ignored.
+    let answer = repo.git(&args).input(names).run().unwrap_or_default();
+    let ignored: std::collections::HashSet<&str> = answer.split('\0').collect();
+    folders.retain(|folder| ignored.contains(&folder[..]));
+    folders
+}
+
 pub fn look_at_all(top: &str, include: &[String], except: &str) -> Result<Vec<Extra>> {
     start_threads();
     let found = include
         .iter()
-        .map(|path| files::look(top, path, except))
+        .map(|path| files::look(top, path, except, &[]))
         .collect::<Result<Vec<_>>>()?;
     Ok(found.into_iter().flatten().collect())
 }
@@ -819,9 +950,22 @@ pub fn list(repo: &Repo) -> Result<Vec<Worktree>> {
     Ok(found)
 }
 
-/// Removes a worktree, but not its branch. Without force, only if nothing is
-/// lost that git or CodeLapse could not bring back.
-pub fn remove(repo: &Repo, path: &str, force: bool, here: &str) -> Result<()> {
+#[derive(Default)]
+pub struct Removal {
+    /// Also when it has work that is not committed.
+    pub force: bool,
+    /// Delete it for good.
+    pub no_backup: bool,
+}
+
+/// Removes a worktree, but not its branch. What exists only there is kept, and
+/// returned. Without force, only if all is committed.
+pub fn remove(repo: &Repo, path: &str, how: &Removal, here: &str) -> Result<Option<kept::Info>> {
+    {
+        let _lock = repo.lock_worktrees()?;
+        kept::recover(repo)?;
+    }
+    let force = how.force;
     let all = list(repo)?;
     let real = real_or_gone(path)?;
     let same = |worktree: &&Worktree| {
@@ -858,25 +1002,94 @@ pub fn remove(repo: &Repo, path: &str, force: bool, here: &str) -> Result<()> {
             inner.path
         );
     }
+    if kept::is_returning(repo, &real) {
+        bail!(
+            "{path} is not all back yet. Finish that first with: codelapse worktree restore \"{path}\""
+        );
+    }
     if worktree.is_unfinished() && !force {
         bail!(
             "{path} was never finished, or is still being made. Use --force if no other command is making it"
         );
     }
-    if fs::exists(&real) {
-        // Something else can be there by now, which nobody asked to delete.
-        if !worktree.is_unfinished() && !is_free(&real) && !is_ours(repo, &real) {
-            bail!(
-                "{path} is no longer the worktree git knows: its .git file is gone or belongs to something else. Move or delete the folder yourself, and then run this again"
-            );
-        }
-        if !force && !is_free(&real) {
-            check_nothing_lost(repo, &real, worktree)?;
-        }
-        move_away(repo, &real, worktree)?;
-        return Ok(());
+    if !fs::exists(&real) {
+        return unregister(repo, &worktree.path).map(|()| None);
     }
-    unregister(repo, &worktree.path)
+    // Something else can be there by now, which nobody asked to delete.
+    if !worktree.is_unfinished() && !is_free(&real) && !is_ours(repo, &real) {
+        bail!(
+            "{path} is no longer the worktree git knows: its .git file is gone or belongs to something else. Move or delete the folder yourself, and then run this again"
+        );
+    }
+    if worktree.is_unfinished() || is_free(&real) {
+        return move_away(repo, &real, worktree).map(|()| None);
+    }
+    let admin = admin_dir(&real)?;
+    if setup::is_running(&admin) {
+        bail!("The setup command is still running in {path}. Wait until it is done, or stop it");
+    }
+    let (state, unlike) = std::thread::scope(|scope| {
+        let unlike = scope.spawn(|| match how.no_backup {
+            true => Ok(Vec::new()),
+            false => kept::unlike_commit(repo, &real),
+        });
+        let state = survey(repo, &real, &admin, worktree);
+        (state, unlike.join().expect("the thread does not panic"))
+    });
+    if let Some(reason) = state.as_ref().map_or(None, |state| state.reason(worktree)) {
+        if !force {
+            bail!("{path} {reason}");
+        }
+    } else if !force {
+        state.as_ref().map_err(|err| anyhow!("{err:#}"))?;
+    }
+    if how.no_backup {
+        return move_away(repo, &real, worktree).map(|()| None);
+    }
+    let note = Note::read(&admin);
+    let leaving = match state {
+        Ok(state) => {
+            let has_work = state.reason(worktree).is_some();
+            let mut found = state.look(repo, &real, note.filled)?;
+            if !has_work {
+                found.at_risk.extend(unlike?);
+            }
+            // Only then nothing in it needs a second look.
+            if !has_work && found.at_risk.is_empty() && !found.is_unsure {
+                return move_away(repo, &real, worktree).map(|()| None);
+            }
+            let deleted = git(&real, &["ls-files", "--deleted", "-z"]);
+            let deleted = deleted.only_folder().run();
+            kept::Leaving {
+                whole: deleted.is_err(),
+                deleted: names_in(&deleted.unwrap_or_default()),
+                found,
+                changed: state.changed,
+                port: note.port,
+                filled: note.filled,
+            }
+        }
+        // It is not known what is in it, so all of it is kept.
+        Err(_) => kept::Leaving {
+            found: at_risk::Found::default(),
+            changed: Vec::new(),
+            deleted: Vec::new(),
+            whole: true,
+            port: note.port,
+            filled: note.filled,
+        },
+    };
+    let _lock = repo.lock_worktrees()?;
+    // Another command can have removed it meanwhile.
+    if !fs::exists(&real) {
+        bail!("{path} is gone already");
+    }
+    kept::keep(repo, &real, worktree, leaving).map(Some)
+}
+
+fn names_in(answer: &str) -> Vec<String> {
+    let names = answer.split('\0').filter(|name| !name.is_empty());
+    names.map(str::to_owned).collect()
 }
 
 /// Whether the folder is a worktree of this repository.
@@ -891,8 +1104,20 @@ fn unregister(repo: &Repo, path: &str) -> Result<()> {
     repo.git(&args).run().map(drop)
 }
 
-fn check_nothing_lost(repo: &Repo, path: &str, worktree: &Worktree) -> Result<()> {
-    let admin = admin_dir(path)?;
+/// What is in a worktree besides its commit.
+pub struct Survey {
+    /// Files that are changed or new.
+    changed: Vec<String>,
+    /// Those that git ignores. A folder in which all is ignored is one of them.
+    pub ignored: Vec<String>,
+    has_submodules: bool,
+    /// Such as "rebase", if it was begun and not finished.
+    under_way: Option<&'static str>,
+    has_lone_commits: bool,
+    has_snapshots: bool,
+}
+
+pub fn survey(repo: &Repo, path: &str, admin: &str, worktree: &Worktree) -> Result<Survey> {
     let args = [
         "status",
         "--porcelain=v2",
@@ -904,40 +1129,107 @@ fn check_nothing_lost(repo: &Repo, path: &str, worktree: &Worktree) -> Result<()
     let status = git(path, &args).only_folder().run()?;
     let changes = git::Status::parse(&status).changes.into_iter();
     let mut changed: Vec<String> = changes.map(|change| change.path).collect();
-    changed.extend(hidden_changes(path, &admin)?);
-    if !changed.is_empty() {
-        bail!(
-            "{path} has changes that are not committed: {}. Commit them, or use --force to lose them",
-            crate::util::name_some(&changed)
-        );
-    }
-    if fs::exists(&join(&admin, "modules")) {
-        bail!(
-            "{path} has submodules, whose commits may exist nowhere else. Use --force to lose them"
-        );
-    }
-    if worktree.branch.is_empty() {
-        let args = ["for-each-ref", "--count=1", "--contains", &worktree.commit];
-        if repo.git(&args).run()?.trim().is_empty() {
-            bail!(
-                "{path} has commits that are in no branch. Make one with: git branch <name> {}, or use --force to lose them",
-                &worktree.commit[..worktree.commit.len().min(12)]
-            );
-        }
-    }
+    changed.extend(hidden_changes(path, admin)?);
     let ignored = status
         .split('\0')
         .filter_map(|item| item.strip_prefix("! "));
-    let mut places: Vec<String> = ignored
+    let ignored: Vec<String> = ignored
         .map(|item| item.trim_end_matches('/').to_owned())
         .collect();
+    let has_lone_commits = worktree.branch.is_empty() && {
+        let args = [
+            "for-each-ref",
+            "--format=%(refname)",
+            "--contains",
+            &worktree.commit,
+        ];
+        // Those of removed worktrees do not stay.
+        let refs = repo.git(&args).run()?;
+        !refs
+            .lines()
+            .any(|name| !name.starts_with("refs/codelapse/"))
+    };
+    let mut places = ignored.clone();
     let location = settings::load(path, &Value::Null)
         .and_then(|found| settings::check_location(path, json::text(&found, "snapshotLocation")));
     places.extend(location);
-    if places.iter().any(|place| has_snapshots(&join(path, place))) {
-        bail!("{path} has CodeLapse snapshots of its own. Use --force to lose them");
+    Ok(Survey {
+        has_snapshots: places.iter().any(|place| has_snapshots(&join(path, place))),
+        has_submodules: fs::exists(&join(admin, "modules")),
+        under_way: under_way(admin),
+        changed,
+        ignored,
+        has_lone_commits,
+    })
+}
+
+/// What git was stopped in the middle of. Only this worktree knows the steps left.
+fn under_way(admin: &str) -> Option<&'static str> {
+    const SIGNS: [(&str, &str); 7] = [
+        ("rebase-merge", "rebase"),
+        ("rebase-apply", "rebase"),
+        ("MERGE_HEAD", "merge"),
+        ("CHERRY_PICK_HEAD", "cherry-pick"),
+        ("REVERT_HEAD", "revert"),
+        ("sequencer", "cherry-pick or revert"),
+        ("BISECT_LOG", "bisect"),
+    ];
+    let mut signs = SIGNS.iter();
+    let sign = signs.find(|(name, _)| fs::exists(&join(admin, name)));
+    sign.map(|(_, what)| *what)
+}
+
+impl Survey {
+    pub fn uncommitted(&self) -> usize {
+        self.changed.len()
     }
-    Ok(())
+
+    /// Why it is not removed without force.
+    fn reason(&self, worktree: &Worktree) -> Option<String> {
+        const FORCE: &str = "or use --force, which you can undo for 30 days";
+        if !self.changed.is_empty() {
+            return Some(format!(
+                "has changes that are not committed: {}. Commit them, {FORCE}",
+                crate::util::name_some(&self.changed)
+            ));
+        }
+        if let Some(what) = self.under_way {
+            return Some(format!(
+                "is in the middle of a {what}. Finish that first, {FORCE}"
+            ));
+        }
+        if self.has_submodules {
+            return Some(format!(
+                "has submodules, whose commits may exist nowhere else. Push them, {FORCE}"
+            ));
+        }
+        if self.has_lone_commits {
+            return Some(format!(
+                "has commits that are in no branch. Make one with: git branch <name> {}, {FORCE}",
+                &worktree.commit[..worktree.commit.len().min(12)]
+            ));
+        }
+        self.has_snapshots
+            .then(|| format!("has CodeLapse snapshots of its own. Export what you need, {FORCE}"))
+    }
+
+    /// Looks at what git ignores.
+    pub fn look(&self, repo: &Repo, path: &str, filled: i64) -> Result<at_risk::Found> {
+        let mut others: Vec<String> = Vec::new();
+        for folder in [parent(&repo.common), &repo.top] {
+            let is_other = folder != path && !others.iter().any(|other| other == folder);
+            if is_other && fs::exists(&join(folder, ".git")) {
+                others.push(folder.to_owned());
+            }
+        }
+        let look = Look {
+            top: path,
+            others,
+            filled,
+            ..Look::default()
+        };
+        Ok(at_risk::look(&look, &self.ignored))
+    }
 }
 
 /// Whether a folder is where snapshots are kept, and has any.

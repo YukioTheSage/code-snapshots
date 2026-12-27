@@ -37,6 +37,8 @@ export class SnapshotPanel
   private pending?: PendingState;
   private selectedIds: string[] = [];
   private lastUpdate = 0;
+  /** What the page never asks for again, until it can be told. */
+  private readonly untold = new Map<ToPage['type'], ToPage>();
 
   constructor(
     private readonly extensionUri: vscode.Uri,
@@ -92,7 +94,7 @@ export class SnapshotPanel
   /** Opens the files of a copy in the panel, with its conflicts. */
   async revealCopy(name: string): Promise<void> {
     await this.focus();
-    this.tell({ type: 'revealCopy', name });
+    this.tellLater({ type: 'revealCopy', name });
   }
 
   resolveWebviewView(view: vscode.WebviewView): void {
@@ -136,11 +138,26 @@ export class SnapshotPanel
     if (this.copies.state) {
       this.tell({ type: 'copies', copies: this.copies.state });
     }
+    for (const [type, message] of this.untold) {
+      if (this.tell(message)) {
+        this.untold.delete(type);
+      }
+    }
   }
 
-  private tell(message: ToPage): void {
-    if (this.isReady && this.view?.visible) {
-      void this.view?.webview.postMessage(message);
+  /** Whether the page can hear it now. */
+  private tell(message: ToPage): boolean {
+    if (!this.isReady || !this.view?.visible) {
+      return false;
+    }
+    void this.view.webview.postMessage(message);
+    return true;
+  }
+
+  /** Tells it when the page is there again, if it is not now. */
+  private tellLater(message: ToPage): void {
+    if (!this.tell(message)) {
+      this.untold.set(message.type, message);
     }
   }
 
@@ -189,7 +206,7 @@ export class SnapshotPanel
           ...parseSnapshotText(message.text),
           isFavorite: message.isFavorite,
         });
-        this.tell({ type: 'taken', saved: outcome?.created === true });
+        this.tellLater({ type: 'taken', saved: outcome?.created === true });
         break;
       }
       case 'saveOpenFiles':

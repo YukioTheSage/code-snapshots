@@ -32,11 +32,18 @@ your system.
 - **A secret in a saved file is in the snapshot too.** What Git ignores is left out, such as a `.env` that
   is in `.gitignore`. If a secret got into a snapshot, delete the snapshot and change the secret.
 - **There is no telemetry.**
-- **Only search by meaning uses the network**, and only after you enter a Gemini API key. Then the text of
+- **Two things use the network, and only after you turn them on.** One is search by meaning, with a Gemini
+  API key. Then the text of
   your code goes to Google when you prepare it, and your questions when you ask them. Files that are there
   to hold secrets by their name, such as `.env`, private keys and `credentials.json`, are never sent. A
   password in other code is.
-- **The key** is in the secret storage of VS Code, not in a settings file.
+- **The other is a link between computers**, after `codelapse link create` or `join`. Each file is encrypted
+  on your computer, with a key that only the linked computers have. The server cannot read names or
+  content, and cannot change them unnoticed. It can hold something back or lose it. Whoever has the
+  code of a link can read the project and send changes. Files that hold secrets by their name are not sent.
+  The key of the link is in your user folder, and not in the project, readable only for you. A project that you have
+  cloned cannot start a link.
+- **The Gemini key** is in the secret storage of VS Code, not in a settings file.
 - **`.vscode/codelapse-connection.json`** has a key that lets programs on your computer talk to the running
   extension. It is deleted when VS Code closes. Never commit it; if you did, reload VS Code to get a new one.
 

@@ -1,7 +1,7 @@
 //! What is new in the other folders of a project, seen from one of them: the project
 //! itself and each of its copies. This only looks, and waits for nobody for long.
 
-use super::exchanges::{self, Common, Past};
+use super::exchanges::{self, Common, Had, Past};
 use super::{ConfigOf, Copy, CopyOf, LIST, List, load, load_from};
 use crate::diff::{as_text, likeness};
 use crate::engine::compare::{Differing, differing_across};
@@ -16,13 +16,17 @@ use std::time::Duration;
 /// An agent waits for this, so better no news than late news.
 const PATIENCE: Duration = Duration::from_millis(300);
 /// Only so many files of each folder are read, and only small ones.
-const MOST_READ: usize = 40;
-const LARGEST: i64 = 256 * 1024;
+pub const MOST_READ: usize = 40;
+pub const LARGEST: i64 = 256 * 1024;
 
 /// Another folder of the same project.
 pub struct Other {
-    /// The name of the copy. Empty for the project.
+    /// The name of the copy or the computer. Empty for the project.
     pub name: String,
+    /// It is the project on another computer, see link.
+    pub is_computer: bool,
+    /// For how long nothing was heard from there, if that is long.
+    pub last_heard: Option<String>,
     pub task: Option<Task>,
     /// The files that it changed and this folder does not have like that yet.
     pub files: Vec<Theirs>,
@@ -222,6 +226,8 @@ impl Look<'_> {
         );
         let mut other = Other {
             name: name.to_owned(),
+            is_computer: false,
+            last_heard: None,
             task: steps::last_task(&store.path("")),
             files: Vec::new(),
         };
@@ -238,8 +244,8 @@ impl Look<'_> {
             let mut before = self.content(before.as_ref());
             if matches!(before, Content::Text(_)) {
                 before = match common.version(path) {
-                    Some((_, data)) => Content::of(Some(data)),
-                    None => before,
+                    Had::File(_, data) => Content::of(Some(data)),
+                    _ => before,
                 };
             }
             if before == after && before != Content::Unread {
@@ -265,7 +271,7 @@ impl Look<'_> {
 impl Other {
     /// Finds out which of the new files are deleted ones with another name, as a merge
     /// does.
-    fn find_new_names(&mut self) {
+    pub fn find_new_names(&mut self) {
         const LEAST: f64 = 0.5;
         for i in 0..self.files.len() {
             let gone = &self.files[i];

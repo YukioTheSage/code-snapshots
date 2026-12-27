@@ -78,7 +78,7 @@ finds the name of the pattern as a word.
 | `analyzeChunk` |  | Answered by VS Code |
 | `analyzeFile` |  | Answered by VS Code |
 | `analyzeQuality` |  | Answered by VS Code |
-| `addProjectCopy` | `copy add` | **name**, from, path, include |
+| `addProjectCopy` | `copy add` | **name**, from, path, include, noPackages, noSetup |
 | `autoSnapshotBeforeGitOperation` | `git auto-commit` | **operation**, description, includeUntracked |
 | `batchAnalyze` |  | Answered by VS Code |
 | `batchSearch` |  | Answered by VS Code |
@@ -91,7 +91,7 @@ finds the name of the pattern as a word.
 | `compareSnapshotWithGitCommit` | `git compare` | **snapshotId**, **commitHash**, includeFileList |
 | `createBranch` | `git branch` | **name**, checkout |
 | `createGitCommitFromSnapshot` | `git commit` | **snapshotId**, commitMessage, createBranch, includeUntracked |
-| `createWorktree` | `worktree add` | **path**, branch, from, detach, include |
+| `createWorktree` | `worktree add` | **path**, branch, from, detach, include, noPackages, noSetup |
 | `deleteBranch` | `git delete-branch` | **name**, force |
 | `deleteSnapshot` | `snapshot delete` | **id** |
 | `editSnapshotNotes` | `filter edit-notes` | **id**, notes |
@@ -138,21 +138,23 @@ finds the name of the pattern as a word.
 | `installGitHooks` | `git install-hooks` | upgrade |
 | `listBranches` | `git branches` |  |
 | `listChunks` |  | Answered by VS Code |
-| `listProjectCopies` | `copy list` |  |
+| `listProjectCopies` | `copy list` | details |
 | `listSnapshotFiles` | `files list` | **snapshotId**, changedOnly, includeContent, pattern, sortBy, sortOrder |
-| `listWorktrees` | `worktree list` |  |
+| `listWorktrees` | `worktree list` | details |
 | `mergeProjectCopy` | `copy merge` | name, dryRun |
 | `navigateSnapshot` | `snapshot navigate` | **direction** |
-| `prepareProjectCopies` | `copy prepare` | count, include |
-| `prepareWorktrees` | `worktree prepare` | count, include |
+| `prepareProjectCopies` | `copy prepare` | count, include, noPackages |
+| `prepareWorktrees` | `worktree prepare` | count, include, noPackages |
 | `prepareSearch` |  | snapshotIds |
 | `previewRestore` |  | **id**, selectedFiles |
 | `removeAutoSnapshotRule` | `rules remove` | **ruleId** |
-| `removeProjectCopy` | `copy remove` | **name**, force |
-| `removeWorktree` | `worktree remove` | **path**, force |
+| `removeProjectCopy` | `copy remove` | **name**, force, noBackup |
+| `removeWorktree` | `worktree remove` | **path**, force, noBackup |
 | `resetConfig` | `config reset` | key |
+| `restoreProjectCopy` | `copy restore` | name, as, path |
 | `restoreSnapshot` | `snapshot restore` | **id**, backup, selectedFiles |
 | `restoreSnapshotFile` | `files restore` | **snapshotId**, **filePath**, targetPath, createBackup |
+| `restoreWorktree` | `worktree restore` | removed, path |
 | `runDiagnostics` | `diagnostics run` | includeSystemInfo, checkSnapshots, checkGit, checkConfiguration |
 | `saveVectors` |  | **model**, keys, vectors |
 | `searchCode` |  | **query**, snapshotIds, languages, limit, scoreThreshold, model, vector |

@@ -19,11 +19,7 @@ import {
 import { EnhancedCodeChunk } from '../types/enhancedChunking';
 import { log, subscribeToLogEntries } from '../logger';
 import { getWorkspaceId } from './workspaceIdentity';
-import type {
-  Snapshot,
-  SnapshotFiles,
-  SnapshotWithFiles,
-} from '../snapshotManager';
+import type { SnapshotWithFiles } from '../snapshotManager';
 import { MAX_JSON_PAYLOAD_BYTES } from '../security/limits';
 import type {
   API as GitAPI,
@@ -56,6 +52,8 @@ interface GitCommitFromSnapshotResult {
   commitHash: string;
   branch: string;
   message: string;
+  /** New files of the snapshot, for example, that are not in the commit. */
+  skipped?: { path: string; reason: string }[];
 }
 
 const CHUNKING_STRATEGIES = ['semantic', 'hierarchical', 'contextAware'];
@@ -1018,8 +1016,9 @@ export class CliConnectorService implements vscode.Disposable {
   }
 
   /**
-   * Handle `createGitCommitFromSnapshot`: put a snapshot's files into the
-   * working tree, commit them, and report the commit git actually created.
+   * Handle `createGitCommitFromSnapshot`. The program makes the commit, as it
+   * does for the panel: it leaves the files as they are, takes deletions along
+   * and says which new files are not in it.
    */
   private async handleCreateGitCommitFromSnapshot(
     data: any,
@@ -1028,118 +1027,39 @@ export class CliConnectorService implements vscode.Disposable {
       data?.snapshotId,
       'snapshotId',
     );
-    const includeUntracked = data?.includeUntracked === true;
-    const push = data?.push === true;
-    const branchToCreate =
-      data?.createBranch === undefined ||
-      data?.createBranch === null ||
-      data?.createBranch === ''
-        ? undefined
-        : this.requireNonEmptyString(data.createBranch, 'createBranch');
-
-    const repository = await this.getGitRepository();
-    const workspaceRoot = this.getWorkspaceFolder().uri.fsPath;
-
-    const snapshot = await this.terminalApiService.getSnapshot(snapshotId);
-    if (!snapshot) {
-      throw new Error(
-        `Snapshot ${snapshotId} not found; there is nothing to commit.`,
+    const made =
+      await this.terminalApiService.askProgram<GitCommitFromSnapshotResult>(
+        'createGitCommitFromSnapshot',
+        {
+          snapshotId,
+          commitMessage: data?.commitMessage || undefined,
+          createBranch: data?.createBranch || undefined,
+          includeUntracked: data?.includeUntracked === true,
+        },
       );
-    }
-
-    if ((repository.state.indexChanges ?? []).length > 0) {
-      throw new Error(
-        'Other changes are staged and would become part of the commit. Commit or unstage them first.',
-      );
-    }
-
-    // Create (and check out) the branch before touching the working tree, so a
-    // dirty tree cannot make the checkout fail halfway through the operation.
-    if (branchToCreate) {
+    if (data?.push === true) {
       try {
-        await repository.createBranch(branchToCreate, true);
+        const repository = await this.getGitRepository();
+        await repository.push(undefined, made.branch, true);
       } catch (error) {
         throw new Error(
-          `Failed to create branch "${branchToCreate}": ${this.describeError(
-            error,
-          )}`,
+          `Committed ${snapshotId} but failed to push branch "${
+            made.branch
+          }": ${this.describeError(error)}`,
         );
       }
     }
-
-    // Put the snapshot's files into the working tree. Restoring via the same
-    // snapshot service the rest of this class uses also removes the files the
-    // snapshot records as deleted, so the commit represents the snapshot rather
-    // than whatever the workspace happened to contain.
-    const restore = await this.terminalApiService.restoreSnapshot(snapshotId, {
-      silent: true,
-    });
-    if (!restore.success) {
-      throw new Error(
-        `Failed to restore snapshot ${snapshotId} into the working tree: ${
-          restore.error ?? 'unknown error'
-        }`,
-      );
-    }
-
-    // Stage exactly the files the snapshot contains. `add([])` runs
-    // `git add --` and stages nothing, so pass explicit paths and skip the call
-    // entirely when the snapshot has no committable files.
-    const pathsToStage = this.resolveSnapshotPaths(
-      repository,
-      workspaceRoot,
-      snapshot.files,
-      includeUntracked,
-    );
-    if (pathsToStage.length > 0) {
-      await repository.add(pathsToStage);
-    }
-
-    const message = this.buildCommitMessage(snapshot, data?.commitMessage);
-
-    try {
-      await repository.commit(message);
-    } catch (error) {
-      throw new Error(
-        `Failed to commit snapshot ${snapshotId}: ${this.describeError(error)}`,
-      );
-    }
-
-    if (push) {
-      const branchToPush = branchToCreate ?? repository.state.HEAD?.name;
-      try {
-        await repository.push(undefined, branchToPush, true);
-      } catch (error) {
-        throw new Error(
-          `Committed ${snapshotId} but failed to push${
-            branchToPush ? ` branch "${branchToPush}"` : ''
-          }: ${this.describeError(error)}`,
-        );
-      }
-    }
-
-    // Read the result back from git: `repository.state` can lag behind the
-    // commit that was just created, and the CLI prints these values verbatim.
-    // The branch we checked out is known exactly, so it wins over cached state.
-    const commit = await repository.getCommit('HEAD');
-    const branch = branchToCreate ?? repository.state.HEAD?.name ?? 'HEAD';
-
-    if (!commit.hash) {
-      throw new Error(
-        `Git did not report a commit hash after committing snapshot ${snapshotId}.`,
-      );
-    }
-
-    return { commitHash: commit.hash, branch, message };
+    return made;
   }
 
   /**
    * Handle `autoSnapshotBeforeGitOperation`: snapshot the workspace before a
    * git operation and report the snapshot that was created.
    */
-  private async handleAutoSnapshotBeforeGitOperation(
-    data: any,
-  ): Promise<{ snapshot: { id: string; description: string } }> {
+  private async handleAutoSnapshotBeforeGitOperation(data: any): Promise<{
+    snapshot: { id: string; description: string };
+    message?: string;
+  }> {
     const operation = this.requireNonEmptyString(data?.operation, 'operation');
     const includeUntracked = data?.includeUntracked === true;
     const description =
@@ -1158,6 +1078,17 @@ export class CliConnectorService implements vscode.Disposable {
       notes: `Created automatically before the git operation "${operation}" (includeUntracked: ${includeUntracked}).`,
       silent: true,
     });
+
+    if (response.noChanges) {
+      // As the program answers: everything can be brought back already.
+      const last = (await this.terminalApiService.getSnapshots()).at(-1);
+      if (last) {
+        return {
+          snapshot: { id: last.id, description: last.description },
+          message: `No auto-snapshot needed before ${operation}: the last snapshot has everything`,
+        };
+      }
+    }
 
     if (!response.success || !response.snapshot) {
       throw new Error(
@@ -1199,106 +1130,6 @@ export class CliConnectorService implements vscode.Disposable {
         },
       );
     return fileChanges ? { differences, fileChanges } : { differences };
-  }
-
-  /**
-   * Map the files a snapshot records to repository-relative paths git can
-   * stage.
-   *
-   * Files recorded as deleted are skipped (the snapshot stores their removal,
-   * not their content) and untracked files are only staged when the caller
-   * asked for untracked files to be included.
-   */
-  private resolveSnapshotPaths(
-    repository: GitRepository,
-    workspaceRoot: string,
-    files: SnapshotFiles,
-    includeUntracked: boolean,
-  ): string[] {
-    const untracked = includeUntracked
-      ? undefined
-      : this.collectUntrackedPaths(repository);
-    const stageable = new Set<string>();
-
-    for (const [snapshotPath, fileData] of Object.entries(files)) {
-      if (fileData.deleted) {
-        continue;
-      }
-
-      const repositoryPath = this.toRepositoryPath(
-        repository,
-        workspaceRoot,
-        snapshotPath,
-      );
-      if (!repositoryPath || untracked?.has(repositoryPath)) {
-        continue;
-      }
-
-      stageable.add(repositoryPath);
-    }
-
-    return Array.from(stageable).sort();
-  }
-
-  /**
-   * The paths git currently reports as untracked, repository-relative.
-   */
-  private collectUntrackedPaths(repository: GitRepository): Set<string> {
-    const repositoryRoot = repository.rootUri.fsPath;
-
-    return new Set(
-      repository.state.untrackedChanges
-        .map((change) =>
-          this.toRepositoryPath(repository, repositoryRoot, change.uri.fsPath),
-        )
-        .filter((filePath): filePath is string => typeof filePath === 'string'),
-    );
-  }
-
-  /**
-   * Translate a snapshot path (workspace-relative, native separators) into a
-   * repository-relative path with POSIX separators.
-   *
-   * Returns undefined for anything outside the repository root, which git
-   * cannot stage — the workspace can be a subdirectory of the repository, or
-   * contain files the repository does not track at all.
-   */
-  private toRepositoryPath(
-    repository: GitRepository,
-    workspaceRoot: string,
-    filePath: string,
-  ): string | undefined {
-    const absolutePath = path.isAbsolute(filePath)
-      ? filePath
-      : path.join(workspaceRoot, filePath);
-    const relativePath = path.relative(repository.rootUri.fsPath, absolutePath);
-
-    if (
-      !relativePath ||
-      relativePath === '..' ||
-      relativePath.startsWith(`..${path.sep}`) ||
-      path.isAbsolute(relativePath)
-    ) {
-      return undefined;
-    }
-
-    return relativePath.split(path.sep).join('/');
-  }
-
-  /**
-   * The commit message for a snapshot: the caller's when given, otherwise one
-   * derived from the snapshot's description and id.
-   */
-  private buildCommitMessage(snapshot: Snapshot, requested?: unknown): string {
-    if (typeof requested === 'string' && requested.trim().length > 0) {
-      return requested;
-    }
-
-    const description = snapshot.description?.trim();
-
-    return description
-      ? `Snapshot: ${description} [${snapshot.id}]`
-      : `Snapshot ${snapshot.id}`;
   }
 
   /**
@@ -1403,18 +1234,17 @@ export class CliConnectorService implements vscode.Disposable {
     return getWorkspaceId(vscode.workspace.workspaceFolders?.[0]?.uri.fsPath);
   }
 
-  /**
-   * Broadcast event to all connected CLI clients
-   */
+  /** Tells every client that has shown the key. Others get nothing. */
   public broadcastEvent(event: any): void {
     const message = JSON.stringify({ type: 'event', event }) + '\n';
 
-    this.connections.forEach((socket) => {
+    this.authenticatedSockets.forEach((socket) => {
       try {
         socket.write(message);
       } catch (error) {
         log(`Failed to broadcast to CLI client: ${error}`);
         this.connections.delete(socket);
+        this.authenticatedSockets.delete(socket);
       }
     });
   }

@@ -217,6 +217,15 @@ impl<'a> Call<'a> {
         Ok(self.config.get_or_init(|| config))
     }
 
+    /// Whether installed packages come along to new worktrees and copies.
+    pub fn copies_packages(&self) -> bool {
+        let session = &self.session;
+        // Other settings that are wrong are no reason to make no worktree.
+        !self.has("no-packages")
+            && settings::load(&session.workspace, &session.settings)
+                .is_ok_and(|settings| settings.get(settings::PACKAGES) != Some(&false.into()))
+    }
+
     /// The store is locked until what this returns is dropped.
     pub fn open(&self, access: Access) -> Result<Store> {
         Store::open(self.workspace(), self.config()?, access)

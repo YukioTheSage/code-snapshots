@@ -331,8 +331,8 @@ export class SemanticSearchService implements vscode.Disposable {
     progress?: vscode.Progress<{ message?: string; increment?: number }>,
   ): Promise<number> {
     const model = this.embeddingService.getName();
+    const sent = new Set<string>();
     let read = 0;
-    let all: number | undefined;
     for (;;) {
       const { total, pieces } = await this.snapshotManager.ask<Unread>(
         'getPiecesWithoutVector',
@@ -341,10 +341,12 @@ export class SemanticSearchService implements vscode.Disposable {
       if (pieces.length === 0) {
         return read;
       }
-      all ??= total;
-      if (total > all - read) {
+      if (pieces.some(({ key }) => sent.has(key))) {
         throw new Error('The program did not keep what the AI model made.');
       }
+      pieces.forEach(({ key }) => sent.add(key));
+      // It can grow, as snapshots can be taken meanwhile.
+      const all = read + total;
       const requests: (typeof pieces)[] = [];
       for (let i = 0; i < pieces.length; i += PIECES_PER_REQUEST) {
         requests.push(pieces.slice(i, i + PIECES_PER_REQUEST));
@@ -369,7 +371,7 @@ export class SemanticSearchService implements vscode.Disposable {
         read += batch.length;
         progress?.report({
           message: `${read} of ${all} pieces of code read by Gemini`,
-          increment: (batch.length / (all as number)) * 100,
+          increment: (batch.length / all) * 100,
         });
       });
     }

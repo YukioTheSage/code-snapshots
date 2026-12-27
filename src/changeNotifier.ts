@@ -39,6 +39,12 @@ export class ChangeNotifier implements vscode.Disposable {
    */
   private rulesCheckInFlight = false;
 
+  /**
+   * The patterns of rules whose snapshot is being taken. "Save All" saves many
+   * files at once, and the time of a rule is only noted after its snapshot.
+   */
+  private readonly rulesUnderWay = new Set<string>();
+
   constructor(
     context: vscode.ExtensionContext,
     snapshotManager: SnapshotManager,
@@ -157,60 +163,67 @@ export class ChangeNotifier implements vscode.Disposable {
 
         // Check if enough time has passed for this rule
         if (shouldFireRule(lastSnapshotTime, rule.intervalMinutes, now)) {
-          // Find files matching pattern
-          const matchingFiles = await this.findFilesMatchingRule(rule.pattern);
-
-          if (matchingFiles.length === 0) {
-            logVerbose(
-              `No files found matching pattern: ${rule.pattern}, skipping auto-snapshot`,
-            );
-            continue;
-          }
-
-          log(
-            `Time-based auto-snapshot triggered for pattern: ${rule.pattern}`,
+          await this.takeForRule(
+            rule.pattern,
+            'time-triggered',
+            `Automatically triggered by rule: ${
+              rule.pattern
+            } after ${minutesSinceLastSnapshot.toFixed(1)} minutes`,
           );
-
-          try {
-            // Take a snapshot with rule information
-            const outcome = await this.snapshotManager.takeSnapshot(
-              `Auto-snapshot for ${rule.pattern}`,
-              {
-                tags: ['auto', 'rule-based', 'time-triggered'],
-                notes: `Automatically triggered by rule: ${
-                  rule.pattern
-                } after ${minutesSinceLastSnapshot.toFixed(1)} minutes`,
-                isSelective: true,
-                selectedFiles: matchingFiles, // Snapshot only matching files
-              },
-            );
-
-            // Record the fire only when a snapshot was actually created.
-            // takeSnapshot reports {created:false} when it finds nothing to
-            // record, and recording that as a fire would suppress the next
-            // real one for a whole interval.
-            if (!outcome.created) {
-              log(
-                `Rule ${rule.pattern} matched but nothing changed; not consuming the interval.`,
-              );
-              continue;
-            }
-
-            await this.ruleSchedule.set(rule.pattern, Date.now());
-            this.resetNotificationState(); // Reset normal notification state as well
-
-            log(`Rule-based auto-snapshot taken for pattern: ${rule.pattern}`);
-
-            showDone(`Snapshot of ${rule.pattern}`);
-          } catch (error) {
-            log(`Error taking rule-based auto-snapshot: ${error}`);
-            // Don't show error to user to avoid disrupting their workflow
-          }
         }
       } catch (error) {
         // Log error but continue checking other rules
         log(`Error processing auto-snapshot rule ${rule.pattern}: ${error}`);
       }
+    }
+  }
+
+  /** Takes the snapshot of a rule, unless that is being done already. */
+  private async takeForRule(
+    pattern: string,
+    trigger: 'time-triggered' | 'save-triggered',
+    notes: string,
+  ): Promise<void> {
+    if (this.rulesUnderWay.has(pattern)) {
+      logVerbose(`A snapshot for ${pattern} is being taken already.`);
+      return;
+    }
+    this.rulesUnderWay.add(pattern);
+    try {
+      const matchingFiles = await this.findFilesMatchingRule(pattern);
+      if (matchingFiles.length === 0) {
+        logVerbose(
+          `No file matches ${pattern}, or all are ignored; skipping auto-snapshot`,
+        );
+        return;
+      }
+      log(`Auto-snapshot (${trigger}) for pattern: ${pattern}`);
+      const { created } = await this.snapshotManager.takeSnapshot(
+        `Auto-snapshot for ${pattern}`,
+        {
+          tags: ['auto', 'rule-based', trigger],
+          notes,
+          isSelective: true,
+          selectedFiles: matchingFiles,
+        },
+      );
+      // Noting the time now would keep the next real change waiting for a whole
+      // interval.
+      if (!created) {
+        log(
+          `Rule ${pattern} matched but nothing changed; not consuming the interval.`,
+        );
+        return;
+      }
+      await this.ruleSchedule.set(pattern, Date.now());
+      this.resetNotificationState();
+      log(`Rule-based auto-snapshot taken for pattern: ${pattern}`);
+      showDone(`Snapshot of ${pattern}`);
+    } catch (error) {
+      // Nobody asked for it just now, so it does not disturb.
+      log(`Error taking rule-based auto-snapshot: ${error}`);
+    } finally {
+      this.rulesUnderWay.delete(pattern);
     }
   }
 
@@ -351,54 +364,11 @@ export class ChangeNotifier implements vscode.Disposable {
 
           // Check if enough time has passed for this rule
           if (shouldFireRule(lastSnapshotTime, rule.intervalMinutes, now)) {
-            log(`Save-triggered auto-snapshot for pattern: ${rule.pattern}`);
-
-            try {
-              // Find all files matching this rule's pattern
-              const matchingFiles = await this.findFilesMatchingRule(
-                rule.pattern,
-              );
-              if (matchingFiles.length === 0) {
-                logVerbose(
-                  `Every file matching ${rule.pattern} is ignored, skipping auto-snapshot`,
-                );
-                continue;
-              }
-
-              // Take a snapshot with rule information
-              const outcome = await this.snapshotManager.takeSnapshot(
-                `Auto-snapshot for ${rule.pattern}`,
-                {
-                  tags: ['auto', 'rule-based', 'save-triggered'],
-                  notes: `Automatically triggered by save of file matching rule: ${rule.pattern}`,
-                  isSelective: true,
-                  selectedFiles: matchingFiles, // Snapshot all matching files, not just the triggering one
-                },
-              );
-
-              // takeSnapshot reports {created:false} when it decides there is
-              // nothing to record. Recording that as a fire would consume the
-              // interval without producing a snapshot, so the next real change
-              // would be ignored for the whole interval.
-              if (!outcome.created) {
-                log(
-                  `Rule ${rule.pattern} matched but nothing changed; not consuming the interval.`,
-                );
-                continue;
-              }
-
-              await this.ruleSchedule.set(rule.pattern, Date.now());
-              this.resetNotificationState(); // Reset normal notification state as well
-
-              log(
-                `Rule-based auto-snapshot taken for pattern: ${rule.pattern}`,
-              );
-
-              showDone(`Snapshot of ${rule.pattern}`);
-            } catch (error) {
-              log(`Error taking rule-based auto-snapshot: ${error}`);
-              // Don't show error to user to avoid disrupting their workflow
-            }
+            await this.takeForRule(
+              rule.pattern,
+              'save-triggered',
+              `Automatically triggered by save of file matching rule: ${rule.pattern}`,
+            );
           } else {
             logVerbose(
               `Not enough time elapsed for rule ${rule.pattern}. Needs ${

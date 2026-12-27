@@ -295,6 +295,12 @@ pub fn temporary_name(dir: &str) -> String {
     format!("{dir}/t-{}", random_hex::<8>())
 }
 
+/// Whether a file with this name is one that a stop has left behind.
+pub fn is_temporary(name: &str) -> bool {
+    let rest = name.strip_prefix("t-");
+    rest.is_some_and(|rest| rest.len() == 16 && rest.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 /// Deletes a file, or a folder with all that is in it. Links are deleted, and never what
 /// they point to.
 pub fn remove_tree(path: &str) -> Result<()> {
@@ -304,9 +310,17 @@ pub fn remove_tree(path: &str) -> Result<()> {
     };
     match lstat(path) {
         Err(Error::NotFound) => return Ok(()),
-        Ok(stat) if matches!(stat.kind, StatKind::File | StatKind::Other) => return remove(path),
+        Ok(stat) if !stat.is_dir() => return remove(path),
         _ => {}
     }
+    crate::util::crash_halfway(|| {
+        let entries = list(path).unwrap_or_default();
+        let names = entries.iter().filter_map(|entry| entry.name.as_ref().ok());
+        for name in names.take(entries.len().div_ceil(2)) {
+            let path = format!("{path}/{name}");
+            let _ = remove(&path).or_else(|_| remove_all(&path));
+        }
+    });
     match is_gone(remove_all(path)) {
         Err(Error::Denied) => {
             // Some tools make their folders read-only.

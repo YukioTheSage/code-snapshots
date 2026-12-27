@@ -3,26 +3,35 @@
 use crate::cli::agents::AGENTS;
 use crate::cli::call::{Call, Reply, Session};
 use crate::cli::command::{Command, Opt};
+use crate::cli::commands::worktree::{
+    DETAILS, NO_BACKUP, NO_PACKAGES, NO_SETUP, kept_message, missing_message, show_found,
+};
 use crate::cli::show;
 use crate::engine::bring::{Clash, Kept};
-use crate::engine::copies::spares::{Extras, Included, MOST};
+use crate::engine::copies::listed::listed;
+use crate::engine::copies::removed::Removed;
+use crate::engine::copies::spares::{Extras, Included, MOST, extras_in};
 use crate::engine::copies::{
     self, Brought, Outcome, Project, Seen, carry, check_name, has_link_above,
 };
-use crate::engine::{Config, Store};
+use crate::engine::{Config, Hash, Kind, Store, TreeEntry};
 use crate::fs;
 use crate::git::find_repository;
+use crate::packages::{self, Given, Packages};
 use crate::path::{base_name, is_full, is_safe, is_under, join, parent, shown};
-use crate::util::run_later;
+use crate::setup::{self, Note};
+use crate::util::{run_later, start_threads};
 use crate::worktree;
+use crate::worktree::files::Extra;
 use anyhow::{Context, Result, bail};
+use rayon::prelude::*;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
 const INCLUDE: Opt = Opt::value(
     "include",
     "paths",
-    "Also copy these, which snapshots leave out, such as node_modules",
+    "Also copy these, which snapshots leave out, such as .env",
 )
 .short("i");
 const DRY_RUN: Opt = Opt::flag("dry-run", "Only show what would change");
@@ -46,6 +55,8 @@ pub static COMMANDS: &[Command] = &[
             "Where to put it (default: <project>-copies/<name>, next to the project)",
         ),
         INCLUDE,
+        NO_PACKAGES,
+        NO_SETUP,
     ]),
     Command::new(
         "copy list",
@@ -53,7 +64,8 @@ pub static COMMANDS: &[Command] = &[
         "List the copies, what was done in each, and which files several of them changed",
         run_list,
     )
-    .alias("ls"),
+    .alias("ls")
+    .options(&[DETAILS]),
     Command::new(
         "copy compare",
         "[name]",
@@ -113,11 +125,36 @@ pub static COMMANDS: &[Command] = &[
     Command::new(
         "copy remove",
         "<name>",
-        "Delete a copy, unless it has work that is not in the project",
+        "Remove a copy, unless it has work that is not in the project. What exists only there is kept for 30 days",
         run_remove,
     )
     .alias("rm")
-    .options(&[Opt::flag("force", "Also when work in it would be lost").short("f")]),
+    .options(&[
+        Opt::flag("force", "Also with work that is not in the project, which is kept too")
+            .short("f"),
+        NO_BACKUP,
+    ]),
+    Command::new(
+        "copy restore",
+        "[name]",
+        "Bring a removed copy back (default: the last one)",
+        run_restore,
+    )
+    .alias("undo")
+    .options(&[
+        Opt::value("as", "name", "Give it another name"),
+        Opt::value(
+            "path",
+            "folder",
+            "Where to put it (default: where it was)",
+        ),
+    ]),
+    Command::new(
+        "copy forget",
+        "<name>",
+        "Delete for good what was kept of a removed copy",
+        run_forget,
+    ),
     Command::new(
         "copy prepare",
         "",
@@ -129,6 +166,7 @@ pub static COMMANDS: &[Command] = &[
             .short("c")
             .default("1"),
         INCLUDE,
+        NO_PACKAGES,
     ]),
     Command::new(
         "copy tidy",
@@ -170,13 +208,24 @@ fn run_add(call: &Call) -> Result<Reply> {
     let mut project = open_outside(call)?;
     let top = project.path().to_owned();
     let mut include = include(call, project.store())?;
+    let mut has_packages = call.copies_packages();
     if include.is_empty() {
         // Without the option, a copy gets what the spares have.
-        include = still_usable(&project, project.spares().wanted.include);
+        let wanted = project.spares().wanted;
+        has_packages &= wanted.count == 0 || wanted.packages;
+        include = still_usable(&project, wanted.include);
     }
+    add_listed(call, project.store(), &mut include)?;
     let path = place(call, &top, name)?;
     let (copy, extras) = project.add(name, &path, call.text("from"))?;
+    // While others wait, so that no two get the same.
+    let port = project.give_port(&copy.path, None);
+    let notes = project.notes(&copy.path);
     let lacks_spares = project.lacks_spares();
+    let folders = match has_packages {
+        true => package_folders(project.store(), &copy.from, &include),
+        false => Vec::new(),
+    };
     // Others can go on while the rest is copied.
     drop(project);
 
@@ -191,15 +240,35 @@ fn run_add(call: &Call) -> Result<Reply> {
         }
     }
     let from_spare = extras.is_some();
-    let included = add_included(&top, &path, &include, extras, &mut warnings);
-    if let Err(err) = included {
-        warnings.push(format!("Not all of --include was copied: {err:#}"));
-    }
+    let packages = Packages::look(&top, &folders, &path);
+    let stage = stage(call, &path);
+    let given = stage.and_then(|stage| {
+        add_included(
+            [&top, &path, &stage],
+            &include,
+            packages,
+            extras,
+            &mut warnings,
+        )
+    });
+    let mut given = given.unwrap_or_else(|err| {
+        warnings.push(format!("Not everything was copied: {err:#}"));
+        Given::default()
+    });
+    Note::complete(port, &notes);
     if lacks_spares
         && std::env::var_os("CODELAPSE_NO_BACKGROUND").is_none()
         && let Err(err) = run_later(&top, &["copy", "tidy", "--silent"])
     {
         warnings.push(format!("The next spare copy was not started: {err}"));
+    }
+    let setup = run_setup(call, &top, &path, &notes, port, &given);
+    if let Some(answer) = &setup {
+        warnings.extend(setup::warning(answer));
+        given.look_again(&top, &path);
+    }
+    if setup.as_ref().is_none_or(|answer| answer["ok"] == true) {
+        warnings.extend(given.advice(setup.is_some()));
     }
     let mut reply = Reply::new()
         .with("name", copy.name)
@@ -207,11 +276,89 @@ fn run_add(call: &Call) -> Result<Reply> {
         .with("project", shown(&top))
         .with("from", copy.from)
         .with("fromSpare", from_spare)
-        .with("included", include);
+        .with("included", include)
+        .with("packages", given.show())
+        .with("port", port);
+    if let Some(answer) = setup {
+        reply.set("setup", answer);
+    }
     if !warnings.is_empty() {
         reply.set("warnings", warnings);
     }
     Ok(reply)
+}
+
+/// Runs the command that the user saved for the project, if there is one.
+fn run_setup(
+    call: &Call,
+    top: &str,
+    path: &str,
+    notes: &str,
+    port: Option<u16>,
+    given: &Given,
+) -> Option<Value> {
+    if call.has("no-setup") {
+        return None;
+    }
+    let run = || -> Result<Option<Value>> {
+        let project = setup::project_of(top)?;
+        let Some(command) = setup::command_of(&project)? else {
+            return Ok(None);
+        };
+        let place = setup::Place {
+            folder: path,
+            notes,
+            project: top,
+            port,
+        };
+        setup::run(&place, &command, Some((given, top))).map(Some)
+    };
+    run().unwrap_or_else(|err| Some(json!({ "ok": false, "error": format!("{err:#}") })))
+}
+
+/// Adds what .worktreeinclude names, as for worktrees.
+fn add_listed(call: &Call, store: &Store, include: &mut Vec<String>) -> Result<()> {
+    for path in listed(store, &config_of(call, &store.workspace)?)? {
+        if can_be_included(&path) && !is_in_snapshots(store, &path) {
+            worktree::add_include(include, &path);
+        }
+    }
+    Ok(())
+}
+
+/// Each package.json in a snapshot, and what it has in node_modules itself.
+fn package_files(store: &Store, folder: &Hash, path: &str) -> Result<Vec<String>> {
+    let entries = store.read_tree(folder)?;
+    let is_wanted =
+        |entry: &TreeEntry| entry.name == "package.json" || base_name(path) == "node_modules";
+    let (folders, files): (Vec<_>, Vec<_>) = entries
+        .into_iter()
+        .partition(|entry| entry.kind == Kind::Dir && !is_wanted(entry));
+    let mut found: Vec<String> = files
+        .iter()
+        .filter(|entry| is_wanted(entry))
+        .map(|entry| join(path, &entry.name))
+        .collect();
+    let inside = folders
+        .par_iter()
+        .map(|entry| package_files(store, &entry.hash, &join(path, &entry.name)));
+    for files in inside.collect::<Result<Vec<_>>>()? {
+        found.extend(files);
+    }
+    Ok(found)
+}
+
+/// The folders with packages that come along without being named: those next to a
+/// package.json in the snapshot, if snapshots leave them out.
+fn package_folders(store: &Store, snapshot: &str, include: &[String]) -> Vec<String> {
+    start_threads();
+    let found = store.snapshot(snapshot);
+    let found = found.and_then(|snapshot| package_files(store, &snapshot.root, "").ok());
+    let files = found.unwrap_or_default();
+    let mut folders = packages::beside(&store.workspace, files.iter().map(String::as_str));
+    folders.retain(|path| !is_in_snapshots(store, path));
+    packages::not_in(&mut folders, include);
+    folders
 }
 
 /// In a larger repository a copy would show up as new files there.
@@ -295,40 +442,60 @@ fn include(call: &Call, store: &Store) -> Result<Vec<String>> {
     Ok(include)
 }
 
+/// Where packages are put until they are complete.
+fn stage(call: &Call, copy: &str) -> Result<String> {
+    Ok(extras_in(copy, &config_of(call, copy)?))
+}
+
 fn add_included(
-    top: &str,
-    to: &str,
+    [top, to, stage]: [&str; 3],
     include: &[String],
+    packages: Packages,
     ready: Option<Extras>,
     warnings: &mut Vec<String>,
-) -> Result<()> {
+) -> Result<Given> {
     let extras = if include.is_empty() {
         Vec::new()
     } else {
         worktree::look_at_all(top, include, to)?
     };
-    let mut all = Vec::new();
-    for extra in &extras {
-        // What was made in advance is only right if nothing was installed or built since.
-        let is_moved = ready.as_ref().is_some_and(|ready| {
+    // What was made in advance is only right if nothing was installed or built since.
+    let is_moved = |extra: &&Extra| {
+        ready.as_ref().is_some_and(|ready| {
             let mut included = ready.included.iter();
             let is_same = included.any(|one| one.path == extra.path && one.print == extra.print);
             is_same && move_into(&ready.folder, to, &extra.path)
-        });
-        if !is_moved {
-            all.push(extra);
-        }
-    }
+        })
+    };
+    let all: Vec<&Extra> = extras.iter().filter(|extra| !is_moved(extra)).collect();
+    let packed: Vec<&Extra> = packages.extras().collect();
+    // The one at the top comes last. Without it, tools see that something is missing.
+    let has = packed.into_iter().rev().filter(is_moved);
+    let has: Vec<String> = has.map(|extra| extra.path.clone()).collect();
     if let Some(ready) = ready {
         // It is in no snapshot, and only takes up room.
         let _ = fs::remove_tree(&ready.folder);
     }
     warnings.extend(worktree::copy_extras(top, to, &all)?);
     for extra in &extras {
-        worktree::files::move_links(top, to, &extra.links)?;
+        worktree::files::move_links(top, to, to, &extra.links)?;
     }
     warnings.extend(worktree::python_warning(&extras));
-    Ok(())
+    let target = packages::Target {
+        to,
+        stage: Some(stage),
+        has: &has,
+        own: &[],
+        drop: &|path| Ok(fs::remove_tree(path)?),
+    };
+    let given = packages::give(top, packages, &target);
+    let _ = fs::remove_tree(stage);
+    let mut given = given?;
+    if warnings.is_empty() {
+        given.note_named(top, to, &extras);
+    }
+    warnings.append(&mut given.warnings);
+    Ok(given)
 }
 
 fn move_into(from: &str, to: &str, path: &str) -> bool {
@@ -345,7 +512,7 @@ fn run_prepare(call: &Call) -> Result<Reply> {
     let count = call.number("count", 0)?.unwrap_or(1);
     let mut project = open_outside(call)?;
     let include = include(call, project.store())?;
-    project.want_spares(count, include)?;
+    project.want_spares(count, include, call.copies_packages())?;
     let top = project.path().to_owned();
     drop(project);
     fill_up(call, &top)?;
@@ -372,11 +539,19 @@ fn fill_up(call: &Call, top: &str) -> Result<()> {
         if wanted.count == 0 {
             break;
         }
-        let include = still_usable(&project, wanted.include);
+        let mut include = still_usable(&project, wanted.include);
+        add_listed(call, project.store(), &mut include)?;
+        let last = project.store().newest_full_snapshot();
+        let folders = match last.filter(|_| wanted.packages) {
+            Some(last) => package_folders(project.store(), &last.id, &include),
+            None => Vec::new(),
+        };
         drop(project);
         let extras = worktree::look_at_all(top, &include, "")?;
+        let packages = Packages::look(top, &folders, "");
         let included: Vec<_> = extras
             .iter()
+            .chain(packages.extras())
             .map(|extra| Included {
                 path: extra.path.clone(),
                 print: extra.print.clone(),
@@ -391,9 +566,11 @@ fn fill_up(call: &Call, top: &str) -> Result<()> {
         };
         drop(project);
         spare.write()?;
-        if !extras.is_empty() {
+        if !included.is_empty() {
+            let folder = spare.extras_folder()?;
+            packages.copy(top, &folder)?;
             let all: Vec<_> = extras.iter().collect();
-            let problems = worktree::copy_extras(top, &spare.extras_folder()?, &all)?;
+            let problems = worktree::copy_extras(top, &folder, &all)?;
             if let Some(problem) = problems.first() {
                 bail!("{problem}");
             }
@@ -411,6 +588,9 @@ fn spares(project: &Project) -> Value {
         "wanted": count.wanted.count,
         "included": count.wanted.include,
     });
+    if count.wanted.count > 0 && !count.wanted.packages {
+        state["packages"] = false.into();
+    }
     if !count.problem.is_empty() {
         state["problem"] = count.problem.into();
     }
@@ -429,7 +609,8 @@ fn run_list(call: &Call) -> Result<Reply> {
             .with("project", call.workspace())
             .with("copies", json!([]))
             .with("changedInSeveral", json!([]))
-            .with("spares", json!({ "ready": 0, "wanted": 0, "included": [] })));
+            .with("spares", json!({ "ready": 0, "wanted": 0, "included": [] }))
+            .with("removed", json!([])));
     }
     let mut project = open(call)?;
     let seen = project.look(&|folder| config_of(call, folder))?;
@@ -445,12 +626,51 @@ fn run_list(call: &Call) -> Result<Reply> {
         .map(|(path, copies)| json!({ "path": path, "copies": copies }))
         .collect();
     let here = project.here.as_deref();
-    let shown_all: Value = seen.iter().map(|seen| show_copy(seen, here)).collect();
+    let show = |seen: &Seen| {
+        let mut item = show_copy(seen, here);
+        let (note, setup) = project.note_of(seen);
+        if let Some(port) = note.port {
+            item["port"] = port.into();
+        }
+        if let Some(state) = setup {
+            item["setup"] = state.into();
+        }
+        if call.has("details")
+            && let Ok((found, known)) =
+                project.look_at_left_out(&seen.copy, &|folder| config_of(call, folder))
+        {
+            item["size"] = (known + found.bytes).into();
+            item["ignored"] = show_found(&found, false);
+        }
+        item
+    };
+    let shown_all: Value = seen.iter().map(show).collect();
+    let removed: Value = project.removed().into_iter().map(show_removed).collect();
     Ok(Reply::new()
         .with("project", shown(project.path()))
         .with("copies", shown_all)
         .with("changedInSeveral", overlaps)
-        .with("spares", spares(&project)))
+        .with("spares", spares(&project))
+        .with("removed", removed))
+}
+
+/// A removed copy that can come back.
+fn show_removed(removed: &Removed) -> Value {
+    let mut item = json!({
+        "id": removed.copy.id,
+        "name": removed.copy.name,
+        "path": shown(&removed.copy.path),
+        "removedAt": removed.removed_at,
+        "keptUntil": removed.until(),
+        "onlyHere": removed.at_risk,
+        "onlyHereCount": removed.at_risk_count,
+        "onlyHereBytes": removed.at_risk_bytes,
+        "notKept": removed.again,
+    });
+    if removed.is_returning() {
+        item["unfinished"] = true.into();
+    }
+    item
 }
 
 fn show_copy(seen: &Seen, here: Option<&str>) -> Value {
@@ -846,20 +1066,89 @@ fn show_clash(clash: &Clash) -> Value {
     item
 }
 
-// ---- remove ----
+// ---- remove and bring back ----
 
 fn run_remove(call: &Call) -> Result<Reply> {
     let mut project = open(call)?;
     let folder = &call.session.folder;
     let here = worktree::real_path(folder).unwrap_or_else(|_| folder.clone());
     let config = |folder: &str| config_of(call, folder);
-    let copy = project.remove(call.arg(0), call.has("force"), &here, &config)?;
-    // The folder for all copies goes with the last one.
-    if parent(&copy.path).ends_with("-copies") {
-        let _ = fs::remove_dir(parent(&copy.path));
-    }
-    Ok(Reply::new()
-        .with("name", copy.name)
+    let (force, for_good) = (call.has("force"), call.has("no-backup"));
+    let (copy, kept) = project.remove(call.arg(0), force, for_good, &here, &config)?;
+    remove_empty_folder(&copy.path);
+    let mut reply = Reply::new()
+        .with("name", copy.name.as_str())
         .with("path", shown(&copy.path))
-        .with("removed", true))
+        .with("removed", true);
+    if let Some(kept) = kept {
+        reply.set("kept", show_removed(&kept));
+        let undo = format!("codelapse copy restore {}", copy.name);
+        let message = kept_message(kept.at_risk_count, kept.until(), &kept.again, &undo);
+        reply.set("message", message);
+    }
+    Ok(reply)
+}
+
+/// The folder for all copies goes with the last one.
+fn remove_empty_folder(path: &str) {
+    if parent(path).ends_with("-copies") {
+        let _ = fs::remove_dir(parent(path));
+    }
+}
+
+fn run_restore(call: &Call) -> Result<Reply> {
+    let mut project = open_outside(call)?;
+    let path = match call.text("path") {
+        Some(_) => Some(place(call, project.path(), call.arg(0))?),
+        None => None,
+    };
+    let config = |folder: &str| config_of(call, folder);
+    let mut back = project.restore(call.arg(0), call.text("as"), path.as_deref(), &config)?;
+    let mut warnings = Vec::new();
+    let last = project.store().newest_full_snapshot();
+    if !back.missing.is_empty()
+        && call.copies_packages()
+        && let Some(last) = last
+    {
+        let mut folders = package_folders(project.store(), &last.id, &[]);
+        folders.retain(|folder| back.missing.contains(folder));
+        let (top, path) = (project.path().to_owned(), &back.copy.path);
+        // Others can go on while they are copied.
+        drop(project);
+        let stage = stage(call, path)?;
+        let _ = fs::remove_tree(&stage);
+        let target = packages::Target {
+            to: path,
+            stage: Some(&stage),
+            has: &[],
+            own: &back.own,
+            drop: &|_| Ok(()),
+        };
+        let brought = packages::bring_again(&top, &target, &folders, &mut warnings);
+        for all in [&mut back.missing, &mut back.partly] {
+            all.retain(|folder| !brought.contains(folder));
+        }
+        let _ = fs::remove_tree(&stage);
+    }
+    let mut reply = Reply::new()
+        .with("name", back.copy.name)
+        .with("path", shown(&back.copy.path))
+        .with("port", back.port)
+        .with("missing", back.missing.clone());
+    if !back.missing.is_empty() {
+        reply.set("message", missing_message(&back.missing, &back.partly));
+    }
+    if !warnings.is_empty() {
+        reply.set("warnings", warnings);
+    }
+    Ok(reply.with_skipped(&back.skipped))
+}
+
+fn run_forget(call: &Call) -> Result<Reply> {
+    let mut project = open(call)?;
+    let removed = project.forget(call.arg(0))?;
+    remove_empty_folder(&removed.copy.path);
+    Ok(Reply::new()
+        .with("name", removed.copy.name)
+        .with("forgotten", true))
 }

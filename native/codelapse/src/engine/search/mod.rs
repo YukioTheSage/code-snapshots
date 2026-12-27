@@ -15,13 +15,13 @@ mod segment;
 mod vectors;
 mod words;
 
-pub use files::language;
+pub use files::{language, may_hold_secrets};
 pub use index::Added;
 
 use super::{Hash, Snapshot, Store};
 use crate::util::hex;
 use anyhow::{Context, Result};
-use files::{FileState, is_language, list_states, may_hold_secrets};
+use files::{FileState, is_language, list_states};
 use hashbrown::{HashMap, HashSet};
 use index::Index;
 use question::Question;

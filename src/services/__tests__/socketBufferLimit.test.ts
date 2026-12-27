@@ -31,3 +31,36 @@ describe('server message buffer limit', () => {
     service.dispose();
   });
 });
+
+describe('events for clients', () => {
+  it('reach only the ones that have shown the key', async () => {
+    (vscode.workspace as any).workspaceFolders = [];
+    const service = new CliConnectorService(
+      {} as never,
+      {
+        extension: { packageJSON: { version: '0.9.5' } },
+        subscriptions: [],
+      } as never,
+      undefined,
+      null,
+    );
+    const known = { write: jest.fn() };
+    const stranger = { write: jest.fn() };
+    (service as any).connections = new Set([known, stranger]);
+    const token = (service as any).authToken;
+    await (service as any).handleSocketData(
+      known,
+      Buffer.from(
+        `${JSON.stringify({ method: 'authenticate', data: { token } })}\n`,
+      ),
+    );
+    known.write.mockClear();
+
+    service.broadcastEvent({ type: 'log', data: 'private' });
+
+    expect(known.write).toHaveBeenCalledTimes(1);
+    expect(stranger.write).not.toHaveBeenCalled();
+    (service as any).connections.clear();
+    service.dispose();
+  });
+});

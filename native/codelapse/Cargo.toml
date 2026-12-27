@@ -21,17 +21,23 @@ compact_str = "0.9"
 crc32fast = "1.5"
 getrandom = "0.4"
 hashbrown = "0.17"
+# Reads what comes to the server of a link.
+httparse = "1.10"
 libdeflater = "1.27"
 memchr = "2.8"
 rayon = "1.12"
 # Used for SHA-256 only. On processors without instructions for it, this takes
 # about half the time of sha2.
 ring = "0.17"
+# Only for https:// in links. It gets its ciphers from ring, which is here anyway.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 serde = { version = "1", features = ["derive"] }
 # Settings are written back with their keys in the same order and their numbers
 # spelled the same way.
 serde_json = { version = "1", features = ["arbitrary_precision", "preserve_order"] }
 sha1 = "0.11"
+# Talks to the server of a link.
+ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
 xxhash-rust = { version = "0.8", features = ["xxh3"] }
 
 [target.'cfg(unix)'.dependencies]
@@ -44,6 +50,7 @@ windows-sys = { version = "0.61", features = [
   "Win32_Security",
   "Win32_Storage_FileSystem",
   "Win32_System_IO",
+  "Win32_System_Ioctl",
   "Win32_System_Pipes",
 ] }
 

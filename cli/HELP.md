@@ -11,6 +11,7 @@ Usage: codelapse <command> [options]
 Commands:
   status                               Show the workspace and its snapshots
   why <file:line>                      Say which agent wrote a line, and what the user asked for
+  setup [command]                      Save a command that runs in each new worktree and copy, such as "npm install"
   api [method]                         Call one method of the API with JSON
   batch <file>                         Run a list of API calls from a JSON file
   serve                                Answer API calls on standard input, one JSON object a line
@@ -24,6 +25,7 @@ Groups, each with its own --help:
   worktree, wt                         Git worktrees that are ready at once
   copy                                 Copies of the project in which agents work at the same time, merged when done
   agent                                Steps of AI agents: save each one, and undo one alone
+  link                                 Let agents on several computers know of each other's work
   rules, r                             Rules for automatic snapshots
   config, cfg                          Settings
   workspace, ws                        The workspace and what is open in the editor
@@ -58,6 +60,18 @@ Show the workspace and its snapshots
 Usage: codelapse why <file:line>
 
 Say which agent wrote a line, and what the user asked for
+```
+
+## setup
+
+```text
+Usage: codelapse setup [command]
+
+Save a command that runs in each new worktree and copy, such as "npm install"
+
+Options:
+  --off                      Run nothing from now on
+  --run                      Run it now, in the folder you are in
 ```
 
 ## api
@@ -513,7 +527,9 @@ Make a git worktree, on a new branch unless the branch exists
 Options:
   --from <commit>            Where a new branch starts (default: here)
   -d, --detach               Use no branch
-  -i, --include <paths>      Also copy these, which git does not track, such as node_modules
+  -i, --include <paths>      Also copy these, which git does not track, such as .env
+  --no-packages              Do not copy the installed packages
+  --no-setup                 Do not run the setup command
 ```
 
 ### worktree list
@@ -521,7 +537,10 @@ Options:
 ```text
 Usage: codelapse worktree list
 
-List the worktrees
+List the worktrees, and removed ones that can come back
+
+Options:
+  -d, --details              Also show the size, ignored files and, for a worktree, whether its work is merged
 ```
 
 ### worktree remove
@@ -529,10 +548,30 @@ List the worktrees
 ```text
 Usage: codelapse worktree remove <path>
 
-Remove a worktree, but not its branch
+Remove a worktree, but not its branch. What exists only there is kept for 30 days
 
 Options:
-  -f, --force                Also when work in it would be lost
+  -f, --force                Also with work that is not committed, which is kept too
+  --no-backup                Delete it for good, also what exists only there
+```
+
+### worktree restore
+
+```text
+Usage: codelapse worktree restore [path]
+
+Bring a removed worktree back (default: the last one)
+
+Options:
+  --path <folder>            Where to put it (default: where it was)
+```
+
+### worktree forget
+
+```text
+Usage: codelapse worktree forget <path>
+
+Delete for good what was kept of a removed worktree
 ```
 
 ### worktree prepare
@@ -544,7 +583,8 @@ Keep worktrees ready, so that the next ones take no time
 
 Options:
   -c, --count <number>       How many; 0 stops it (default 1)
-  -i, --include <paths>      Also copy these, which git does not track, such as node_modules
+  -i, --include <paths>      Also copy these, which git does not track, such as .env
+  --no-packages              Do not copy the installed packages
 ```
 
 ### worktree tidy
@@ -567,7 +607,9 @@ Make a copy of the project, in which an agent can work alone
 Options:
   --from <snapshot>          Begin with this snapshot (default: the files as they are now)
   --path <folder>            Where to put it (default: <project>-copies/<name>, next to the project)
-  -i, --include <paths>      Also copy these, which snapshots leave out, such as node_modules
+  -i, --include <paths>      Also copy these, which snapshots leave out, such as .env
+  --no-packages              Do not copy the installed packages
+  --no-setup                 Do not run the setup command
 ```
 
 ### copy list
@@ -576,6 +618,9 @@ Options:
 Usage: codelapse copy list
 
 List the copies, what was done in each, and which files several of them changed
+
+Options:
+  -d, --details              Also show the size, ignored files and, for a worktree, whether its work is merged
 ```
 
 ### copy compare
@@ -640,10 +685,31 @@ Options:
 ```text
 Usage: codelapse copy remove <name>
 
-Delete a copy, unless it has work that is not in the project
+Remove a copy, unless it has work that is not in the project. What exists only there is kept for 30 days
 
 Options:
-  -f, --force                Also when work in it would be lost
+  -f, --force                Also with work that is not in the project, which is kept too
+  --no-backup                Delete it for good, also what exists only there
+```
+
+### copy restore
+
+```text
+Usage: codelapse copy restore [name]
+
+Bring a removed copy back (default: the last one)
+
+Options:
+  --as <name>                Give it another name
+  --path <folder>            Where to put it (default: where it was)
+```
+
+### copy forget
+
+```text
+Usage: codelapse copy forget <name>
+
+Delete for good what was kept of a removed copy
 ```
 
 ### copy prepare
@@ -655,7 +721,8 @@ Keep copies ready, so that the next ones take almost no time
 
 Options:
   -c, --count <number>       How many; 0 stops it (default 1)
-  -i, --include <paths>      Also copy these, which snapshots leave out, such as node_modules
+  -i, --include <paths>      Also copy these, which snapshots leave out, such as .env
+  --no-packages              Do not copy the installed packages
 ```
 
 ### copy tidy
@@ -736,6 +803,101 @@ Delete a saved request by its ID, or "all" of them, and keep the snapshots
 Usage: codelapse agent hook <agent>
 
 What the hooks run. It reads JSON, and tells agents in copies what others change
+```
+
+## link
+
+### link serve
+
+```text
+Usage: codelapse link serve
+
+Run the server that the computers meet on, until it is stopped
+
+Options:
+  --port <number>            Where it listens (default 7420)
+  --bind <address>           Listen only on this address of the computer (default 0.0.0.0)
+  --data <folder>            Where it keeps what is encrypted
+  --address <url>            How others reach it, if it is behind a proxy, such as https://link.example.com
+  --max-mb <number>          Room for each linked project (default 1000)
+```
+
+### link create
+
+```text
+Usage: codelapse link create <server>
+
+Link this project, with the address that "link serve" shows
+
+Options:
+  --name <name>              What the others call this computer (default: its own name)
+  --no-requests              Do not send what you ask your agents for, only the files they change
+```
+
+### link join
+
+```text
+Usage: codelapse link join <code>
+
+Link this project with one on another computer, with the code from there
+
+Options:
+  --name <name>              What the others call this computer (default: its own name)
+  --no-requests              Do not send what you ask your agents for, only the files they change
+```
+
+### link code
+
+```text
+Usage: codelapse link code
+
+Show the code again that another computer needs to join
+```
+
+### link status
+
+```text
+Usage: codelapse link status
+
+Show the other computers, what they changed, and whether the link works
+```
+
+### link take
+
+```text
+Usage: codelapse link take [computer]
+
+Bring what was done on another computer so far into this project
+
+Options:
+  --dry-run                  Only show what would change
+```
+
+### link sync
+
+```text
+Usage: codelapse link sync
+
+Send and get what is new now, without the program in the background
+```
+
+### link run
+
+```text
+Usage: codelapse link run
+
+Keep the link up to date until this is stopped (agents start it by themselves)
+
+Options:
+  --idle                     Stop after two hours in which nothing changed
+```
+
+### link leave
+
+```text
+Usage: codelapse link leave
+
+End the link on this computer, and delete what it sent from the server
 ```
 
 ## rules

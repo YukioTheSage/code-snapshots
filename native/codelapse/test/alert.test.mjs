@@ -6,6 +6,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { test } from 'node:test';
 import { workspace } from './engine.mjs';
+import { Listener as Agent } from './agent.mjs';
 
 const at = (w, dir) =>
   Object.assign(Object.create(Object.getPrototypeOf(w)), w, { dir });
@@ -38,84 +39,6 @@ function project(t) {
 }
 
 const check = (name, body) => test(name, (t) => body(project(t), t));
-
-/** Plays the part of an agent's program, which does as the hooks say. */
-class Agent {
-  constructor(w, name = 'claude', session = `s-${w.dir}`) {
-    Object.assign(this, { w, name, session, count: 0 });
-  }
-
-  tell(event, fields = {}) {
-    const [file, ...first] = this.w.engine.command;
-    const result = spawnSync(file, [...first, 'agent', 'hook', this.name], {
-      ...this.w.options({}),
-      input: JSON.stringify({
-        session_id: this.session,
-        cwd: this.w.dir,
-        hook_event_name: event,
-        prompt_id: 'p',
-        ...fields,
-      }),
-    });
-    assert.equal(result.status, 0);
-    assert.equal(result.stderr, '');
-    if (!result.stdout) return {};
-    const answer = JSON.parse(result.stdout);
-    assert.equal(answer.systemMessage, undefined, answer.systemMessage);
-    assert.equal(answer.hookSpecificOutput.hookEventName, event);
-    return answer.hookSpecificOutput;
-  }
-
-  asked(prompt) {
-    assert.deepEqual(this.tell('UserPromptSubmit', { prompt }), {});
-    return this;
-  }
-
-  /** One use of a tool. Returns what the agent hears, and whether the tool did not run. */
-  use(tool, input, body = () => {}) {
-    const fields = {
-      tool_name: tool,
-      tool_input: input,
-      tool_use_id: `${this.session}-${++this.count}`,
-    };
-    const { permissionDecision, permissionDecisionReason } = this.tell('PreToolUse', fields);
-    if (permissionDecision === 'deny') {
-      return { held: permissionDecisionReason };
-    }
-    assert.equal(permissionDecision, undefined);
-    body();
-    return { note: this.tell('PostToolUse', fields).additionalContext };
-  }
-
-  read(file) {
-    return this.use('Read', { file_path: this.w.path(file) });
-  }
-
-  edit(file, old, text) {
-    const input = { file_path: this.w.path(file), old_string: old, new_string: text };
-    return this.use('Edit', input, () =>
-      this.w.write(file, this.w.read(file).replace(old, () => text)),
-    );
-  }
-
-  create(file, content) {
-    const input = { file_path: this.w.path(file), content };
-    return this.use('Write', input, () => this.w.write(file, content));
-  }
-
-  run(command, body) {
-    return this.use('Bash', { command }, body);
-  }
-
-  take(...name) {
-    let out;
-    const { note } = this.run('codelapse copy take', () => {
-      out = this.w.ok('copy', 'take', ...name);
-    });
-    assert.equal(note, undefined);
-    return out;
-  }
-}
 
 /** Two copies with an agent in each. */
 function two(w, name) {

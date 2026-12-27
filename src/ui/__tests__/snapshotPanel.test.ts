@@ -135,6 +135,30 @@ describe('the panel in the sidebar', () => {
     expect(last('taken')?.saved).toBe(true);
   });
 
+  it('says that a snapshot is done also when it was hidden meanwhile', async () => {
+    const { told, open, say, setVisible } = harness([]);
+    open();
+    await say({ type: 'ready' });
+    await setVisible(false);
+    await say({ type: 'take', text: '', isFavorite: false });
+    const taken = () => told.filter(({ type }) => type === 'taken');
+    expect(taken()).toEqual([]);
+    await setVisible(true);
+    expect(taken()).toEqual([{ type: 'taken', saved: true }]);
+    await setVisible(false);
+    await setVisible(true);
+    expect(taken()).toHaveLength(1);
+  });
+
+  it('opens a copy also when the page was not there yet', async () => {
+    const { panel, open, say, last } = harness([]);
+    open();
+    await panel.revealCopy('agent-1');
+    expect(last('revealCopy')).toBeUndefined();
+    await say({ type: 'ready' });
+    expect(last('revealCopy')?.name).toBe('agent-1');
+  });
+
   it('shows the parts of the filter that have no button of their own', async () => {
     const { list, open, say, last } = harness([{ id: 'a', timestamp: 1 }]);
     open();
