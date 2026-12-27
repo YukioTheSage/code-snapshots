@@ -440,6 +440,135 @@ test('a server behind a proxy with a certificate of its own', async (t) => {
   assert.deepEqual(changed(bob), ['a.txt']);
 });
 
+/**
+ * Stands between the computers and the server, and can change what is said. Whoever goes
+ * through it must not be waited for with `ok`, as it runs in this program.
+ */
+async function between(t, server, change = (answer) => answer) {
+  const asked = [];
+  const proxy = http.createServer((request, response) => {
+    const { method, url: place, headers } = request;
+    asked.push(`${method} ${place.split('?')[0]}`);
+    const to = http.request({ port: server.port, host: '127.0.0.1', method, path: place, headers });
+    to.on('response', async (answer) => {
+      const parts = [];
+      for await (const part of answer) parts.push(part);
+      let data = Buffer.concat(parts);
+      if (place.startsWith('/v1/states') && answer.statusCode === 200) {
+        data = Buffer.from(JSON.stringify(change(JSON.parse(data))));
+      }
+      response.writeHead(answer.statusCode, { ...answer.headers, 'content-length': data.length });
+      response.end(data);
+    });
+    to.on('error', () => response.destroy());
+    request.pipe(to);
+  });
+  await new Promise((resolve) => proxy.listen(0, '127.0.0.1', resolve));
+  t.after(() => {
+    proxy.closeAllConnections();
+    proxy.close();
+  });
+  const address = server.address.replace(`:${server.port}`, `:${proxy.address().port}`);
+  return { asked, address };
+}
+
+const run = async (w, ...args) => (await w.start(['link', ...args])).out;
+
+async function linkThrough(address, [ann, bob]) {
+  const { code, error } = await run(ann, 'create', address, '--name', 'ann');
+  assert.equal(error, undefined);
+  assert.equal((await run(bob, 'join', code, '--name', 'bob')).error, undefined);
+  for (const w of [ann, bob, ann]) await run(w, 'sync');
+}
+
+function runInBackground(w) {
+  const [file, ...first] = program.command;
+  const options = { ...w.options({}), timeout: undefined, stdio: 'ignore' };
+  const child = spawn(file, [...first, 'link', 'run'], options);
+  w.children.push(child);
+  return child;
+}
+
+test('a server cannot make a computer write somewhere else', async (t) => {
+  const { all, server, outer } = await computers(t, two);
+  let more = [];
+  const { address } = await between(t, server, (answer) => {
+    answer.devices?.push(...more);
+    return answer;
+  });
+  await linkThrough(address, all);
+  const [ann, bob] = all;
+  const names = ['../../../../victim', '../link', '', '.', 'x'.repeat(32), outer.path('victim')];
+  more = names.map((device) => ({ device, number: 1, state: 'AAAA' }));
+  bob.write('a.txt', LINES.replace('line 1', 'bob 1'));
+  bob.create();
+  await run(bob, 'sync');
+  await run(ann, 'sync');
+  assert.ok(!outer.exists('victim'));
+  // Whatever else it says, the rest goes on.
+  assert.deepEqual(changed(ann), ['a.txt']);
+  more = [{ device: 'a'.repeat(32), number: 1, quiet: 2 ** 62, state: 'AAAA' }];
+  await run(ann, 'sync');
+  assert.deepEqual(changed(ann), ['a.txt']);
+});
+
+test('a computer that waits does not ask all the time', async (t) => {
+  const { all, server, outer } = await computers(t, two);
+  const { asked, address } = await between(t, server);
+  await linkThrough(address, all);
+  const [ann, bob] = all;
+  for (let i = 0; i < 3; i += 1) {
+    bob.write('bob.txt', `${i}\n`);
+    bob.create();
+    await run(bob, 'sync');
+  }
+  const states = async (during) => {
+    await sleep(700);
+    asked.length = 0;
+    await during?.();
+    await sleep(3000);
+    return asked.filter((one) => one === 'GET /v1/states').length;
+  };
+  const child = runInBackground(ann);
+  assert.ok((await states()) <= 2, asked.join());
+  // An agent works here. That is no news for this computer.
+  const steps = await states(() => {
+    for (let i = 0; i < 3; i += 1) {
+      new Listener(ann).edit('a.txt', `line ${i}\n`, `ann ${i}\n`);
+    }
+  });
+  assert.ok(steps <= 2, asked.join());
+
+  // The server forgets the state of bob, who is not there to send it again.
+  const { device } = JSON.parse(fs.readFileSync(findSettings(outer, 'bob')));
+  server.child.kill('SIGKILL');
+  await new Promise((resolve) => server.child.once('exit', resolve));
+  const rooms = outer.path('server/rooms');
+  const folder = path.join(rooms, fs.readdirSync(rooms)[0], 'states');
+  const record = path.join(folder, `${device}.json`);
+  const old = JSON.parse(fs.readFileSync(record));
+  assert.ok(old.number > 2);
+  fs.renameSync(path.join(folder, `${device}-${old.number}`), path.join(folder, `${device}-1`));
+  fs.writeFileSync(record, JSON.stringify({ ...old, number: 1 }));
+  const again = await serve(at(ann, outer.dir, {}), ['--port', server.port]);
+  await sleep(2500);
+  assert.ok((await states()) <= 2, asked.join());
+
+  // Without the server there is no hurry either, also if there is something to send.
+  again.child.kill('SIGKILL');
+  new Listener(ann).edit('a.txt', 'line 7\n', 'ann 7\n');
+  await sleep(4000);
+  asked.length = 0;
+  await sleep(6000);
+  assert.ok(asked.filter((one) => one.startsWith('PUT')).length <= 2, asked.join());
+  child.kill('SIGKILL');
+});
+
+const findSettings = (outer, name) => {
+  const links = outer.path(`home-${name}/links`);
+  return path.join(links, fs.readdirSync(links)[0], 'link');
+};
+
 test('a server has only so much room', async (t) => {
   const outer = workspace(t);
   const server = await serve(outer, ['--port', '0', '--max-mb', '1']);

@@ -1,7 +1,7 @@
 //! What is new in the other folders of a project, seen from one of them: the project
 //! itself and each of its copies. This only looks, and waits for nobody for long.
 
-use super::exchanges::{self, Common, Past};
+use super::exchanges::{self, Common, Had, Past};
 use super::{ConfigOf, Copy, CopyOf, LIST, List, load, load_from};
 use crate::diff::{as_text, likeness};
 use crate::engine::compare::{Differing, differing_across};
@@ -244,8 +244,8 @@ impl Look<'_> {
             let mut before = self.content(before.as_ref());
             if matches!(before, Content::Text(_)) {
                 before = match common.version(path) {
-                    Some((_, data)) => Content::of(Some(data)),
-                    None => before,
+                    Had::File(_, data) => Content::of(Some(data)),
+                    _ => before,
                 };
             }
             if before == after && before != Content::Unread {

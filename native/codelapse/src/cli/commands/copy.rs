@@ -31,7 +31,7 @@ use std::collections::BTreeMap;
 const INCLUDE: Opt = Opt::value(
     "include",
     "paths",
-    "Also copy these, which snapshots leave out, such as node_modules",
+    "Also copy these, which snapshots leave out, such as .env",
 )
 .short("i");
 const DRY_RUN: Opt = Opt::flag("dry-run", "Only show what would change");

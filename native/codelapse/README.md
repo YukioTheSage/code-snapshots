@@ -58,6 +58,7 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `agent.test.mjs`        | Steps of AI agents, their hooks, and undoing one step             |
 | `copy.test.mjs`         | Copies of a project, and bringing changes together                |
 | `spare.test.mjs`        | Copies made in advance, against others, also when stopped midway  |
+| `mixed.test.mjs`        | Copies that take, merge, go and come back, in random histories     |
 | `reasons.test.mjs`      | Requests that come with merges of copies, and helpers in copies   |
 | `why.test.mjs`          | Saved requests, and who wrote a line, in random histories         |
 | `link.test.mjs`         | Linked computers, each a folder here, with a real server, in random histories too |
@@ -245,7 +246,10 @@ it, and which of them were undone since. From this comes the version of a file t
 have in common, also when work went around through a third one. If several entries
 count, their versions are put together. An entry that is part of a later one does not count: its
 version can hold what was taken back since, and a merge would then take the wrong side
-without a conflict.
+without a conflict. A merge also looks at files that the other folder has as they were before: it
+can have taken back what came here through a third one. If a step that brought work was undone and
+the work went on to others before, less is known. Then a merge can refuse over lines that only one
+side changed, or rarely bring back a file that was deleted.
 
 What agents hear (`engine/copies/others.rs`, `engine/alerts.rs`, `cli/agents/alert.rs`) comes from
 the last snapshot of each other folder, which every step makes. The hook before an edit works out
@@ -286,7 +290,11 @@ versions made in the meantime are noted as they would have been without it. Work
 number. There the content, the times and the last commit that both have are used, but only for what is newer than the last
 known version. `CODELAPSE_HISTORIES=100` and `CODELAPSE_FIRST=1000` make more and other random histories in the tests.
 
-A program in the background (`link/sync.rs`) keeps all of this up to date and writes what is new to a file. The hooks read
+The server is not trusted. What it sends becomes a file name or part of a command only after a check, and a
+server that lost something, or says that it did, is not asked more often for it.
+
+A program in the background (`link/sync.rs`) keeps all of this up to date and writes what is new to a file.
+It looks at the files again only if the project or the notes of the link changed since. The hooks read
 only that, so an agent never waits for the network. They start the program if none runs. Nothing about a link is in the project, as a cloned project could
 otherwise make a computer send its files somewhere. It is in the folder of the user, under the hash of the project's path.
 Text is exchanged with `\n` and gets the line ends that the file has here.

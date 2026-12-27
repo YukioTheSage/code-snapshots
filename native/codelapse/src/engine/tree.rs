@@ -8,9 +8,10 @@ use crate::path::{is_git_name, is_valid_name, join};
 use crate::util::{hex, start_threads};
 use anyhow::{Context, Result};
 use compact_str::CompactString;
-use hashbrown::HashSet;
+use hashbrown::{HashMap, HashSet};
 use rayon::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
@@ -110,6 +111,71 @@ fn decode(mut data: &[u8]) -> Option<Vec<TreeEntry>> {
     Some(list)
 }
 
+fn position(entries: &[TreeEntry], name: &str) -> Option<usize> {
+    let found = entries.binary_search_by(|entry| entry.name.as_str().cmp(name));
+    found.ok()
+}
+
+/// Goes down from the root to what is at path. look finds a name in a folder.
+fn find_with(
+    root: &Hash,
+    path: &str,
+    mut look: impl FnMut(&Hash, &str) -> Option<TreeEntry>,
+) -> Option<TreeEntry> {
+    let mut found = TreeEntry {
+        name: CompactString::default(),
+        kind: Kind::Dir,
+        hash: *root,
+        size: 0,
+    };
+    for part in path.split('/') {
+        if found.kind != Kind::Dir {
+            return None;
+        }
+        found = look(&found.hash, part)?;
+    }
+    Some(found)
+}
+
+/// Finds files in many listings that are much alike, and reads each folder only once.
+pub struct Finder<'a> {
+    store: &'a Store,
+    /// Nothing for a folder that cannot be read.
+    seen: RefCell<HashMap<Hash, Option<Vec<TreeEntry>>>>,
+    /// How many entries these have together.
+    size: Cell<usize>,
+}
+
+impl<'a> Finder<'a> {
+    pub fn new(store: &'a Store) -> Finder<'a> {
+        Finder {
+            store,
+            seen: RefCell::default(),
+            size: Cell::new(0),
+        }
+    }
+
+    pub fn find_file(&self, root: &Hash, path: &str) -> Option<TreeEntry> {
+        /// About 20 MB.
+        const MOST: usize = 200_000;
+        let mut seen = self.seen.borrow_mut();
+        let found = find_with(root, path, |folder, name| {
+            if self.size.get() > MOST {
+                seen.clear();
+                self.size.set(0);
+            }
+            let entries = seen.entry(*folder).or_insert_with(|| {
+                let entries = self.store.read_tree(folder).ok()?;
+                self.size.set(self.size.get() + entries.len());
+                Some(entries)
+            });
+            let entries = entries.as_ref()?;
+            Some(entries[position(entries, name)?].clone())
+        });
+        found.filter(|entry| entry.kind != Kind::Dir)
+    }
+}
+
 impl Store {
     pub fn read_tree(&self, hash: &Hash) -> Result<Vec<TreeEntry>> {
         decode(&self.objects.get(hash)?)
@@ -119,21 +185,11 @@ impl Store {
     /// The file or folder at path, or nothing if there is none or the way to
     /// it cannot be read.
     pub fn find_entry(&self, root: &Hash, path: &str) -> Option<TreeEntry> {
-        let mut found = TreeEntry {
-            name: CompactString::default(),
-            kind: Kind::Dir,
-            hash: *root,
-            size: 0,
-        };
-        for part in path.split('/') {
-            if found.kind != Kind::Dir {
-                return None;
-            }
-            let mut entries = self.read_tree(&found.hash).ok()?;
-            let i = entries.binary_search_by(|entry| entry.name.as_str().cmp(part));
-            found = entries.swap_remove(i.ok()?);
-        }
-        Some(found)
+        find_with(root, path, |folder, name| {
+            let mut entries = self.read_tree(folder).ok()?;
+            let at = position(&entries, name)?;
+            Some(entries.swap_remove(at))
+        })
     }
 
     /// Like find_entry, for files only.

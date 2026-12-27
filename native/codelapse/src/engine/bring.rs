@@ -6,7 +6,7 @@
 use super::absent::{Absences, Reason};
 use super::change::{Files, InTheWay, State};
 use super::compare::differing_across;
-use super::copies::exchanges::Common;
+use super::copies::exchanges::{Common, Had};
 use super::tree::FileMap;
 use super::{Hash, Kind, Snapshot, Store, TreeEntry};
 use crate::diff::{BOTH_END, BOTH_START, as_text, likeness, merge, merge_with_both, take_side};
@@ -193,6 +193,25 @@ pub fn plan<'a>(wish: &Wish<'a>) -> Result<Plan<'a>> {
         old.extend(before.map(|before| (path.clone(), before)));
         new.extend(after.map(|after| (path.clone(), after)));
         paths.push(path);
+    }
+    // Here it can be as it came through a third folder, and there as it was before.
+    let mut others = wish.common.other_than(wish.base)?;
+    if !others.is_empty() {
+        paths.iter().for_each(|path| _ = others.remove(path));
+        for (path, before, _) in differing_across(wish.to, Some(wish.from), wish.base, wish.files)?
+        {
+            if !others.contains(&path)
+                || before.is_none() && absences.reason(&path)? != Reason::Gone
+            {
+                continue;
+            }
+            if let Some(file) = before {
+                old.insert(path.clone(), file.clone());
+                new.insert(path.clone(), file);
+            }
+            paths.push(path);
+        }
+        paths.sort_unstable();
     }
 
     let mut plan = Plan {
@@ -460,13 +479,15 @@ impl Plan<'_> {
         new: Option<&TreeEntry>,
         now: State,
     ) -> Result<Together> {
-        let more = self.common.version(was);
-        let more = more.filter(|(more, _)| !super::change::is_same(Some(more), old));
-        let Some((more, data)) = more else {
-            return self.put_together(path, old, new, now);
+        let more = match self.common.version(was) {
+            Had::File(more, data) if !super::change::is_same(Some(&more), old) => {
+                self.files.make(data);
+                Some(more)
+            }
+            Had::Deleted if old.is_some() => None,
+            _ => return self.put_together(path, old, new, now),
         };
-        self.files.make(data);
-        let better = self.put_together(path, Some(&more), new, now.clone())?;
+        let better = self.put_together(path, more.as_ref(), new, now.clone())?;
         if matches!(better, Together::Is(_)) {
             return Ok(better);
         }

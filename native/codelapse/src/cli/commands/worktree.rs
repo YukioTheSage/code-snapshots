@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 const INCLUDE: Opt = Opt::value(
     "include",
     "paths",
-    "Also copy these, which git does not track, such as node_modules",
+    "Also copy these, which git does not track, such as .env",
 )
 .short("i");
 /// The same for copies.

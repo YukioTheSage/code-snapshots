@@ -5,6 +5,7 @@ use super::common::{Difference, Peer, commits_of, differing, find_bases};
 use super::crypt::Keys;
 use super::log::Own;
 use super::news::{self, News};
+use super::server::is_device;
 use super::state::{Item, LARGEST, State, Version, decode, key};
 use super::wire::{Client, Put};
 use super::{Link, patient};
@@ -17,8 +18,8 @@ use crate::path::join;
 use crate::util::{hex, now_ms};
 use anyhow::{Context, Result, anyhow, bail};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 const SENT: &str = "sent";
@@ -31,6 +32,8 @@ const LONGEST_LIST: usize = 256 * 1024 * 1024;
 /// The versions of so many files are sent even if all have the same. Another computer may
 /// change one of them next, and then it does not have to wait for them.
 const ALWAYS_TOLD: usize = 100;
+/// In seconds. More says nothing else, and the server can say anything.
+const LONG_AGO: i64 = 10 * 365 * 24 * 60 * 60;
 const LOCK_PATIENCE: Duration = Duration::from_secs(20);
 
 /// What this computer told the server last.
@@ -61,6 +64,11 @@ pub struct Worker {
     client: Client,
     /// Held while something is sent.
     sending: Mutex<()>,
+    /// The numbers of the states that the server has, if it has said so. They can be older
+    /// than what is known here, if it lost something.
+    there: Mutex<HashMap<String, u64>>,
+    /// The last look, and what it went by, if nothing was missing.
+    seen: Mutex<Option<(String, Arc<Look>)>>,
 }
 
 /// How this folder stands to the others.
@@ -81,6 +89,8 @@ impl Worker {
             config: patient(config, LOCK_PATIENCE),
             link,
             sending: Mutex::default(),
+            there: Mutex::default(),
+            seen: Mutex::default(),
         })
     }
 
@@ -101,9 +111,23 @@ impl Worker {
         self.look().map(drop)
     }
 
-    fn look(&self) -> Result<Look> {
+    /// Looks only if something changed since the last time. With many files that is most
+    /// of the work.
+    fn look_if_new(&self) -> Result<Arc<Look>> {
+        let seen = lock(&self.seen).clone();
+        match seen {
+            Some((print, look)) if print == self.print_of_project() + &self.print_of_notes() => {
+                Ok(look)
+            }
+            _ => self.look(),
+        }
+    }
+
+    fn look(&self) -> Result<Arc<Look>> {
         let link = &self.link;
         let _held = link.hold(LOCK_PATIENCE)?;
+        // Whatever comes after this is seen the next time.
+        let print = self.print_of_project();
         let ahead = self.link.ahead();
         let commits = commits_of(&link.settings.project);
         let peers = load_peers(link);
@@ -210,26 +234,27 @@ impl Worker {
         let names: HashSet<String> = keeps.iter().map(|hash| hex(hash)).collect();
         link.keep_blobs(|name| names.contains(name));
         let is_open = !still_open(link).is_empty();
-        Ok(Look {
+        let look = Arc::new(Look {
             listing: state.listing().context("There is no list of files")?,
             state: (!is_open).then_some(state),
             wants,
-        })
+        });
+        let is_whole = look.state.is_some() && look.wants.is_empty();
+        // Nobody else can have changed the notes, as the link is held.
+        *lock(&self.seen) = is_whole.then(|| (print + &self.print_of_notes(), look.clone()));
+        Ok(look)
     }
 
     // ---- Sending ----
 
     /// Tells the server what is new here, if anything is.
     pub fn send(&self) -> Result<()> {
-        let _sending = self
-            .sending
-            .lock()
-            .unwrap_or_else(|broken| broken.into_inner());
-        let look = self.look()?;
-        let Some(state) = look.state else {
+        let _sending = lock(&self.sending);
+        let look = self.look_if_new()?;
+        let Some(state) = &look.state else {
             return Ok(());
         };
-        let data = serde_json::to_vec(&state)?;
+        let data = serde_json::to_vec(state)?;
         let print = hex(&sha256(&data));
         let link = &self.link;
         let sent: Sent = link.read(SENT).unwrap_or_default();
@@ -237,7 +262,7 @@ impl Worker {
             return Ok(());
         }
         let needs = state.needs();
-        let mut number = sent.number + 1;
+        let mut number = sent.number.saturating_add(1);
         for _ in 0..5 {
             let about = about(&link.settings.device, number);
             let sealed = self.keys.seal(&about, &data);
@@ -247,6 +272,7 @@ impl Worker {
                         // It was left meanwhile.
                         return Ok(());
                     }
+                    lock(&self.there).insert(link.settings.device.clone(), number);
                     return link.note(
                         SENT,
                         &Sent {
@@ -256,7 +282,7 @@ impl Worker {
                         },
                     );
                 }
-                Put::Old(there) => number = there.max(number) + 1,
+                Put::Old(there) => number = there.max(number).saturating_add(1),
                 Put::Lacks(lacks) => {
                     for hash in lacks {
                         let Some(content) = link.blob(&hash) else {
@@ -273,6 +299,7 @@ impl Worker {
 
     /// Everything is sent again the next time.
     fn forget_print(&self) -> Result<()> {
+        *lock(&self.seen) = None;
         let sent: Sent = self.link.read(SENT).unwrap_or_default();
         let sent = Sent {
             print: String::new(),
@@ -295,19 +322,35 @@ impl Worker {
         if sent.number > 0 {
             numbers.push((link.settings.device.clone(), sent.number));
         }
+        // It would answer at once, again and again, to whoever knows more than it does.
+        let there = lock(&self.there).clone();
+        if !there.is_empty() {
+            numbers.retain_mut(|(device, number)| {
+                let last = there.get(device);
+                *number = last.map_or(*number, |last| (*number).min(*last));
+                last.is_some()
+            });
+        }
         let asked = Instant::now();
         let answer = self.client.states(&self.keys, &numbers, wait)?;
         let mut gone: HashSet<&String> = known.iter().map(|(device, _)| device).collect();
         let mut seen = news::Seen::new();
         let mut is_known_there = false;
         for found in &answer.devices {
+            if !is_device(&found.device) {
+                // A file gets this name, and the server could lead it anywhere.
+                continue;
+            }
             if found.device == link.settings.device {
                 is_known_there = found.number >= sent.number;
                 continue;
             }
             gone.remove(&found.device);
             if let Some(quiet) = found.quiet {
-                seen.insert(found.device.clone(), now_ms() - quiet * 1000);
+                seen.insert(
+                    found.device.clone(),
+                    now_ms() - quiet.clamp(0, LONG_AGO) * 1000,
+                );
             }
             let had = known.iter().find(|(device, _)| *device == found.device);
             let had = had.map_or(0, |(_, known)| known.number);
@@ -319,6 +362,11 @@ impl Worker {
                 self.take_in(&found.device, found.number, &sealed)?;
             }
         }
+        *lock(&self.there) = answer
+            .devices
+            .iter()
+            .map(|found| (found.device.clone(), found.number))
+            .collect();
         if !link.is_there() {
             return Ok(());
         }
@@ -340,12 +388,12 @@ impl Worker {
             self.forget_print()?;
         }
         for _ in 0..3 {
-            let wants = self.look()?.wants;
+            let look = self.look()?;
             let mut has_new = false;
-            for hash in wants {
-                if let Some(data) = self.client.blob(&self.keys, &hash, LARGEST as usize)? {
+            for hash in &look.wants {
+                if let Some(data) = self.client.blob(&self.keys, hash, LARGEST as usize)? {
                     let _held = link.hold(LOCK_PATIENCE)?;
-                    link.put_blob(&hash, &data)?;
+                    link.put_blob(hash, &data)?;
                     has_new = true;
                 }
             }
@@ -396,6 +444,8 @@ impl Worker {
     pub fn run(self, only_while_used: bool) -> Result<()> {
         const PAUSE: Duration = Duration::from_millis(300);
         const UNUSED: Duration = Duration::from_secs(2 * 60 * 60);
+        const FIRST_REST: Duration = Duration::from_secs(1);
+        const LONGEST_REST: Duration = Duration::from_secs(60);
         let Some(_running) = self.link.start_running()? else {
             bail!("It runs already");
         };
@@ -403,22 +453,32 @@ impl Worker {
         let listener = worker.clone();
         // It is most of the time waiting for the server, and ends with the program.
         std::thread::spawn(move || listener.listen());
-        let mut before = worker.print_of_project();
+        let mut before = worker.print();
         let mut last_used = Instant::now();
+        let mut is_due = false;
+        // After a failure. The other thread sends too, as soon as the server is back.
+        let mut rest = FIRST_REST;
+        let mut rests_until = Instant::now();
         loop {
             std::thread::sleep(PAUSE);
             if !worker.link.is_there() || only_while_used && last_used.elapsed() > UNUSED {
                 return Ok(());
             }
-            let now = worker.print_of_project();
+            let now = worker.print();
             if now != before {
                 last_used = Instant::now();
-                match worker.send() {
-                    Ok(()) => before = now,
-                    Err(err) => {
-                        worker.link.note_contact(&Err(err));
-                        std::thread::sleep(PAUSE * 5);
-                    }
+                before = now;
+                is_due = true;
+            }
+            if !is_due || Instant::now() < rests_until {
+                continue;
+            }
+            match worker.send() {
+                Ok(()) => (is_due, rest) = (false, FIRST_REST),
+                Err(err) => {
+                    worker.link.note_contact(&Err(err));
+                    rests_until = Instant::now() + rest;
+                    rest = (rest * 2).min(LONGEST_REST);
                 }
             }
         }
@@ -450,27 +510,45 @@ impl Worker {
     }
 
     /// Changes whenever there may be something to send.
+    fn print(&self) -> String {
+        self.print_of_project() + &print_of(vec![self.link.path("log")])
+    }
+
     fn print_of_project(&self) -> String {
         let project = &self.link.settings.project;
         let store = join(&join(project, &self.config.location), "store");
-        let mut print = read_head(project).1;
-        for path in [
-            join(&store, "current"),
-            join(&store, "agents"),
-            self.link.path("log"),
-        ] {
-            let stat = fs::lstat(&path).unwrap_or_default();
-            print += &format!(" {} {} {}", stat.mtime, stat.size, stat.inode);
-        }
-        print
+        read_head(project).1 + &print_of(vec![join(&store, "current"), join(&store, "agents")])
+    }
+
+    /// The same for what is noted of the link, also by a look itself.
+    fn print_of_notes(&self) -> String {
+        let peers = fs::list(&self.link.path("peers")).unwrap_or_default();
+        let peers = peers.into_iter().filter_map(|entry| entry.name.ok());
+        let mut names: Vec<_> = peers.map(|name| format!("peers/{name}")).collect();
+        names.sort_unstable();
+        names.extend(["log".into(), OPEN.into()]);
+        print_of(names.iter().map(|name| self.link.path(name)).collect())
     }
 
     /// Tells the server that this computer has left.
     pub fn leave(&self) -> Result<()> {
         let sent: Sent = self.link.read(SENT).unwrap_or_default();
         // Something may be on its way still.
-        self.client.leave(&self.keys, sent.number + 1000)
+        self.client
+            .leave(&self.keys, sent.number.saturating_add(1000))
     }
+}
+
+fn print_of(files: Vec<String>) -> String {
+    let print = files.into_iter().map(|path| {
+        let stat = fs::lstat(&path).unwrap_or_default();
+        format!(" {} {} {}", stat.mtime, stat.size, stat.inode)
+    });
+    print.collect()
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|broken| broken.into_inner())
 }
 
 /// The last version by each computer, without those that nobody ever had like this.
@@ -494,6 +572,9 @@ fn load_known(link: &Link) -> Vec<(String, Known)> {
         .into_iter();
     let known = there.filter_map(|entry| {
         let device = entry.name.ok()?.to_string();
+        if !is_device(&device) {
+            return None;
+        }
         let known = link.read(&format!("peers/{device}"))?;
         Some((device, known))
     });

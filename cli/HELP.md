@@ -527,7 +527,7 @@ Make a git worktree, on a new branch unless the branch exists
 Options:
   --from <commit>            Where a new branch starts (default: here)
   -d, --detach               Use no branch
-  -i, --include <paths>      Also copy these, which git does not track, such as node_modules
+  -i, --include <paths>      Also copy these, which git does not track, such as .env
   --no-packages              Do not copy the installed packages
   --no-setup                 Do not run the setup command
 ```
@@ -583,7 +583,7 @@ Keep worktrees ready, so that the next ones take no time
 
 Options:
   -c, --count <number>       How many; 0 stops it (default 1)
-  -i, --include <paths>      Also copy these, which git does not track, such as node_modules
+  -i, --include <paths>      Also copy these, which git does not track, such as .env
   --no-packages              Do not copy the installed packages
 ```
 
@@ -607,7 +607,7 @@ Make a copy of the project, in which an agent can work alone
 Options:
   --from <snapshot>          Begin with this snapshot (default: the files as they are now)
   --path <folder>            Where to put it (default: <project>-copies/<name>, next to the project)
-  -i, --include <paths>      Also copy these, which snapshots leave out, such as node_modules
+  -i, --include <paths>      Also copy these, which snapshots leave out, such as .env
   --no-packages              Do not copy the installed packages
   --no-setup                 Do not run the setup command
 ```
@@ -721,7 +721,7 @@ Keep copies ready, so that the next ones take almost no time
 
 Options:
   -c, --count <number>       How many; 0 stops it (default 1)
-  -i, --include <paths>      Also copy these, which snapshots leave out, such as node_modules
+  -i, --include <paths>      Also copy these, which snapshots leave out, such as .env
   --no-packages              Do not copy the installed packages
 ```
 

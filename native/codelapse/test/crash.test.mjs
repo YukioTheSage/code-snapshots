@@ -441,8 +441,10 @@ check('an undo of a step stopped at any moment is undone or complete', (w) => {
       assert.equal(w.exists('new'), false);
       verify(w);
       // Back to where it began, for the next moment.
+      // How many moments there are differs from run to run, so one before this can have
+      // come further. Then the last step is what took that back.
       const last = w.ok('agent', 'steps').steps.at(-1);
-      if (last.undoes) {
+      if (last.undoes?.includes(step.id)) {
         w.ok('agent', 'undo', last.id);
       } else {
         // Stopped after the files were done and before the snapshot of that.

@@ -102,6 +102,13 @@ impl Server {
         for name in ["rooms", "tmp"] {
             fs::make_dirs(&join(dir, name)).with_context(|| format!("Cannot write in {dir}"))?;
         }
+        // What was being written when the server was stopped.
+        let tmp = join(dir, "tmp");
+        for entry in fs::list(&tmp).unwrap_or_default() {
+            if let Ok(name) = entry.name {
+                let _ = fs::remove(&join(&tmp, &name));
+            }
+        }
         let path = join(dir, "key");
         let mut key = fs::read_text(&path);
         if key.is_empty() {
@@ -184,6 +191,8 @@ impl Server {
     ) -> std::io::Result<Option<(std::result::Result<Request, Answer>, bool)>> {
         let refuse = |status, why: &str| Ok(Some((Err(told(status, why)), false)));
         let mut chunk = [0; 16 * 1024];
+        // Whoever sends it byte by byte would keep the place of somebody else.
+        let mut began = (!left.is_empty()).then(Instant::now);
         let (request, head, length, expects) = loop {
             let mut headers = [httparse::EMPTY_HEADER; 64];
             let mut parsed = httparse::Request::new(&mut headers);
@@ -220,9 +229,15 @@ impl Server {
                 }
                 Ok(httparse::Status::Partial) => {}
             }
+            if began.is_some_and(|began| began.elapsed() > PATIENCE) {
+                return Err(ErrorKind::TimedOut.into());
+            }
             match stream.read(&mut chunk) {
                 Ok(0) => return Ok(None),
-                Ok(count) => left.extend(&chunk[..count]),
+                Ok(count) => {
+                    began.get_or_insert_with(Instant::now);
+                    left.extend(&chunk[..count]);
+                }
                 Err(err) if err.kind() == ErrorKind::Interrupted => {}
                 Err(err) => return Err(err),
             }
@@ -291,7 +306,7 @@ impl Server {
         if !is_signed(room, message.as_bytes(), request.header("x-codelapse-sign")) {
             return told(403, "The request is not signed by this link");
         }
-        if !is_name(device, 32) {
+        if !is_device(device) {
             return told(400, "The computer has no right name");
         }
         let room = match self.room(room) {
@@ -347,8 +362,11 @@ impl Server {
             bytes += entry.stat.map_or(0, |stat| stat.size as u64);
             if let Some(device) = name.strip_suffix(".json")
                 && let Ok(data) = fs::read(&join(&dir, &format!("states/{name}")))
-                && let Ok(found) = serde_json::from_slice::<Device>(&data)
+                && let Ok(mut found) = serde_json::from_slice::<Device>(&data)
             {
+                // Without its state nobody would get an answer. It is sent again.
+                let state = join(&dir, &format!("states/{device}-{}", found.number));
+                found.is_gone |= !fs::exists(&state);
                 devices.insert(device.to_owned(), found);
             }
         }
@@ -415,10 +433,14 @@ impl Room {
                 .iter()
                 .filter(|(_, one)| !one.is_gone)
                 .collect();
-            let has_news = there.len() != known.len()
-                || there
-                    .iter()
-                    .any(|(name, one)| known.get(&name[..]) != Some(&one.number));
+            // What it sent itself is no news, but it has to know if that is lost.
+            let own = inner.devices.get(device).filter(|own| !own.is_gone);
+            let own = own.map_or(0, |own| own.number);
+            let lost_own = known.get(device).is_some_and(|known| *known > own);
+            let others = || there.iter().filter(|(name, _)| *name != device);
+            let has_news = lost_own
+                || others().count() != known.keys().filter(|name| **name != device).count()
+                || others().any(|(name, one)| known.get(&name[..]) != Some(&one.number));
             let now = Instant::now();
             if !has_news && now < until {
                 let rest = until - now;
@@ -529,21 +551,26 @@ impl Room {
 
     /// Deletes what no state needs, if it is older than this.
     fn tidy(&self, inner: &mut Inner, age: Duration) {
+        // Counted anew, as something can have been written twice or not at all.
+        let sizes = |name: &str| {
+            let files = fs::list(&join(&self.dir, name)).unwrap_or_default();
+            let sizes = files.into_iter().filter_map(|entry| entry.stat.ok());
+            sizes.map(|stat| stat.size as u64).sum::<u64>()
+        };
         inner.tidied = Instant::now();
         let needed: HashSet<&String> = inner.devices.values().flat_map(|one| &one.needs).collect();
         let oldest = now_ms() - age.as_millis() as i64;
-        let mut freed = 0;
         for entry in fs::list(&join(&self.dir, "blobs")).unwrap_or_default() {
             let (Ok(name), Ok(stat)) = (entry.name, entry.stat) else {
                 continue;
             };
             let is_old = age.is_zero() || stat.mtime / 1_000_000 < oldest;
             let name = name.to_string();
-            if is_old && !needed.contains(&name) && fs::remove(&self.blob_path(&name)).is_ok() {
-                freed += stat.size as u64;
+            if is_old && !needed.contains(&name) {
+                let _ = fs::remove(&self.blob_path(&name));
             }
         }
-        inner.bytes = inner.bytes.saturating_sub(freed);
+        inner.bytes = sizes("states") + sizes("blobs");
     }
 
     fn put_blob(&self, server: &Server, name: &str, data: &[u8]) -> Result<Answer> {
@@ -562,7 +589,11 @@ impl Room {
             inner.bytes += data.len() as u64;
         }
         // Others can go on while this is written.
-        server.write(&path, data)?;
+        if let Err(err) = server.write(&path, data) {
+            let mut inner = lock(&self.inner);
+            inner.bytes = inner.bytes.saturating_sub(data.len() as u64);
+            return Err(err);
+        }
         Ok(Answer(200, b"{}".to_vec()))
     }
 
@@ -582,6 +613,11 @@ fn split_needs(body: &[u8]) -> Option<(Vec<String>, &[u8])> {
     let count = u32::from_le_bytes(*count) as usize;
     let (names, state) = rest.split_at_checked(count.checked_mul(32)?)?;
     Some((names.chunks(32).map(hex).collect(), state))
+}
+
+/// Whether a computer can be called this on the server.
+pub fn is_device(name: &str) -> bool {
+    is_name(name, 32)
 }
 
 /// Whether this is so many hexadecimal digits, as files get this name.

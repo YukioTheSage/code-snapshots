@@ -6,8 +6,10 @@
 
 use super::{List, NO_HASH, Point, adopt, as_hex, is_no_hash};
 use crate::diff::{as_text, merge_or_first};
+use crate::engine::compare::differing_across;
 use crate::engine::objects::sha256;
 use crate::engine::snapshot::{Current, Undo};
+use crate::engine::tree::Finder;
 use crate::engine::{Hash, Store, TreeEntry, steps};
 use anyhow::Result;
 use hashbrown::HashMap;
@@ -220,6 +222,20 @@ impl List {
         let number = all.iter().map(|one| one.number).max().unwrap_or(0) + 1;
         let knows: Vec<_> = start.knows.has.into_keys().collect();
         let new = knows.iter().copied().chain([number]);
+        // What went back in one folder goes back in the other only if they had it
+        // together. If that came through a third one, it stays.
+        let is_whole = all.first().is_none_or(|one| one.number == 1);
+        let between = || {
+            all.iter().filter(|one| {
+                let ends = [&one.from, &one.to];
+                ends.contains(&&start.from) && ends.contains(&&start.to)
+            })
+        };
+        let had_both = |lost: &u64| {
+            !is_whole || between().any(|one| one.number == *lost || one.knows.contains(lost))
+        };
+        let lacks = start.knows.lacks.into_iter();
+        let lacks = lacks.filter(|lost| had_both(lost)).collect();
         all.push(Exchange {
             number,
             files,
@@ -229,7 +245,7 @@ impl List {
                 .filter(|one| !start.known.has.contains_key(one))
                 .collect(),
             knows,
-            lacks: start.knows.lacks.into_iter().collect(),
+            lacks,
             from: start.from,
             to: start.to,
             from_at: start.from_at,
@@ -264,10 +280,20 @@ impl List {
             };
             self.note(start, base, copy_at, String::new());
         }
-        if self.copies.is_empty() {
+        // A removed copy can come back.
+        if self.copies.is_empty() && self.removed.is_empty() {
             self.exchanges.clear();
         }
     }
+}
+
+/// What two folders both had of a file.
+pub enum Had {
+    File(TreeEntry, Vec<u8>),
+    /// Both had it at some time, and then both lacked it.
+    Deleted,
+    /// Neither is known.
+    Unclear,
 }
 
 /// The files that two folders both had, from those they had last to older ones.
@@ -278,6 +304,7 @@ pub struct Common<'a> {
     folders: [Current; 2],
     /// The exchanges, and where each folder had their files last.
     all: Vec<(Exchange, [i64; 2])>,
+    finder: Finder<'a>,
 }
 
 impl<'a> Common<'a> {
@@ -288,6 +315,7 @@ impl<'a> Common<'a> {
             to: store,
             folders: Default::default(),
             all: Vec::new(),
+            finder: Finder::new(store),
         }
     }
 
@@ -308,6 +336,7 @@ impl<'a> Common<'a> {
             to,
             folders,
             all: both.collect(),
+            finder: Finder::new(project),
         }
     }
 
@@ -326,25 +355,37 @@ impl<'a> Common<'a> {
     /// forth, each exchange can hold some that the others lack. Both had what is in any
     /// of them, so it does not matter which one counts where they differ in the same
     /// lines. But one that is part of another is old: it can have what was taken back.
-    ///
-    /// Nothing if that is not clear.
-    pub fn version(&self, path: &str) -> Option<(TreeEntry, Vec<u8>)> {
+    pub fn version(&self, path: &str) -> Had {
         /// Work that went back and forth more often is put together less well.
         const DEEPEST: usize = 6;
         let held = self.all.iter().filter(|(_, at)| self.holds(path, at));
         self.version_in(path, &held.map(|(one, _)| one).collect::<Vec<_>>(), DEEPEST)
     }
 
+    /// The files that are not in all exchanges as in this listing, which is in the
+    /// store of the folder that is to be changed or in that of the project. These have
+    /// to be looked at even if one folder has them as listed: it can have taken back
+    /// what the other one got through a third.
+    pub fn other_than(&self, listing: Hash) -> Result<BTreeSet<String>> {
+        let mut found = BTreeSet::new();
+        let mut within: BTreeSet<u64> = BTreeSet::new();
+        for (exchange, _) in &self.all {
+            if within.contains(&exchange.number) {
+                continue;
+            }
+            within.extend(&exchange.knows);
+            let paths = differing_across(self.project, Some(self.to), listing, exchange.files)?;
+            found.extend(paths.into_iter().map(|(path, ..)| path));
+        }
+        Ok(found)
+    }
+
     /// The same for some of the exchanges, the last ones first.
-    fn version_in(
-        &self,
-        path: &str,
-        all: &[&Exchange],
-        depth: usize,
-    ) -> Option<(TreeEntry, Vec<u8>)> {
-        let file_in = |exchange: &Exchange| self.project.find_file(&exchange.files, path);
+    fn version_in(&self, path: &str, all: &[&Exchange], depth: usize) -> Had {
+        let file_in = |exchange: &Exchange| self.finder.find_file(&exchange.files, path);
         let mut within: BTreeSet<u64> = BTreeSet::new();
         let mut found: Option<(TreeEntry, Vec<u8>)> = None;
+        let mut is_deleted = false;
         for exchange in all {
             if within.contains(&exchange.number) {
                 continue;
@@ -354,18 +395,20 @@ impl<'a> Common<'a> {
             let Some(file) = file_in(exchange) else {
                 let mut older = all.iter().filter(|one| others.contains(&one.number));
                 if older.any(|one| file_in(one).is_some()) {
-                    // It was deleted there.
-                    return None;
+                    is_deleted = true;
+                    within.extend(others);
                 }
                 continue;
             };
-            let data = self.project.objects.get(&file.hash).ok()?;
+            let Ok(data) = self.project.objects.get(&file.hash) else {
+                return Had::Unclear;
+            };
             found = Some(match found {
                 None => (file, data),
                 Some((first, had)) if first.hash == file.hash => (first, had),
                 Some((first, had)) => {
                     if !first.kind.is_regular() || !file.kind.is_regular() {
-                        return None;
+                        return Had::Unclear;
                     }
                     let both = all
                         .iter()
@@ -375,11 +418,17 @@ impl<'a> Common<'a> {
                     let base = if depth > 0 {
                         self.version_in(path, &both, depth - 1)
                     } else {
-                        None
+                        Had::Unclear
                     };
-                    let base = base.map(|(_, data)| data).unwrap_or_default();
-                    let text = merge_or_first(as_text(&base)?, as_text(&had)?, as_text(&data)?);
-                    let data = text.into_bytes();
+                    let base = match base {
+                        Had::File(_, data) => data,
+                        _ => Vec::new(),
+                    };
+                    let texts = (as_text(&base), as_text(&had), as_text(&data));
+                    let (Some(base), Some(had), Some(data)) = texts else {
+                        return Had::Unclear;
+                    };
+                    let data = merge_or_first(base, had, data).into_bytes();
                     let (hash, size) = (sha256(&data), data.len() as i64);
                     (
                         TreeEntry {
@@ -393,7 +442,11 @@ impl<'a> Common<'a> {
             });
             within.extend(others);
         }
-        found
+        match found {
+            Some((file, data)) if !is_deleted => Had::File(file, data),
+            None if is_deleted => Had::Deleted,
+            _ => Had::Unclear,
+        }
     }
 
     /// All files as both had them last, as a listing in the store of the folder that is
@@ -412,11 +465,13 @@ impl<'a> Common<'a> {
         let mut files = self.to.flatten(last)?;
         let paths: Vec<_> = files.keys().cloned().collect();
         for path in paths.into_iter().filter(|path| !self.holds(path, at)) {
-            let older = self.version(&path);
-            if let Some((_, data)) = &older {
-                self.to.objects.put(data);
-            }
-            let older = older.map(|(file, _)| file);
+            let older = match self.version(&path) {
+                Had::File(file, data) => {
+                    self.to.objects.put(&data);
+                    Some(file)
+                }
+                _ => None,
+            };
             super::set(&mut files, &path, older);
         }
         Ok(self.to.put_files(&files))

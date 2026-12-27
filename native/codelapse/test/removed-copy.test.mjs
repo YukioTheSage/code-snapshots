@@ -282,3 +282,18 @@ check(
   },
   { skip: windows },
 );
+
+check('work that went from copy to copy is still known after both were removed', (w) => {
+  const text = (line) => `1\n2\n${line}\n4\n5\n`;
+  w.write('shared.txt', text('3'));
+  w.copy('add', 'one');
+  w.copy('add', 'two');
+  put(w, at('one'), 'shared.txt', text('three'));
+  w.copy('take', 'one', '--copy', 'two');
+  put(w, at('two'), 'shared.txt', text('three and more'));
+  for (const name of ['one', 'two']) w.copy('remove', name, '--force');
+  assert.deepEqual(w.copy('list').copies, []);
+  for (const name of ['one', 'two']) w.copy('restore', name);
+  for (const name of ['one', 'two']) w.copy('merge', name);
+  assert.equal(w.read('shared.txt'), text('three and more'));
+});

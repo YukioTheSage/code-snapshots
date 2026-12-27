@@ -37,6 +37,25 @@ function fails(w, pattern, ...args) {
   return out;
 }
 
+check('what its writer took back goes from the project too, whoever brought it', (w) => {
+  const [one, two] = [copy(w, 'one'), copy(w, 'two')];
+  two.write('a.txt', lines({ 2: 'by two', 12: 'also by two' }));
+  two.write('new.txt', 'by two\n');
+  two.remove('b.txt');
+  take(one, 'two');
+  two.write('a.txt', lines({ 12: 'also by two' }));
+  two.remove('new.txt');
+  two.write('b.txt', TWENTY);
+
+  w.ok('copy', 'merge', 'one');
+  assert.deepEqual([w.exists('new.txt'), w.exists('b.txt')], [true, false]);
+  w.write('own.txt', 'by the project\n');
+  w.ok('copy', 'merge', 'two');
+  assert.equal(w.read('a.txt'), lines({ 12: 'also by two' }));
+  assert.deepEqual([w.exists('new.txt'), w.exists('b.txt')], [false, true]);
+  assert.equal(w.read('own.txt'), 'by the project\n');
+});
+
 check('a copy gets all that another one did so far', (w) => {
   const [one, two] = [copy(w, 'one'), copy(w, 'two')];
   two.write('a.txt', lines({ 2: 'by two' }));
