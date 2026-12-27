@@ -31,6 +31,7 @@ Run what fits your change, and say in the pull request what you did not run.
 | `src/` | `npm run check-types`, `npm run lint:budget`, `npm run format:check`, `npx jest --runInBand --forceExit` |
 | `native/codelapse/` | In that folder: `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, then `cargo build --release` and `node --test test/*.test.mjs` |
 | Saving, restoring or cleaning up | Also the crash tests, see [the README](native/codelapse/README.md#test) |
+| `src/proved`, or a loop that uses it | Also the proofs, see [their README](native/codelapse/proofs/README.md) |
 | A command, an option or a help text | `node cli/docs.mjs native/codelapse/target/release/codelapse` |
 | `cli/` | `npm test` in `cli` |
 

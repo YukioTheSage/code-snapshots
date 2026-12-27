@@ -19,6 +19,7 @@ mod json;
 mod link;
 mod packages;
 mod path;
+mod proved;
 mod secrets;
 mod settings;
 mod setup;

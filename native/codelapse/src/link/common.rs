@@ -15,6 +15,7 @@ use crate::diff::{as_text, merge};
 use crate::engine::Kind;
 use crate::engine::objects::sha256;
 use crate::git::{self, git};
+use crate::proved::{Take, take};
 use anyhow::{Context, Result};
 use std::collections::HashSet;
 
@@ -173,11 +174,10 @@ pub fn merge_items(link: &Link, base: Base, a: &Maybe, b: &Maybe) -> Option<Mayb
         return Some(*a);
     }
     let Base::Known(base) = base else { return None };
-    if key(&base) == key(a) {
-        return Some(*b);
-    }
-    if key(&base) == key(b) {
-        return Some(*a);
+    match take(key(a) == key(&base), key(b) == key(&base), false) {
+        Take::Theirs => return Some(*b),
+        Take::Ours => return Some(*a),
+        Take::Neither => {}
     }
     let (base, a, b) = (base?, (*a)?, (*b)?);
     let are_files = [base, a, b].iter().all(|item| item.kind.is_regular());
