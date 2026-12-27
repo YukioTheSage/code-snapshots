@@ -173,6 +173,45 @@ pub(super) struct Start {
     pub known: Known,
 }
 
+impl Start {
+    /// The copies that took this work and brought it on, since the folder that gets it
+    /// had it last from here.
+    pub fn carriers(&self, all: &[Exchange]) -> BTreeSet<String> {
+        let known = || {
+            self.known
+                .has
+                .keys()
+                .filter_map(|number| find(all, *number))
+        };
+        let of_this = || known().filter(|one| one.from == self.from);
+        let direct = of_this().filter(|one| one.to == self.to);
+        let last = direct.map(|one| one.from_at).max().unwrap_or(0);
+        let carried = of_this().filter(|one| one.to != self.to && one.from_at > last);
+        carried.map(|one| one.to.clone()).collect()
+    }
+
+    /// The other copies whose work is part of this and new to the folder that gets it.
+    pub fn others(&self, all: &[Exchange]) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        for number in self.knows.has.keys() {
+            let Some(one) = find(all, *number) else {
+                continue;
+            };
+            let is_copy = one.from != PROJECT && one.from != self.from && one.from != self.to;
+            let mut had = self
+                .known
+                .has
+                .keys()
+                .filter_map(|number| find(all, *number));
+            // It can have got the same or more from that copy itself.
+            if is_copy && !had.any(|had| had.from == one.from && had.from_at >= one.from_at) {
+                found.insert(one.from.clone());
+            }
+        }
+        found
+    }
+}
+
 impl List {
     pub(super) fn note(&mut self, start: Start, files: Hash, to_at: i64, step: String) {
         /// Each keeps content in the store that nothing else may need any more.

@@ -35,7 +35,8 @@ pub struct Request {
     pub request: String,
     /// The last thing the agent wrote, if its program tells.
     pub answer: String,
-    /// Steps that are no longer in the store, oldest first.
+    /// Steps that are not in this store, oldest first: a limit deleted them, or they were
+    /// done in another folder and a merge brought what they wrote.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub gone: Vec<GoneStep>,
 }
@@ -47,6 +48,10 @@ pub struct GoneStep {
     pub sequence: i64,
     pub timestamp: i64,
     pub files: Vec<GoneFile>,
+    /// The merge that brought it, if it was done in another folder. Then the sequence is
+    /// that of the merge.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub merge: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
@@ -98,6 +103,10 @@ fn ids(store: &Store) -> Vec<String> {
         .collect()
 }
 
+pub fn has_some(store: &Store) -> bool {
+    !ids(store).is_empty()
+}
+
 /// Oldest first.
 pub fn all(store: &Store) -> Vec<Request> {
     let ids = ids(store).into_iter();
@@ -125,6 +134,21 @@ pub fn add(store: &Store, request: &Request) -> Result<()> {
         return Ok(());
     }
     save(store, request)
+}
+
+/// Saves a request from another folder, with the steps there that a merge brought here.
+pub fn bring(store: &Store, theirs: Request, steps: Vec<GoneStep>) -> Result<()> {
+    let mut request = load(store, &theirs.id).unwrap_or(Request {
+        answer: String::new(),
+        gone: Vec::new(),
+        ..theirs.clone()
+    });
+    if request.answer.is_empty() {
+        request.answer = theirs.answer;
+    }
+    request.gone.extend(steps);
+    request.gone.sort_by_key(|gone| gone.sequence);
+    save(store, &request)
 }
 
 /// Adds the answer of the agent to a request that was saved.
@@ -170,6 +194,7 @@ pub fn note_lines(store: &Store, snapshot: &Snapshot) {
             sequence: snapshot.sequence,
             timestamp: snapshot.timestamp,
             files,
+            merge: String::new(),
         });
         request.gone.sort_by_key(|gone| gone.sequence);
         save(store, &request)

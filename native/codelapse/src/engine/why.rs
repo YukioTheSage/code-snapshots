@@ -6,9 +6,9 @@
 //! limit, what their requests noted about them has to do.
 
 use super::compare::differing;
-use super::requests::{self, Request, line_hash};
+use super::requests::{self, line_hash};
 use super::snapshot::{COPY, Step};
-use super::{Hash, NO_HASH, Snapshot, Store};
+use super::{Hash, NO_HASH, Snapshot, Store, steps};
 use crate::diff::{LineDiff, as_text, likeness};
 use crate::path::{base_name, is_under};
 use anyhow::Result;
@@ -21,7 +21,8 @@ use std::ops::Range;
 pub enum Origin {
     /// This snapshot is a step of an agent, or a merge of a copy, that wrote it.
     Step(String),
-    /// The step is gone. These are the IDs of the request and of the step.
+    /// The step is gone, or was done in another folder and merged. These are the IDs of the
+    /// request and of the step.
     Gone(String, String),
     /// Somebody or something else wrote it, and this snapshot is the first with it. If
     /// others before it were deleted, that is not certain.
@@ -77,6 +78,8 @@ struct Noted {
     /// What the file was called before the step, if that was something else.
     old_path: String,
     lines: HashSet<u64>,
+    /// It came with a merge that was taken back.
+    is_undone: bool,
 }
 
 struct Trace<'a> {
@@ -174,13 +177,22 @@ impl<'a> Trace<'a> {
                 let origins = LineDiff::new(&old, &text, false).origins();
                 origins.iter().map(Option::is_none).collect()
             };
+            let mut own_lines = Vec::new();
             rest.retain(|(line, asked)| {
                 let is_own = is_new.get(*line).copied().unwrap_or_default();
                 if is_own {
-                    self.found[*asked] = Origin::Step(snapshot.id.clone());
+                    own_lines.push((*line, *asked));
                 }
                 !is_own
             });
+            let all: Vec<&str> = text.lines().collect();
+            let is_merge = step.is_some_and(is_of_copy);
+            for (line, asked) in own_lines {
+                let text = all.get(line).copied().unwrap_or_default();
+                let brought = is_merge.then(|| self.brought_by(snapshot, text, path));
+                let origin = brought.flatten();
+                self.found[asked] = origin.unwrap_or_else(|| Origin::Step(snapshot.id.clone()));
+            }
         }
         let origin = match place {
             Some((_, is_certain)) => Origin::Other {
@@ -353,14 +365,12 @@ impl<'a> Trace<'a> {
                     && (jump.files.is_empty() || files.any(|file| is_under(&noted.path, file)))
             })
         };
-        let noted = self
-            .noted
-            .get_or_insert_with(|| noted(requests::all(store)));
+        let noted = self.noted.get_or_insert_with(|| noted(store));
         let mut path = path;
         let mut found = Vec::new();
         for one in noted.iter() {
             let is_between = one.sequence > since && one.sequence < until;
-            if is_between && one.path == path && !is_left(one) {
+            if is_between && one.path == path && !one.is_undone && !is_left(one) {
                 if !one.old_path.is_empty() {
                     path = &one.old_path;
                 }
@@ -390,12 +400,34 @@ impl<'a> Trace<'a> {
         Some(step.origin.clone())
     }
 
+    /// The step in another folder that wrote such a line, which this merge brought.
+    fn brought_by(&mut self, merge: &Snapshot, line: &str, path: &str) -> Option<Origin> {
+        if is_plain(line) {
+            return None;
+        }
+        let hash = line_hash(line);
+        let store = self.store;
+        let noted = self.noted.get_or_insert_with(|| noted(store));
+        let mut steps = noted.iter().filter(|one| one.sequence == merge.sequence);
+        let step = steps.find(|one| one.path == path && one.lines.contains(&hash))?;
+        Some(step.origin.clone())
+    }
+
     /// A lone bracket or an empty line can be from anywhere. If the lines around it are
     /// from one deleted step, so is it.
     fn settle_plain_lines(&mut self, text: &str, asked: Range<usize>) {
         let lines: Vec<&str> = text.lines().skip(asked.start).take(asked.len()).collect();
+        let is_merge = |id: &str| {
+            let step = self.store.snapshot(id).and_then(|one| one.step.as_ref());
+            step.is_some_and(is_of_copy)
+        };
         let is_open = |at: usize, found: &[Origin]| {
-            is_plain(lines[at]) && matches!(found[at], Origin::Other { .. } | Origin::Oldest(_))
+            is_plain(lines[at])
+                && match &found[at] {
+                    Origin::Other { .. } | Origin::Oldest(_) => true,
+                    Origin::Step(id) => is_merge(id),
+                    _ => false,
+                }
         };
         let mut at = 0;
         while at < lines.len() {
@@ -408,7 +440,15 @@ impl<'a> Trace<'a> {
             let before = at.checked_sub(1).map(|at| self.found[at].clone());
             let after = self.found.get(end).cloned();
             let around = match (&before, &after) {
-                (Some(before), Some(after)) => (before == after).then_some(before),
+                (Some(before), Some(after)) if before == after => Some(before),
+                // The merge brought the lines next to it for a request, and so this one.
+                (Some(one @ Origin::Gone(..)), other) | (other, Some(one @ Origin::Gone(..)))
+                    if matches!(self.found[at], Origin::Step(_))
+                        && !matches!(other, Some(Origin::Gone(..))) =>
+                {
+                    Some(one)
+                }
+                (Some(_), Some(_)) => None,
                 (one, other) => one.as_ref().or(other.as_ref()),
             };
             if let Some(origin @ Origin::Gone(..)) = around {
@@ -500,13 +540,14 @@ fn text_of(store: &Store, hash: &Hash) -> Result<Option<String>> {
 }
 
 /// Whether a line says so little that it is in many places.
-fn is_plain(line: &str) -> bool {
+pub fn is_plain(line: &str) -> bool {
     line.chars().filter(|c| c.is_alphanumeric()).count() < 3
 }
 
-fn noted(all: Vec<Request>) -> Vec<Noted> {
+fn noted(store: &Store) -> Vec<Noted> {
+    let undone = steps::still_undone(steps::undos_for_copies(store).into_iter());
     let mut noted = Vec::new();
-    for request in all {
+    for request in requests::all(store) {
         for step in request.gone {
             for file in step.files {
                 noted.push(Noted {
@@ -515,6 +556,7 @@ fn noted(all: Vec<Request>) -> Vec<Noted> {
                     path: file.path,
                     old_path: file.old_path,
                     lines: file.lines.into_iter().collect(),
+                    is_undone: undone.contains(&step.merge),
                 });
             }
         }

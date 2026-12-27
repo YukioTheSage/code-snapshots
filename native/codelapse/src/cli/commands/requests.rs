@@ -111,9 +111,17 @@ fn describe(store: &Store, origin: &Origin, shown: &mut Object) -> Option<String
             let request = requests::load(store, request)?;
             add("agent", request.agent.into());
             add("requestId", request.id.as_str().into());
-            // Not "snapshot", because it cannot be shown or restored any more.
-            add("deletedStep", step.as_str().into());
             let gone = request.gone.iter().find(|gone| gone.id == *step)?;
+            if gone.merge.is_empty() {
+                // Not "snapshot", because it cannot be shown or restored any more.
+                add("deletedStep", step.as_str().into());
+            } else {
+                add("stepInCopy", step.as_str().into());
+                if let Some(merge) = store.snapshot(&gone.merge) {
+                    add("snapshot", merge.id.as_str().into());
+                    add("description", merge.description.as_str().into());
+                }
+            }
             add("timestamp", gone.timestamp.into());
             return Some(request.id);
         }
@@ -188,8 +196,18 @@ pub fn run_requests(call: &Call) -> Result<Reply> {
         one["fileCount"] = files.len().into();
         one["files"] = files.into_iter().take(NAMED).collect();
         one["steps"] = steps.iter().map(|step| step.id.as_str()).collect();
-        if !request.gone.is_empty() {
-            one["deletedSteps"] = request.gone.len().into();
+        let (merged, deleted): (Vec<_>, Vec<_>) =
+            request.gone.iter().partition(|gone| !gone.merge.is_empty());
+        let merges: BTreeSet<&str> = merged.iter().map(|gone| &gone.merge[..]).collect();
+        if !merges.is_empty() {
+            let is_undone = !merges.iter().any(|merge| !undone.contains(*merge));
+            one["merges"] = merges.into_iter().collect();
+            if is_undone && steps.is_empty() {
+                one["undone"] = true.into();
+            }
+        }
+        if !deleted.is_empty() {
+            one["deletedSteps"] = deleted.len().into();
         } else if steps.iter().all(|step| undone.contains(&step.id)) && !steps.is_empty() {
             one["undone"] = true.into();
         }

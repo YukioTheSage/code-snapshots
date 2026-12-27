@@ -304,8 +304,14 @@ impl Listener<'_> {
             name => format!("codelapse copy take {name}"),
         };
         if is_copy {
+            let is_at_work = other.task.as_ref().is_some_and(|task| task.is_at_work);
+            let half = if is_at_work && !other.name.is_empty() {
+                " That agent is still at work: if something it brings is broken, leave it alone and run the command again later."
+            } else {
+                ""
+            };
             format!(
-                "Both works will be merged, so yours has to fit this. Run \"{command}\" now: it brings everything that is new there into your copy, and your own changes stay. Then go on with your task on top of it."
+                "Both works will be merged, so yours has to fit this. Run \"{command}\" now: it brings everything that is new there into your copy, and your own changes stay. Then go on with your task on top of it.{half}"
             )
         } else {
             "That work will be merged into this folder, so yours has to fit it. Leave those lines alone if your task allows it.".into()

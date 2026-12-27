@@ -83,6 +83,9 @@ struct Turn {
     /// The agent has given its answer.
     #[serde(skip_serializing_if = "is_false")]
     is_over: bool,
+    /// The helper that works in this folder, if the agent itself is in another one.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    helper: String,
 }
 
 fn is_false(value: &bool) -> bool {
@@ -204,11 +207,45 @@ pub fn begin_turn(store: &mut Store, config: &Config, session: &str, asked: Aske
         at: now_ms(),
         asked: whole,
         request: asked.request,
-        is_over: false,
+        ..Turn::default()
     });
     running.save(store)?;
     release(store, used, &running);
     tidy(store, config)
+}
+
+/// An agent that was started in another folder is about to do something in this one, by
+/// itself or through a helper. What it was asked is known only there.
+pub fn come_from(store: &Store, their_store: &str, session: &str, helper: &str) -> Result<()> {
+    let mut theirs = Running::load_from(their_store).turns.into_iter();
+    let Some(turn) = theirs.rfind(|turn| turn.session == session) else {
+        return Ok(());
+    };
+    let mut running = Running::load(store);
+    let is_it = |here: &Turn| {
+        here.session == session && here.id == turn.id && here.helper == helper && !here.is_over
+    };
+    if running.turns.iter().any(is_it) {
+        return Ok(());
+    }
+    running.turns.retain(|here| here.session != session);
+    running.turns.push(Turn {
+        helper: helper.to_owned(),
+        is_over: false,
+        at: now_ms(),
+        ..turn
+    });
+    running.save(store)
+}
+
+/// Whether an agent of this session did something in the folder with this store.
+pub fn knows_session(store_dir: &str, session: &str) -> bool {
+    let running = Running::load_from(store_dir);
+    running.turns.iter().any(|turn| turn.session == session)
+        || running
+            .steps
+            .iter()
+            .any(|step| step.work.session == session)
 }
 
 /// Keeps the limits when no save does it.
@@ -288,7 +325,7 @@ pub fn end_all(store: &mut Store, config: &Config, session: &str, worker: &str) 
     }
     let mut turns = running.turns.iter_mut();
     let turn = turns.find(|turn| turn.session == session && !turn.is_over);
-    if let Some(turn) = turn.filter(|_| worker.is_empty()) {
+    if let Some(turn) = turn.filter(|turn| worker.is_empty() || turn.helper == worker) {
         turn.is_over = true;
         running.save(store)?;
     }
@@ -297,17 +334,17 @@ pub fn end_all(store: &mut Store, config: &Config, session: &str, worker: &str) 
 
 /// What the agent said at the end. It is only kept if the request was.
 pub fn answered(store: &Store, session: &str, turn: &str, answer: &str) -> Result<()> {
-    let running = Running::load(store);
-    let mut turns = running.turns.iter();
-    let turn = match turn {
-        "" => turns
-            .find(|turn| turn.session == session)
-            .map(|turn| &turn.id[..]),
-        turn => Some(turn),
-    };
-    turn.map_or(Ok(()), |turn| {
-        requests::answer(store, &requests::make_id(session, turn), answer)
-    })
+    request_id(store, session, turn).map_or(Ok(()), |id| requests::answer(store, &id, answer))
+}
+
+/// The ID of a message. Some programs do not number them, so it is the last one then.
+pub fn request_id(store: &Store, session: &str, turn: &str) -> Option<String> {
+    if !turn.is_empty() {
+        return Some(requests::make_id(session, turn));
+    }
+    let turns = Running::load(store).turns;
+    let last = turns.into_iter().find(|turn| turn.session == session)?;
+    Some(requests::make_id(session, &last.id))
 }
 
 /// Forgets the message with this ID, or all, where the agent may still be at work on it.
@@ -577,6 +614,18 @@ fn find_request(store: &Store, typed: &str, undone: &HashSet<String>) -> Result<
         bail!("{typed:?} matches {count} requests. Type more of the ID");
     }
     if steps.is_empty() {
+        let mut merges = Vec::new();
+        for request in requests::all(store) {
+            if request.id.starts_with(typed) {
+                merges.extend(request.gone.into_iter().map(|gone| gone.merge));
+            }
+        }
+        let is_open = |id: &String| store.snapshot(id).is_some() && !undone.contains(id);
+        if let Some(merge) = merges.into_iter().rfind(is_open) {
+            bail!(
+                "Nothing was changed. This was done in a copy and came with a merge. To take back all that this merge brought, also what was for other requests: codelapse agent undo {merge}"
+            );
+        }
         bail!(
             "There are no steps for {typed}. Those of an old request may have been deleted by the limit of snapshots. \"codelapse agent steps\" lists what is left"
         );

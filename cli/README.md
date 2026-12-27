@@ -143,7 +143,7 @@ codelapse agent forget <request-id>    # delete the text of one, or of "all"
 | `by` | Who wrote it |
 | --- | --- |
 | `agent` | An agent. `requestId` leads to your message in `requests` |
-| `copy` | It came with a merge from a copy. Ask in the copy for the request |
+| `copy` | It came with a merge from a copy, and no agent there is known to have written it |
 | `other` | You or another program. If `isCertain` is `false`, older snapshots were deleted, and it could have been an agent |
 | `older` | It is in the oldest snapshot there is |
 | `unsaved` | It is in no snapshot yet |
@@ -152,6 +152,10 @@ Good to know:
 
 - A line keeps its request when you undo, restore or rename, and when the snapshot of the step
   is deleted by the limit.
+- It also keeps it when a copy is merged, and when that copy is deleted. `stepInCopy` is the step
+  there. Such a request cannot be undone alone in the project. `agent undo` names the merge that
+  brought it, which can. To delete the text of a request, do it in the copies as well, or the next
+  merge brings it again.
 - An agent that only changes the indentation of a line, or moves it, counts as the one that
   wrote it. For a line such as `}`, the answer can be wrong.
 - The texts are in `.snapshots`. CodeLapse sends them nowhere, but an agent that runs these
@@ -214,6 +218,12 @@ two versions in it.
   date first. `--count 3` keeps more, `--count 0` stops it, and `--include node_modules` has
   them ready as well.
 - The same is in the panel of the [VS Code extension](../docs/USER_GUIDE.md#copies-for-several-agents).
+- If an agent took the work of another copy, a merge brings that too, finished or not. `message`
+  says so, and `alsoFrom` names the copies and whether their agents are still at work. To take
+  it back, undo the merge.
+- One agent can also stay in the project and send helpers into the copies. Their steps are saved
+  there, and they hear of each other, if the helpers name files with their full path and begin
+  commands with `cd <copy> &&`. This was only tried with imitated calls so far.
 - A merge puts lines together, but does not know what they mean. Run your tests after it.
 
 With 10,000 small files on Linux with 4 cores, making a copy took 177 ms, or 23 ms with one
@@ -246,7 +256,7 @@ Good to know:
   agent there hears nothing, but others hear of its work.
 - Names are found by reading the lines, not by understanding the language. Some uses are missed,
   and now and then an edit is held for nothing. Run your tests after a merge.
-- The first 300 characters of your message to an agent are kept in `.snapshots` for these notes. They stay on
+- At most the first 300 characters of your message to an agent are kept in `.snapshots` for these notes. They stay on
   your computer, but the program of the other agent sends them to its model, as it
   does with all that the agent reads.
 - If you ran `agent setup` with an older version, run it again to get the notes after reads.
@@ -255,8 +265,11 @@ Good to know:
 
 With three copies of 10,000 small files on Linux with 4 cores, and 20 files changed in two of
 them in each round, a read took 9 ms longer and an edit 35 ms (medians of 11). In all three
-programs the notes were seen, and held edits stayed out, with a stand-in for the model. It has not been tried
-with real models and this version, or on Windows and macOS.
+programs the notes were seen, and held edits stayed out, with a stand-in for the model.
+
+Six real Claude agents, three at a time, also worked on the Python library Click with it, on tasks that
+overlap. All of the work fit together at the end. They called CodeLapse through a script that does
+what Claude Code does, not through Claude Code itself. It has not been tried on Windows and macOS.
 
 ## With Git
 
