@@ -1,4 +1,4 @@
-// Copies that write, take, update, merge, are removed and come back, in any order.
+// Copies that write, take, update, merge, undo, are removed and come back, in any order.
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
@@ -49,16 +49,19 @@ function start(t) {
 }
 
 /**
- * Each copy changes only what is its own. So there is never a conflict, nothing that is
+ * Each copy changes only what is its own, and undoes only what it got from others. So there is never a conflict, nothing that is
  * brought to it changes that, and the project ends with each as its owner left it.
  */
 function history(t, seed) {
   const pick = random(seed);
   const { project, copies } = start(t);
+  // The takes, updates and undos in each copy.
+  const steps = NAMES.map(() => []);
+  const note = (i, { snapshot }) => snapshot && steps[i].push(snapshot.id);
   for (let n = 1; n <= STEPS; n += 1) {
     const i = pick(NAMES.length);
     const [w, name] = [copies[i], NAMES[i]];
-    const what = pick(11);
+    const what = pick(13);
     if (what < 4) {
       const line = new RegExp(`^${name} ${pick(2)}: `, 'm').exec(
         w.read('a.txt'),
@@ -78,17 +81,29 @@ function history(t, seed) {
     const before = own(w, name);
     if (what < 6) {
       const other = NAMES[(i + 1 + pick(2)) % NAMES.length];
-      assert.equal(w.ok('copy', 'take', other).conflicts, undefined);
+      const out = w.ok('copy', 'take', other);
+      assert.equal(out.conflicts, undefined);
+      note(i, out);
     } else if (what < 7) {
-      assert.equal(project.ok('copy', 'update', name).conflicts, undefined);
+      const out = project.ok('copy', 'update', name);
+      assert.equal(out.conflicts, undefined);
+      note(i, out);
     } else if (what < 9) {
       project.ok('copy', 'merge', name);
       assert.deepEqual(own(project, name), before);
+    } else if (what < 11) {
+      // Any of them, also one that others were built on or that is undone already.
+      if (steps[i].length) {
+        note(i, w.run(['agent', 'undo', steps[i][pick(steps[i].length)]]).out);
+      }
     } else {
       project.ok('copy', 'remove', name, '--force');
       // One that has nothing of its own is not kept.
       const isBack = project.run(['copy', 'restore', name]).code === 0;
-      if (!isBack) project.ok('copy', 'add', name);
+      if (!isBack) {
+        project.ok('copy', 'add', name);
+        steps[i] = [];
+      }
     }
     assert.deepEqual(own(w, name), before);
   }

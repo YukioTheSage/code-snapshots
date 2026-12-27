@@ -56,6 +56,52 @@ check('what its writer took back goes from the project too, whoever brought it',
   assert.equal(w.read('own.txt'), 'by the project\n');
 });
 
+const undo = (side, { snapshot }) => side.ok('agent', 'undo', snapshot.id);
+
+check('a deleted file stays deleted after an undone take of something else', (w) => {
+  const [one, two, three] = [copy(w, 'one'), copy(w, 'two'), copy(w, 'three')];
+  two.write('a.txt', lines({ 2: 'by two' }));
+  one.write('old.txt', 'by one\n');
+  const taken = take(one, 'two');
+  take(three, 'one');
+  one.remove('old.txt');
+  undo(one, taken);
+  for (const name of ['one', 'two', 'three']) {
+    w.ok('copy', 'merge', name);
+  }
+  assert.equal(w.exists('old.txt'), false);
+  assert.equal(w.read('a.txt'), lines({ 2: 'by two' }));
+});
+
+check('what one copy took and undid can go on elsewhere without a conflict', (w) => {
+  const [one, two] = [copy(w, 'one'), copy(w, 'two')];
+  two.write('a.txt', lines({ 2: 'first' }));
+  const taken = take(one, 'two');
+  w.ok('copy', 'merge', 'one');
+  one.write('a.txt', lines({ 2: 'first', 12: 'by one' }));
+  undo(one, taken);
+  two.write('a.txt', lines({ 2: 'second' }));
+  w.ok('copy', 'merge', 'one');
+  assert.equal(w.read('a.txt'), lines({ 2: 'first', 12: 'by one' }));
+  w.ok('copy', 'merge', 'two');
+  assert.equal(w.read('a.txt'), lines({ 2: 'second', 12: 'by one' }));
+});
+
+check('a line stays with its writer after others undid the merge that brought it', (w) => {
+  const [one, two] = [copy(w, 'one'), copy(w, 'two')];
+  one.write('a.txt', lines({ 2: 'by one' }));
+  two.write('b.txt', lines({ 2: 'by two' }));
+  take(two, 'one');
+  const merge = w.ok('copy', 'merge', 'two');
+  w.ok('copy', 'merge', 'one');
+  undo(w, merge);
+  w.write('a.txt', lines({ 2: 'by the project' }));
+  const { conflicts } = w.ok('copy', 'update', 'one');
+  assert.deepEqual(conflicts?.map(({ path }) => path), ['a.txt']);
+  assert.match(one.read('a.txt'), /by one/);
+  assert.match(one.read('a.txt'), /by the project/);
+});
+
 check('a copy gets all that another one did so far', (w) => {
   const [one, two] = [copy(w, 'one'), copy(w, 'two')];
   two.write('a.txt', lines({ 2: 'by two' }));

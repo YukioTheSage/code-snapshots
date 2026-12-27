@@ -247,9 +247,12 @@ have in common, also when work went around through a third one. If several entri
 count, their versions are put together. An entry that is part of a later one does not count: its
 version can hold what was taken back since, and a merge would then take the wrong side
 without a conflict. A merge also looks at files that the other folder has as they were before: it
-can have taken back what came here through a third one. If a step that brought work was undone and
-the work went on to others before, less is known. Then a merge can refuse over lines that only one
-side changed, or rarely bring back a file that was deleted.
+can have taken back what came here through a third one.
+
+If a step that brought work was undone, an entry that holds this work still counts, but without what that
+step did: `before` and `after` in its entry are the files around it, and the change between them is taken
+out of the file first. `partly` says which entries a folder has only in this way. If that cannot be done for a file,
+as later work is in the same lines, the entry does not count for this file.
 
 What agents hear (`engine/copies/others.rs`, `engine/alerts.rs`, `cli/agents/alert.rs`) comes from
 the last snapshot of each other folder, which every step makes. The hook before an edit works out

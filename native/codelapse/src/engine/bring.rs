@@ -487,15 +487,7 @@ impl Plan<'_> {
             Had::Deleted if old.is_some() => None,
             _ => return self.put_together(path, old, new, now),
         };
-        let better = self.put_together(path, more.as_ref(), new, now.clone())?;
-        if matches!(better, Together::Is(_)) {
-            return Ok(better);
-        }
-        let together = self.put_together(path, old, new, now)?;
-        Ok(match together {
-            Together::Is(_) => together,
-            _ => better,
-        })
+        self.put_together(path, more.as_ref(), new, now)
     }
 
     fn put_together(

@@ -265,7 +265,8 @@ pub fn needed(store: &Store) -> Result<Vec<Hash>> {
     let points = list.copies.iter().chain(removed);
     let points = points.flat_map(|copy| &copy.points);
     let hashes = points.flat_map(|point| [point.base, point.before, point.after]);
-    let exchanged = list.exchanges.iter().map(|exchange| exchange.files);
+    let exchanged = list.exchanges.iter();
+    let exchanged = exchanged.flat_map(|one| [one.files, one.before, one.after]);
     let hashes = hashes.chain(exchanged);
     Ok(hashes.filter(|hash| *hash != NO_HASH).collect())
 }
@@ -571,8 +572,13 @@ impl Project {
             knows: project.known(&self.list.exchanges),
             known: exchanges::Known::default(),
         };
-        self.list
-            .note(start, point.base, point.copy_at, String::new());
+        self.list.note(
+            start,
+            point.base,
+            point.copy_at,
+            String::new(),
+            [NO_HASH; 2],
+        );
         self.save_list()
     }
 
@@ -1062,7 +1068,10 @@ impl Project {
         }
         let project = &mut self.folder.store;
         project.objects.finish()?;
-        if next == base && changes.is_empty() {
+        // A third copy can have work of this one that it has taken back since. Then it
+        // counts that the other side has seen it without.
+        let is_seen = start.is_seen(&self.list.exchanges);
+        if next == base && changes.is_empty() && is_seen {
             return Ok(brought);
         }
         project.also_needed = vec![shared, next];
@@ -1151,7 +1160,9 @@ impl Project {
             Side::Project => point.project_at,
             Side::Copy => point.copy_at,
         };
-        self.list.note(start, next, to_at, point.step.clone());
+        let around = [point.before, point.after];
+        self.list
+            .note(start, next, to_at, point.step.clone(), around);
         entry.points.push(point);
         forget_oldest(&mut entry.points);
         match into {
