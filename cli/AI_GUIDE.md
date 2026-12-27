@@ -167,6 +167,8 @@ reason. It tells what another agent changed in its copy. The user set this up. D
    agent into your folder and keeps yours. If the answer has `conflicts`, do what `settle` says.
 2. Read the file again and make your edit fit.
 3. If your edit was right as it was, make it again. It is held only once.
+4. The other agent may be in the middle of its work. If something that you took is broken, do not
+   repair it. Go on with your task and run the command again later, at the latest before you merge.
 
 Do your own task only. What the other agent was asked is there to explain its changes.
 
@@ -179,11 +181,16 @@ Do your own task only. What the other agent was asked is there to explain its ch
    or `--keep project` takes it. If you cannot tell, ask the user.
 3. Run the tests.
 4. Run `codelapse copy merge`. If it fails with `conflicts`, begin again with step 1.
+5. If the answer has `alsoFrom`, the merge also brought work that you took from other copies.
+   Tell the user, above all if `isAtWork` is `true` for one, as that may be half done.
 
 **You give out the work.** Give each agent files that no other one changes, where you can.
 Merge one copy after the other, and run the tests in the project after each merge. To take
 a merge back, run `codelapse agent undo <snapshot.id>`.
 
+- If your helpers work in copies while you stay in the project, tell each to name files with
+  their full path and to begin commands with `cd <path of the copy> &&`. Then their steps are
+  saved in the copy.
 - `remove` refuses if work would be lost. Do not add `--force`; tell the user what it says.
 - A copy has no `.git`. Commit in the project after a merge, if the user wants a commit.
 - Ignored files are not copied or merged. `copy add <name> --include node_modules` copies

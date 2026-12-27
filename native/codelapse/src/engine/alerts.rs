@@ -96,6 +96,12 @@ pub fn print_of(theirs: &Theirs) -> String {
     name_of(&[&new_name, &names.concat()])
 }
 
+fn is_prose(path: &str) -> bool {
+    let end = path.rsplit_once('.').map_or("", |(_, end)| end);
+    let kinds = ["adoc", "markdown", "md", "rst", "txt"];
+    kinds.iter().any(|kind| end.eq_ignore_ascii_case(kind))
+}
+
 /// A name that one side uses now, and the other one changed.
 pub struct Use {
     pub name: String,
@@ -152,6 +158,10 @@ impl<'a> Change<'a> {
         let (Some((_, text)), Some((old, _))) = (self.texts, other.texts) else {
             return Vec::new();
         };
+        // "prompt" in a list of changes is a word and not a use.
+        if is_prose(self.path) {
+            return Vec::new();
+        }
         // To look for a few names is much faster than to compare the texts.
         if let Some(touched) = other.touched.get()
             && !touched.keys().any(|name| text.contains(name))

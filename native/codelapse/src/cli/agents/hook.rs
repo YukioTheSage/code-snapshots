@@ -8,9 +8,9 @@ use super::alert::{Done, Listener, hears, wrote};
 use super::edits::edited;
 use super::{Agent, find, names, project_of};
 use crate::cli::call::{Call, Reply, Session, is_top_of_drive};
-use crate::engine::copies::others::Content;
+use crate::engine::copies::others::{Content, copies_of, project_of as project_of_copy};
 use crate::engine::steps::{self, Asked, NO_ID, Work};
-use crate::engine::{Access, Store};
+use crate::engine::{Access, Config, Store, requests};
 use crate::fs;
 use crate::json;
 use crate::link::Link;
@@ -67,7 +67,16 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
         return Ok(None);
     }
 
-    let folders = folders_of(&said, &call.session.folder);
+    let mut folders = folders_of(&said, &call.session.folder);
+    // Where the agent was started, if it is now at work in another project.
+    let mut home = None;
+    if event.contains("tooluse")
+        && let Some((folder, project)) = elsewhere(&said["tool_input"], &folders)
+    {
+        home = folders.iter().find_map(|folder| project_of(folder));
+        home = home.filter(|home| *home != project);
+        folders.insert(0, folder);
+    }
     // An agent can go anywhere on the computer. Only projects that somebody set
     // up get a store.
     let Some(workspace) = folders.iter().find_map(|folder| project_of(folder)) else {
@@ -147,7 +156,13 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
     }
     let mut store = Store::open(&workspace, &config, Access::Write)?;
     match (&event[..], work) {
-        ("pretooluse", Some(work)) => steps::begin(&mut store, &config, work)?,
+        ("pretooluse", Some(work)) => {
+            if let Some(home) = home {
+                let dir = join(&join(&home, &config_of(&home)?.location), "store");
+                steps::come_from(&store, &dir, session, worker)?;
+            }
+            steps::begin(&mut store, &config, work)?;
+        }
         (_, Some(work)) => {
             let saved = steps::end(&mut store, &config, &work)?;
             if event != "posttooluse" || !is_told {
@@ -166,8 +181,32 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
         ("stop" | "subagentstop" | "interrupt", None) => {
             steps::end_all(&mut store, &config, session, worker)?;
             let answer = json::text(&said, "last_assistant_message");
+            let store_of =
+                |folder: &str, config: &Config| join(&join(folder, &config.location), "store");
+            let copies = copies_of(&workspace, &config, &config_of).into_iter();
+            let copies = copies.filter(|(folder, config)| {
+                steps::knows_session(&store_of(folder, config), session)
+            });
+            for (folder, config) in copies {
+                let mut copy = Store::open(&folder, &config, Access::Write)?;
+                steps::end_all(&mut copy, &config, session, worker)?;
+                if config.save_requests && event == "stop" && !answer.trim().is_empty() {
+                    steps::answered(&copy, session, turn, &to_keep(answer))?;
+                }
+            }
             if config.save_requests && event == "stop" && !answer.trim().is_empty() {
-                steps::answered(&store, session, turn, &to_keep(answer))?;
+                let answer = to_keep(answer);
+                steps::answered(&store, session, turn, &answer)?;
+                // An agent in a copy mostly merges its work before it answers.
+                let id = steps::request_id(&store, session, turn);
+                drop(store);
+                if let Some(id) = id
+                    && let Some((project, config)) =
+                        project_of_copy(&workspace, &config, &config_of)
+                {
+                    let project = Store::open(&project, &config, Access::Write)?;
+                    requests::answer(&project, &id, &answer)?;
+                }
             }
         }
         (_, None) => {
@@ -219,7 +258,16 @@ fn in_short(request: &str) -> String {
     if line.chars().count() <= MOST {
         return line;
     }
-    line.chars().take(MOST).chain("...".chars()).collect()
+    // Two agents once took "must go on working", cut after "must go", for its opposite.
+    let start: String = line.chars().take(MOST).collect();
+    let sentence = start.rfind(". ").map(|end| &start[..=end]);
+    let sentence = sentence.filter(|sentence| sentence.len() * 2 >= start.len());
+    let word = || {
+        start
+            .rsplit_once(' ')
+            .map_or(&start[..], |(words, _)| words)
+    };
+    format!("{} [the rest is left out]", sentence.unwrap_or_else(word))
 }
 
 /// Cursor and Copilot also run the hooks of Claude Code. Only Cursor names its
@@ -261,6 +309,37 @@ fn folders_of(said: &Value, own: &str) -> Vec<String> {
         folders.push(own.to_owned());
     }
     folders
+}
+
+/// An agent that gives out work stays in the project, while its helpers work in copies.
+/// The folder of what a tool is about, and its project, if that is not the one where
+/// the agent is.
+fn elsewhere(input: &Value, folders: &[String]) -> Option<(String, String)> {
+    let folder = match named_files(input).first() {
+        Some(file) => parent(&from_system(file)).to_owned(),
+        None => {
+            // Helpers go there anew with each command.
+            let command = command_in(input)?.trim_start().strip_prefix("cd ")?;
+            let end = command.find(['&', ';', '\n', '|']).unwrap_or(command.len());
+            let place = command[..end].trim();
+            let mut quotes = ['"', '\''].iter();
+            let quoted = quotes.find_map(|c| place.strip_prefix(*c)?.strip_suffix(*c));
+            from_system(quoted.unwrap_or(place))
+        }
+    };
+    let folder = folder.trim_end_matches('/').to_owned();
+    if !is_full(&folder) || is_top_of_drive(&folder) {
+        return None;
+    }
+    let project = project_of(&folder)?;
+    let is_here = |here: &String| project_of(here).is_some_and(|here| here == project);
+    // A folder that is made only by this tool cannot be worked in yet.
+    let folder = if fs::exists(&folder) {
+        folder
+    } else {
+        project.clone()
+    };
+    (!folders.iter().any(is_here)).then_some((folder, project))
 }
 
 /// "str_replace_editor" and "StrReplaceEditor" are the same tool.

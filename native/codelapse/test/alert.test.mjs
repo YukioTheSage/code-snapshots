@@ -147,6 +147,12 @@ check('work that fits together is not disturbed', (w) => {
   assert.match(two_.edit('src/users.js', "'Ann'", "'Bo'").note, /users\.length \+ 0/);
 });
 
+check('a word in a text is no use of a name', (w) => {
+  const [a, b] = two(w);
+  a.edit('src/users.js', 'getUser(id) {\n  return', 'findUser(id) {\n  return');
+  assert.deepEqual(b.create('NOTES.md', 'getUser is slow.\n'), nothing);
+});
+
 check('files that one deleted or renamed are told of', (w) => {
   const [one, two_] = two(w);
   one.run('git mv', () => {

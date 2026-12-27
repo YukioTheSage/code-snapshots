@@ -114,6 +114,34 @@ fn find_here(workspace: &str, config: &Config, config_of: ConfigOf) -> Option<He
     })
 }
 
+/// The project that this folder is a copy of, and its settings.
+pub fn project_of(
+    workspace: &str,
+    config: &Config,
+    config_of: ConfigOf,
+) -> Option<(String, Config)> {
+    let here = find_here(workspace, config, config_of)?;
+    (here.id != exchanges::PROJECT).then_some((here.project, here.config))
+}
+
+/// The copies of a project, and their settings.
+pub fn copies_of(workspace: &str, config: &Config, config_of: ConfigOf) -> Vec<(String, Config)> {
+    let dir = join(&join(workspace, &config.location), "store");
+    if !fs::exists(&join(&dir, LIST)) {
+        return Vec::new();
+    }
+    let list = load_from(&dir).unwrap_or_default();
+    let copies = list.copies.into_iter();
+    let copies = copies.filter(|copy| !copy.unfinished && !copy.removing);
+    let copies = copies.filter_map(|copy| {
+        let config = config_of(&copy.path).ok()?;
+        let of = CopyOf::read(&join(&join(&copy.path, &config.location), "store"))?;
+        let is_it = of.id == copy.id && fs::is_same_folder(&of.project, workspace);
+        is_it.then_some((copy.path, config))
+    });
+    copies.collect()
+}
+
 /// What the others have that this folder lacks. Files in first are always read. Whoever
 /// is busy or cannot be read is left out.
 pub fn look_at_others(

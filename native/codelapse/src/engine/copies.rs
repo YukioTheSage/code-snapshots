@@ -15,6 +15,7 @@
 
 pub mod exchanges;
 pub mod others;
+mod reasons;
 pub mod spares;
 
 use super::bring::{self, Clash, Kept, Moved, Unsettled, Wish};
@@ -34,6 +35,7 @@ use crate::util::{crash_point, now_ms, random_hex, start_threads, warn};
 use anyhow::{Context, Result, anyhow, bail};
 use exchanges::{Common, Exchange, Past, Start};
 use rayon::prelude::*;
+use reasons::bring_requests;
 use serde::{Deserialize, Serialize};
 use spares::{Extras, Spare, Wanted, began};
 use std::collections::{BTreeMap, BTreeSet};
@@ -936,6 +938,27 @@ impl Project {
             knows: Past::new(from_id, from).known(&self.list.exchanges),
             known: Past::new(to_id, to).known(&self.list.exchanges),
         };
+        let is_at_work = |copy: &Copy| {
+            let config = config_of(&copy.path).ok();
+            let dir = config.map(|config| join(&join(&copy.path, &config.location), "store"));
+            let task = dir.and_then(|dir| steps::last_task(&dir));
+            task.is_some_and(|task| task.is_at_work)
+        };
+        brought.is_from_at_work = other.as_ref().is_some_and(is_at_work);
+        if into == Side::Project {
+            let others = start.others(&self.list.exchanges);
+            let copies = self.list.copies.iter();
+            let copies = copies.filter(|copy| others.contains(&copy.id));
+            let along = copies.map(|copy| Along {
+                name: copy.name.clone(),
+                is_at_work: is_at_work(copy),
+            });
+            brought.along = along.collect();
+            let carriers = start.carriers(&self.list.exchanges);
+            let copies = self.list.copies.iter();
+            let copies = copies.filter(|copy| carriers.contains(&copy.id));
+            brought.carried_by = copies.map(|copy| copy.name.clone()).collect();
+        }
         let common = Common::new(
             &self.folder.store,
             to,
@@ -1007,7 +1030,8 @@ impl Project {
         plan.files.store_contents(&changes)?;
 
         // What both have from now on, unless one side only seems to have deleted it.
-        let mut next = state.root;
+        let root = state.root;
+        let mut next = root;
         let project = &self.folder.store;
         if into == Side::Project {
             adopt(project, &copy.store, next, base)?;
@@ -1085,6 +1109,21 @@ impl Project {
                 (point.before, point.after) = (step.before, step.after);
             }
             brought.snapshot = written.snapshot;
+        }
+        if let Some(merge) = &brought.snapshot {
+            let (from, to) = match into {
+                Side::Project => (&copy, &self.folder),
+                Side::Copy => (taken.as_ref().unwrap_or(&self.folder), &copy),
+            };
+            // The files are there. Why they are so is less important.
+            if to.config.save_requests
+                && let Err(err) =
+                    bring_requests(&from.store, &root, &to.store, merge, &brought.moved)
+            {
+                warn(format!(
+                    "Warning: it is not known here for which requests these lines were written: {err:#}"
+                ));
+            }
         }
         let project = &mut self.folder.store;
         if into == Side::Copy {
@@ -1510,6 +1549,19 @@ pub struct Brought {
     pub clashes: Vec<Clash>,
     pub skipped: Vec<Skipped>,
     pub snapshot: Option<Snapshot>,
+    /// Other copies whose work came along and is new to the project.
+    pub along: Vec<Along>,
+    /// Copies that brought some of this work into the project before.
+    pub carried_by: Vec<String>,
+    /// The agent in the copy that this was taken from has not given its answer yet.
+    pub is_from_at_work: bool,
+}
+
+/// Another copy whose work is part of what was merged.
+pub struct Along {
+    pub name: String,
+    /// Its agent has not given its answer yet.
+    pub is_at_work: bool,
 }
 
 /// Whether a folder that the path goes through is a link, which can lead out of top.

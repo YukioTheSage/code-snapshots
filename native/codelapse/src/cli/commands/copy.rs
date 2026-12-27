@@ -626,8 +626,16 @@ fn run_merge(call: &Call) -> Result<Reply> {
             reply.set(
                 "message",
                 match count {
-                    0 => format!("The project already has all the work of copy {name}"),
-                    _ => format!("Merged copy {name}: {}", files(count)),
+                    0 => format!(
+                        "The project already has all the work of copy {name}{}",
+                        carried(&brought)
+                    ),
+                    _ => format!(
+                        "Merged copy {name}: {}{}{}",
+                        files(count),
+                        carried(&brought),
+                        along(&brought)
+                    ),
                 },
             );
         }
@@ -704,6 +712,10 @@ fn run_take(call: &Call) -> Result<Reply> {
             let count = count(&brought);
             let text = match (count, brought.clashes.is_empty()) {
                 (0, true) => format!("Copy {name} already has everything from copy {from}"),
+                (_, true) if brought.is_from_at_work => format!(
+                    "Took {} from copy {from}. Its agent is still at work, so some of it may be half done. If something in it is broken, leave that alone and run this again later",
+                    files(count)
+                ),
                 (_, true) => format!("Took {} from copy {from}", files(count)),
                 (_, false) => format!(
                     "Took {} from copy {from}. Both changed the files in conflicts. Settle them before you go on",
@@ -715,6 +727,41 @@ fn run_take(call: &Call) -> Result<Reply> {
         Outcome::Done => {}
     }
     Ok(reply)
+}
+
+/// Why a merge brings less than was done in the copy.
+fn carried(brought: &Brought) -> String {
+    let names = brought.carried_by.join(", ");
+    match brought.carried_by.len() {
+        0 => String::new(),
+        1 => format!(". Some of its work came earlier, with copy {names}, which had taken it"),
+        _ => format!(". Some of its work came earlier, with copies {names}, which had taken it"),
+    }
+}
+
+/// What a merge brought besides the work of its own copy, which nobody may expect.
+fn along(brought: &Brought) -> String {
+    if brought.along.is_empty() {
+        return String::new();
+    }
+    let copies = |names: &[&str]| {
+        let word = if names.len() == 1 { "copy" } else { "copies" };
+        format!("{word} {}", names.join(", "))
+    };
+    let all: Vec<&str> = brought.along.iter().map(|one| &one.name[..]).collect();
+    let at_work = brought.along.iter().filter(|one| one.is_at_work);
+    let at_work: Vec<&str> = at_work.map(|one| &one.name[..]).collect();
+    let mut text = format!(
+        ". It had taken work from {}, which is now in the project too",
+        copies(&all)
+    );
+    if !at_work.is_empty() {
+        text += &format!(
+            ". Agents are still at work in {}, so that part may be half done until it is merged as well. Tell the user",
+            copies(&at_work)
+        );
+    }
+    text
 }
 
 fn fail_unsettled(reply: &mut Reply, name: &str) {
@@ -759,6 +806,11 @@ fn show_brought(project: &Project, brought: &Brought) -> Reply {
     if !brought.clashes.is_empty() {
         let clashes = brought.clashes.iter();
         reply.set("conflicts", clashes.map(show_clash).collect::<Value>());
+    }
+    if !brought.along.is_empty() {
+        let along = brought.along.iter();
+        let along = along.map(|one| json!({ "copy": one.name, "isAtWork": one.is_at_work }));
+        reply.set("alsoFrom", along.collect::<Value>());
     }
     if let Some(snapshot) = &brought.snapshot {
         reply.set("snapshot", show::snapshot(snapshot));

@@ -49,6 +49,7 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `api.test.mjs`       | `api`, `batch`, `serve` and `watch`                               |
 | `worktree.test.mjs`  | Worktrees, against what git makes, also when stopped midway       |
 | `agent.test.mjs`     | Steps of AI agents, their hooks, and undoing one step             |
+| `reasons.test.mjs`   | Requests that come with merges of copies, and helpers in copies   |
 | `why.test.mjs`       | Saved requests, and who wrote a line, in random histories         |
 | `copy.test.mjs`      | Copies of a project, and bringing changes together                |
 | `spare.test.mjs`     | Copies made in advance, against others, also when stopped midway  |
@@ -197,6 +198,15 @@ After a restore or an undo, it goes on where the files came from. If the snapsho
 are gone, the notes of the requests say who wrote a line. A test makes random histories in which
 each line names its writer. `CODELAPSE_HISTORIES=120` makes more of them than usual.
 
+A merge brings lines, but the steps that wrote them stay in the store of the copy. So
+`engine/copies/reasons.rs` asks `why` there, and each request goes along with the hashes of its
+lines and the ID of the merge. This is the same note that a deleted step leaves. The answer mostly
+comes after the merge, so the hook at the end also writes it to the project.
+
+**Helpers in copies.** An agent can stay in the project and send helpers into copies. The hooks then
+name the project as the folder. `elsewhere` in `cli/agents/hook.rs` goes by the file of an edit, or by
+the `cd` that a command begins with. The end of the agent, or of the helper, is passed on to the copies.
+
 **Copies for agents** (`engine/copies.rs`, `engine/bring.rs`). A copy is a folder with a
 store of its own. The packs of the project's store are hard links there, so that only the
 files are written. It is made under a hidden name and renamed when it is complete. Nobody
@@ -322,8 +332,10 @@ names and removes nothing.
 - The hooks in Cursor itself, and of any agent on Windows and macOS. Claude Code 2.1.358,
   Codex 0.180.0 and Copilot CLI 1.0.129 were run on Linux, with a stand-in for the model.
 - Saving requests with Copilot CLI and Cursor.
-- Copies, and notes between agents in them, on Windows and macOS, and this version of the notes
-  with real models. An early trial with hand-made notes and Claude Sonnet is what they are based on.
+- Copies, and notes between agents in them, on Windows and macOS.
+- Real models inside a real Claude Code, Codex or Copilot CLI. Six real Claude agents worked with copies, notes
+  and requests, but through a script that calls the hooks as Claude Code does.
+- Helpers in copies, apart from tests that imitate the calls.
 - Links between two real computers, on Windows and macOS, and with real models. The tests use folders on one computer. A trial
   had a network of its own for each of them on Linux, with 40 ms each way to the server and a cable that was pulled for 8 seconds.
 - macOS. The code passes the compiler's checks for it, but has not run there.
