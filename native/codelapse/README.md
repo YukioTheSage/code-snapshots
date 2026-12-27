@@ -61,6 +61,7 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `mixed.test.mjs`        | Copies that take, merge, go and come back, in random histories     |
 | `reasons.test.mjs`      | Requests that come with merges of copies, and helpers in copies   |
 | `why.test.mjs`          | Saved requests, and who wrote a line, in random histories         |
+| `repair.test.mjs`       | The note after failed tests, 102 breaks, and the background notice |
 | `link.test.mjs`         | Linked computers, each a folder here, with a real server, in random histories too |
 | `extension.test.mjs`    | What is passed on to the extension, with a stand-in for it        |
 
@@ -194,7 +195,9 @@ were and as they are. So a step can be undone when the snapshot before it is gon
 other steps did in the meantime is taken out, and an edit only counts for the files it
 names. Which steps are under way is in `store/agents`; limits do not delete what those
 need. The hook does nothing in a project that was not set up. It answers only if there is
-something to tell, see below.
+something to tell, see below. After a test run it also notes a pass in `store/last-check`,
+or when the tests fail says what changed since then (`engine/repair.rs`). A notice that
+Claude Code sends when a background command ends is not saved as the request of the user.
 
 An undo looks at each of these files as it is now. If it is as the step left it, the old
 one comes back. If it was edited since, the two changes are put together line by line, and

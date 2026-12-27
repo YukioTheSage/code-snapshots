@@ -121,6 +121,21 @@ Good to know:
 
 `codelapse agent remove all` takes the hooks out again and leaves other hooks alone.
 
+### When the tests fail
+
+```sh
+codelapse check npm test
+```
+
+It runs the tests, shows their output, and if they fail says what changed since they last
+passed, who changed it and what each of them was asked. After `codelapse agent setup`,
+Claude Code, Codex and GitHub Copilot CLI get the same note by themselves. The user wanted
+every request. Repair the code so that each still holds. `codelapse agent undo` takes one
+edit back. `codelapse config set agentAlerts false` turns the notes off.
+
+If a test always failed, it does not count. If the files are as they were when the tests
+passed, the cause is outside them.
+
 ### Why a line is there
 
 ```sh

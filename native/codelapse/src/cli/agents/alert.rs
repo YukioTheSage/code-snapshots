@@ -373,6 +373,11 @@ impl Listener<'_> {
         crate::json::merge(&mut answer["hookSpecificOutput"], &fields);
         answer
     }
+
+    /// The note after a failed test, for the model.
+    pub fn answer_text(&self, text: &str) -> Value {
+        self.answer(json!({ "additionalContext": text }))
+    }
 }
 
 fn place(other: &Other) -> String {

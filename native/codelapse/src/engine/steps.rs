@@ -496,6 +496,55 @@ pub struct Task {
     pub is_at_work: bool,
 }
 
+/// The last request of one session, in short, and whether that agent is still at work.
+#[derive(Clone, Default, Debug)]
+pub struct SessionTurn {
+    pub session: String,
+    pub request: String,
+    pub is_over: bool,
+    pub at: i64,
+}
+
+/// After this long without a step, an agent that has not answered counts as gone.
+pub const IDLE: i64 = 10 * 60 * 1000;
+
+/// The last request of each session that is still remembered.
+pub fn session_turns(store: &Store) -> Vec<SessionTurn> {
+    Running::load(store)
+        .turns
+        .into_iter()
+        .map(|turn| SessionTurn {
+            session: turn.session,
+            request: turn.request,
+            is_over: turn.is_over,
+            at: turn.at,
+        })
+        .collect()
+}
+
+/// Whether this session still has a command or an edit under way.
+pub fn session_busy(store: &Store, session: &str) -> bool {
+    Running::load(store)
+        .steps
+        .iter()
+        .any(|step| step.work.session == session)
+}
+
+/// The author is still at work: a command is running, or it has not answered and
+/// did something in the last 10 minutes.
+pub fn author_at_work(store: &Store, session: &str) -> bool {
+    if session_busy(store, session) {
+        return true;
+    }
+    let Some(turn) = session_turns(store)
+        .into_iter()
+        .find(|turn| turn.session == session)
+    else {
+        return false;
+    };
+    !turn.is_over && now_ms() - turn.at < IDLE
+}
+
 /// What the agents in a folder do or did last, by its store. The file is replaced as a
 /// whole, so this needs no lock.
 pub fn last_task(store_dir: &str) -> Option<Task> {

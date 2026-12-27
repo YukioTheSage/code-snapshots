@@ -54,6 +54,8 @@ pub struct Command {
     pub ask: Option<&'static Ask>,
     /// Shown when it fails.
     pub suggestions: &'static [&'static str],
+    /// More words after the named ones, such as the test command of `check`.
+    pub rest: bool,
 }
 
 impl Command {
@@ -72,7 +74,12 @@ impl Command {
             run,
             ask: None,
             suggestions: &[],
+            rest: false,
         }
+    }
+
+    pub const fn rest(self) -> Command {
+        Command { rest: true, ..self }
     }
 
     pub const fn alias(self, alias: &'static str) -> Command {

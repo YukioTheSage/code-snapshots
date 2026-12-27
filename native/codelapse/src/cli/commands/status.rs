@@ -27,6 +27,13 @@ pub static COMMANDS: &[Command] = &[
         run_why,
     ),
     Command::new(
+        "check",
+        "<command>",
+        "Run the tests, show their output, and if they fail say what changed since they last passed",
+        super::check::run,
+    )
+    .rest(),
+    Command::new(
         "setup",
         "[command]",
         "Save a command that runs in each new worktree and copy, such as \"npm install\"",

@@ -4,6 +4,7 @@
 pub mod agent;
 mod analyze;
 mod batch;
+mod check;
 mod chunk;
 mod config;
 mod copy;

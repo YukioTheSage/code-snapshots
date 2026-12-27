@@ -9,6 +9,7 @@ use super::edits::edited;
 use super::{Agent, find, names, project_of};
 use crate::cli::call::{Call, Reply, Session, is_top_of_drive};
 use crate::engine::copies::others::{Content, copies_of, project_of as project_of_copy};
+use crate::engine::repair::{self, Seen};
 use crate::engine::steps::{self, Asked, NO_ID, Work};
 use crate::engine::{Access, Config, Store, requests};
 use crate::fs;
@@ -165,18 +166,42 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
         }
         (_, Some(work)) => {
             let saved = steps::end(&mut store, &config, &work)?;
+            let command = command_in(input).unwrap_or_default().to_owned();
+            let during: Vec<String> = if repair::is_test(&command) {
+                saved
+                    .as_ref()
+                    .and_then(|saved| saved.step.as_ref())
+                    .map(|step| wrote(&store, &step.before, &step.after))
+                    .unwrap_or_default()
+                    .into_iter()
+                    .map(|(path, ..)| path)
+                    .collect()
+            } else {
+                Vec::new()
+            };
+            let repair = if is_told {
+                repair_after_tool(
+                    &mut store, &config, agent, &event, &said, &command, session, &during,
+                )
+                .ok()
+                .flatten()
+            } else {
+                None
+            };
             if event != "posttooluse" || !is_told {
-                return Ok(None);
+                drop(store);
+                return Ok(repair.map(|text| listener.answer_text(&text)));
             }
             let step = saved.and_then(|saved| saved.step);
             let done = Done {
                 wrote: step.map_or(Vec::new(), |step| wrote(&store, &step.before, &step.after)),
-                command: command_in(input).unwrap_or_default().to_owned(),
+                command,
                 ..Done::default()
             };
             // The others may be waiting for it.
             drop(store);
-            return Ok(listener.note(&done).ok().flatten());
+            let copy = listener.note(&done).ok().flatten();
+            return Ok(merge_notes(copy, repair, &listener));
         }
         ("stop" | "subagentstop" | "interrupt", None) => {
             steps::end_all(&mut store, &config, session, worker)?;
@@ -210,6 +235,29 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
             }
         }
         (_, None) => {
+            let request = json::text(&said, "prompt");
+            // Claude Code sends the end of a background command as a prompt of its
+            // own. That is not what the user asked, and saving it would make why
+            // and the notes of other agents name the wrong task.
+            if repair::is_host_message(request) {
+                let output = repair::host_output(request).unwrap_or_default();
+                let command = command_from_notice(request);
+                let repair = if is_told && repair::is_test(&command) {
+                    let outcome = repair::judge(&command, &output, false, None);
+                    let seen = Seen {
+                        output: &output,
+                        session,
+                        during: &[],
+                    };
+                    repair::after_run(&mut store, &config, &command, &output, outcome, &seen)
+                        .ok()
+                        .flatten()
+                } else {
+                    None
+                };
+                drop(store);
+                return Ok(repair.map(|text| listener.answer_text(&text)));
+            }
             let id = match turn {
                 "" => random_hex::<8>(),
                 id => id.to_owned(),
@@ -218,7 +266,6 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
                 id,
                 ..Asked::default()
             };
-            let request = json::text(&said, "prompt");
             if config.agent_alerts {
                 asked.request = in_short(&hide(start_of(request)).0);
             }
@@ -229,6 +276,117 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
         }
     }
     Ok(None)
+}
+
+/// After a test command: remember a pass, or say what changed since the last one.
+fn repair_after_tool(
+    store: &mut Store,
+    config: &Config,
+    agent: &Agent,
+    event: &str,
+    said: &Value,
+    command: &str,
+    session: &str,
+    during: &[String],
+) -> Result<Option<String>> {
+    if !hears(agent) || !repair::is_test(command) {
+        return Ok(None);
+    }
+    let output = tool_output(said);
+    let background = said["tool_input"]["run_in_background"] == true
+        || said["tool_input"]["runInBackground"] == true;
+    if repair::is_background_start(background, &output) {
+        return Ok(None);
+    }
+    let failed = event == "posttoolusefailure";
+    // Codex does not say whether the command failed. The result line decides.
+    // Claude Code and Copilot say so: PostToolUse is a success, unless a pipe hid it.
+    let outcome = if agent.name == "codex" || repair::is_piped(command) {
+        repair::judge(command, &output, false, None)
+    } else if failed {
+        repair::Outcome::Fail
+    } else {
+        repair::Outcome::Pass
+    };
+    let seen = Seen {
+        output: &output,
+        session,
+        during,
+    };
+    repair::after_run(store, config, command, &output, outcome, &seen)
+}
+
+fn tool_output(said: &Value) -> String {
+    let mut parts = Vec::new();
+    for name in ["error", "tool_response", "stderr", "stdout"] {
+        let text = json::text(said, name);
+        if !text.is_empty() {
+            parts.push(text.to_owned());
+        }
+    }
+    match &said["tool_response"] {
+        Value::String(text) if !text.is_empty() && !parts.iter().any(|had| had == text) => {
+            parts.push(text.clone());
+        }
+        Value::Object(_) | Value::Array(_) => parts.push(said["tool_response"].to_string()),
+        _ => {}
+    }
+    if let Some(text) = said["tool_result"]["text_result_for_llm"].as_str() {
+        parts.push(text.to_owned());
+    }
+    if let Some(text) = said["toolResult"]["textResultForLlm"].as_str() {
+        parts.push(text.to_owned());
+    }
+    parts.join("\n")
+}
+
+/// The command named in a background notice, if it is there.
+fn command_from_notice(prompt: &str) -> String {
+    for line in prompt.lines() {
+        let line = line.trim();
+        if let Some(rest) = line.strip_prefix("Background command \"")
+            && let Some(command) = rest.strip_suffix('"')
+        {
+            return command.to_owned();
+        }
+        if let Some(at) = line.find("Background command \"") {
+            let rest = &line[at + "Background command \"".len()..];
+            if let Some(end) = rest.find('"') {
+                return rest[..end].to_owned();
+            }
+        }
+    }
+    // Without the command, a notice that talks of tests still counts as a test run.
+    if prompt.to_lowercase().contains("test") {
+        "npm test".into()
+    } else {
+        String::new()
+    }
+}
+
+fn merge_notes(copy: Option<Value>, repair: Option<String>, listener: &Listener) -> Option<Value> {
+    match (copy, repair) {
+        (None, None) => None,
+        (Some(copy), None) => Some(copy),
+        (None, Some(repair)) => Some(listener.answer_text(&repair)),
+        (Some(mut copy), Some(repair)) => {
+            let old = copy["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .or_else(|| copy["additionalContext"].as_str())
+                .unwrap_or("")
+                .to_owned();
+            let text = if old.is_empty() {
+                repair
+            } else {
+                format!("{old}\n\n{repair}")
+            };
+            if copy.get("additionalContext").is_some() {
+                copy["additionalContext"] = text.clone().into();
+            }
+            copy["hookSpecificOutput"]["additionalContext"] = text.into();
+            Some(copy)
+        }
+    }
 }
 
 /// Enough of a message for all that is kept of it. A log that was pasted can have

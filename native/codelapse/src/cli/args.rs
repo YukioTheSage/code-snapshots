@@ -5,7 +5,7 @@ use super::call::Given;
 use super::command::{Command, Opt};
 use super::commands::{find_command, find_group, options_of};
 use super::help;
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
@@ -76,6 +76,12 @@ pub fn parse(args: Vec<String>) -> Result<Parsed> {
         }
     }
     rest.extend(args);
+
+    // A command with more words, such as `check npm test --watch`, takes those
+    // words as they are. Options of CodeLapse then have to come first.
+    if let Some(command) = command.filter(|command| command.rest) {
+        return rest_request(command, rest, &words, is_empty);
+    }
 
     let options = command.map(options_of).unwrap_or_default();
     let found = read_options(rest, &options)?;
@@ -158,6 +164,68 @@ fn read_options(mut rest: VecDeque<String>, own: &[Opt]) -> Result<Found> {
     Ok(found)
 }
 
+/// Options of CodeLapse first, then the command to run, with its own options.
+fn rest_request(
+    command: &'static Command,
+    mut rest: VecDeque<String>,
+    words: &[String],
+    is_empty: bool,
+) -> Result<Parsed> {
+    let mut found = Found::new();
+    let mut args = Vec::new();
+    while let Some(arg) = rest.pop_front() {
+        if arg == "--" {
+            args.extend(rest);
+            break;
+        }
+        if arg == "-" || !arg.starts_with('-') {
+            args.push(arg);
+            args.extend(rest);
+            break;
+        }
+        let name = arg.split_once('=').map_or(arg.as_str(), |(name, _)| name);
+        let Some(option) = GLOBAL_OPTIONS.iter().find(|option| option.is_named(name)) else {
+            args.push(arg);
+            args.extend(rest);
+            break;
+        };
+        let text = if option.value.is_empty() {
+            String::new()
+        } else if let Some((_, value)) = arg.split_once('=') {
+            value.to_owned()
+        } else {
+            rest.pop_front().with_context(|| {
+                format!(
+                    "option '--{} <{}>' argument missing",
+                    option.name, option.value
+                )
+            })?
+        };
+        found.insert(option.name.into(), Given { text, list: None });
+    }
+    if found.contains_key("version") {
+        return Ok(Parsed::Print {
+            text: VERSION.into(),
+            ok: true,
+        });
+    }
+    let wants_help = found.contains_key("help");
+    if wants_help || is_empty {
+        return Ok(Parsed::Print {
+            text: help::text(words, Some(command)),
+            ok: true,
+        });
+    }
+    found.insert(
+        String::new(),
+        Given {
+            list: Some(args),
+            ..Given::default()
+        },
+    );
+    into_request(command, found)
+}
+
 fn into_request(command: &'static Command, mut options: Found) -> Result<Parsed> {
     let args = options
         .remove("")
@@ -180,7 +248,7 @@ fn into_request(command: &'static Command, mut options: Found) -> Result<Parsed>
             missing.trim_matches(['<', '>'])
         );
     }
-    if args.len() > command.arg_count() {
+    if args.len() > command.arg_count() && !command.rest {
         bail!(
             "too many arguments for '{}'. Put text with spaces in quotes.",
             command.name

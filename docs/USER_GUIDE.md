@@ -255,6 +255,9 @@ snapshot you can look at all it did, and take it back.
 - **Why is this line here?** After `codelapse config set saveAgentRequests true`, CodeLapse also
   saves what you ask for. `codelapse why src/cart.js:12` then shows the request behind a line. See
   [Why a line is there](../cli/README.md#why-a-line-is-there).
+- **When the tests fail:** `codelapse check npm test` runs them and, if they fail, says what
+  changed since they last passed. After agent setup, the agent hears the same. See
+  [When the tests fail](../cli/README.md#when-the-tests-fail).
 - **Several agents at once:** give each [a copy of the project](#copies-for-several-agents).
   If each needs a Git branch of its own, use **CodeLapse: New Worktree**.
 
