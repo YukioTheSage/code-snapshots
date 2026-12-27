@@ -355,7 +355,9 @@ for (const mode of ['', 'undo', 'restore']) {
             } else if (one !== own && !isNewer(one, own)) {
               // It went back, or something else took its place. Only somebody who had
               // it can decide that, and an undo never takes it from who wrote it.
-              assert.ok(had.get(from).has(own), story());
+              // A restore can go back to the history before this one, which is not followed.
+              const isOld = mode === 'restore' && !own.startsWith(`${seed}-`);
+              assert.ok(isOld || had.get(from).has(own), story());
               assert.ok(mode === 'restore' || by.get(own) !== to, story());
             }
           });
@@ -394,6 +396,10 @@ for (const mode of ['', 'undo', 'restore']) {
           done.push(args.join(' '));
           if (out.snapshot) steps.push([to, out.snapshot.id]);
           join(to, from, old, theirs, out);
+          if (mode === 'restore' && out.success) {
+            // What somebody took back before is passed on like any other change.
+            had.get(from).forEach((one) => had.get(to).add(one));
+          }
         } else if (what < 17 && mode && steps.length) {
           const [where, id] = steps[pick(steps.length)];
           const { out } = where.run(['agent', 'undo', id]);
