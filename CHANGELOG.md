@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
+- The extension sent its events, and its log while a client followed it, also to programs that
+  had connected to it without the key from the connection file.
 - A cloned repository could write files outside its own folder as soon as any
   command ran in it, through links and a made-up record of a stopped restore.
 - Files that are there to hold secrets, such as `.env` and private keys, are never
@@ -169,6 +171,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Command line versions before 3 let a running VS Code answer. There, a Git commit from a
+  snapshot kept files that the snapshot had deleted, added new files without being asked to,
+  and first restored your files to the snapshot. Now the program makes the commit and says
+  what it left out. `codelapse git auto-commit` no longer fails there if nothing changed.
+- "Save All" could take several snapshots for one rule at once.
+- **Save Snapshot** kept showing "Saving..." if the panel was hidden before the snapshot was done.
+- **Prepare Code Search** stopped with an error if a snapshot was taken while Gemini read the code.
 - Removing a worktree or copy deleted ignored files in it without a word, such as an edited
   `.env`, a database, or a Git repository in an ignored folder. They are kept now.
 - `codelapse worktree remove` also removed a worktree in the middle of a rebase, merge,

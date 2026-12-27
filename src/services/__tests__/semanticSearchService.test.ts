@@ -141,6 +141,18 @@ const CART = `export class Cart {
     expect(read).toEqual(['title: new.ts | text: export const answer = 42;\n']);
   });
 
+  it('also reads what a snapshot adds meanwhile', async () => {
+    key = 'secret';
+    const answer = (fetch as jest.Mock).getMockImplementation() as typeof fetch;
+    (fetch as jest.Mock).mockImplementationOnce(async (...request) => {
+      write('farm.txt', 'cow, goat, hen\n');
+      await manager.takeSnapshot('second');
+      return await answer(...(request as Parameters<typeof fetch>));
+    });
+    await expect(service.prepare()).resolves.toMatchObject({ read: 4 });
+    expect(read.join()).toContain('goat');
+  });
+
   it('still finds words when the AI model does not answer', async () => {
     key = 'secret';
     await service.prepare();
