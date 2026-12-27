@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Snapshots leave out what Git leaves out because of `.git/info/exclude`, your
   own ignore file for all repositories, and `.gitignore` files above the project
   folder. The snapshot store keeps itself out of Git.
+- On Windows a path from a stored file or another computer can no longer have a folder named
+  only with dots and spaces, such as `...`. Windows drops those, so it could mean another folder.
 
 ### Added
 
