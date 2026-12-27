@@ -13,6 +13,7 @@ pub mod filter;
 pub mod find;
 mod git;
 mod hooks;
+mod link;
 mod requests;
 mod rules;
 mod search;
@@ -64,6 +65,12 @@ pub static GROUPS: &[Group] = &[
         "",
         "Steps of AI agents: save each one, and undo one alone",
         agent::COMMANDS,
+    ),
+    group(
+        "link",
+        "",
+        "Let agents on several computers know of each other's work",
+        link::COMMANDS,
     ),
     group(
         "rules",

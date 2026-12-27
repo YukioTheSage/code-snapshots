@@ -11,6 +11,8 @@ use crate::engine::alerts::{Change, Standing, print_of, show_changes, standing};
 use crate::engine::copies::others::{Content, Other, Theirs, look_at_others};
 use crate::engine::told::Told;
 use crate::engine::{Config, Store};
+use crate::link::Link;
+use crate::link::news::look_at_computers;
 use crate::path::join;
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -20,7 +22,23 @@ const MOST_SHOWN: usize = 3;
 /// Bytes of the changes in one file.
 const LONGEST: usize = 2500;
 
-const HEAD: &str = "[CodeLapse] A note about work that is done at the same time in another copy of this project. The user set this up so that all of it fits together.";
+fn head(others: &[Other]) -> String {
+    let is_far = |other: &Other| other.is_computer;
+    let place = match (others.iter().any(is_far), others.iter().all(is_far)) {
+        (false, _) => "in another copy of this project",
+        (_, true) => "in this project on another computer",
+        _ => "in other copies of this project, here or on another computer",
+    };
+    format!(
+        "[CodeLapse] A note about work that is done at the same time {place}. The user set this up so that all of it fits together."
+    )
+}
+
+/// A computer can be called like a copy.
+fn key_of(other: &Other) -> String {
+    let kind = if other.is_computer { "computer " } else { "" };
+    format!("{kind}{}", other.name)
+}
 
 /// These give a note to the model, and the reason if an edit is held.
 pub fn hears(agent: &Agent) -> bool {
@@ -37,6 +55,8 @@ pub struct Listener<'a> {
     pub workspace: &'a str,
     pub config: &'a Config,
     pub config_of: &'a dyn Fn(&str) -> Result<Config>,
+    /// If the project is linked with other computers.
+    pub link: Option<&'a Link>,
 }
 
 /// What a step did, as far as others may care.
@@ -80,7 +100,11 @@ pub fn wrote(
 
 impl Listener<'_> {
     fn others(&self, first: &[String]) -> Vec<Other> {
-        look_at_others(self.workspace, self.config, self.config_of, first)
+        let mut others = look_at_others(self.workspace, self.config, self.config_of, first);
+        if let Some(link) = self.link {
+            others.extend(look_at_computers(link, self.workspace, first));
+        }
+        others
     }
 
     fn told(&self) -> Result<Told> {
@@ -93,7 +117,7 @@ impl Listener<'_> {
     }
 
     fn is_news(&self, told: &mut Told, other: &Other, file: &Theirs) -> bool {
-        self.is_new(told, &["change", &other.name, &file.path, &print_of(file)])
+        self.is_new(told, &["change", &key_of(other), &file.path, &print_of(file)])
     }
 
     /// The answer that holds an edit, unless it can go on.
@@ -115,7 +139,7 @@ impl Listener<'_> {
                     }
                     let once = |told: &mut Told, what: &str| {
                         let since = file.before.text().unwrap_or("-");
-                        self.is_new(told, &[what, &other.name, &file.path, since])
+                        self.is_new(told, &[what, &key_of(other), &file.path, since])
                     };
                     if file.path == *path {
                         if !is_new_clash(file, &now, after) || !once(&mut told, "lines") {
@@ -151,7 +175,8 @@ impl Listener<'_> {
             return Ok(None);
         }
         let text = format!(
-            "{HEAD}\n\n{}\n\nIf your edit is still right after that, make it again and it goes through.",
+            "{}\n\n{}\n\nIf your edit is still right after that, make it again and it goes through.",
+            head(&others),
             parts.join("\n\n")
         );
         Ok(Some(self.answer(json!({
@@ -214,7 +239,7 @@ impl Listener<'_> {
                     mine.touched();
                     let used = theirs.uses(mine);
                     for one in used.iter().filter(|one| one.is_certain) {
-                        let parts_of = ["use", &other.name, &file.path, path, &one.name];
+                        let parts_of = ["use", &key_of(other), &file.path, path, &one.name];
                         if self.is_new(&mut told, &parts_of) {
                             parts.push(format!(
                                 "You just changed {} in {path}, and {} uses it in {}, which is new there. Both will be merged. {}",
@@ -232,7 +257,7 @@ impl Listener<'_> {
                 .as_ref()
                 .filter(|task| task.is_at_work && !task.request.is_empty());
             if let Some(task) = task
-                && self.is_new(&mut told, &["task", &other.name, &task.request])
+                && self.is_new(&mut told, &["task", &key_of(other), &task.request])
             {
                 parts.insert(0, format!(
                     "Another agent is at work {}. It was asked: \"{}\". This is only for you to know; do not do its task.",
@@ -245,13 +270,14 @@ impl Listener<'_> {
         if parts.is_empty() {
             return Ok(None);
         }
-        let text = format!("{HEAD}\n\n{}", parts.join("\n\n"));
+        let text = format!("{}\n\n{}", head(&others), parts.join("\n\n"));
         Ok(Some(self.answer(json!({ "additionalContext": text }))))
     }
 
     fn who(&self, other: &Other) -> String {
         match &other.task {
             Some(_) => format!("the agent {}", place(other)),
+            None if other.is_computer => format!("computer {}", other.name),
             None if other.name.is_empty() => "the project".into(),
             None => format!("copy {}", other.name),
         }
@@ -276,8 +302,14 @@ impl Listener<'_> {
         let why = match request {
             "" => String::new(),
             request => {
-                self.is_new(told, &["task", &other.name, request]);
+                self.is_new(told, &["task", &key_of(other), request]);
                 format!(" while working on: \"{request}\"")
+            }
+        };
+        let why = match &other.last_heard {
+            None => why,
+            Some(time) => {
+                format!("{why} (this can be old: nothing was heard from that computer for {time})")
             }
         };
         let texts = (file.before.text(), file.after.text());
@@ -298,14 +330,16 @@ impl Listener<'_> {
     /// What to do about it. Whoever works in the project itself cannot get anything from
     /// a copy but by a merge, which is for the user to decide.
     fn advice(&self, other: &Other) -> String {
-        let is_copy = self.is_copy();
+        let can_take = other.is_computer || self.is_copy();
         let command = match &other.name[..] {
+            name if other.is_computer => format!("codelapse link take {name}"),
             "" => "codelapse copy update".to_owned(),
             name => format!("codelapse copy take {name}"),
         };
-        if is_copy {
+        if can_take {
+            let to = if other.is_computer { "this folder" } else { "your copy" };
             format!(
-                "Both works will be merged, so yours has to fit this. Run \"{command}\" now: it brings everything that is new there into your copy, and your own changes stay. Then go on with your task on top of it."
+                "Both works will be merged, so yours has to fit this. Run \"{command}\" now: it brings everything that is new there into {to}, and your own changes stay. Then go on with your task on top of it."
             )
         } else {
             "That work will be merged into this folder, so yours has to fit it. Leave those lines alone if your task allows it.".into()
@@ -330,6 +364,7 @@ impl Listener<'_> {
 
 fn place(other: &Other) -> String {
     match &other.name[..] {
+        name if other.is_computer => format!("on computer {name}"),
         "" => "in the project itself".into(),
         name => format!("in copy {name}"),
     }

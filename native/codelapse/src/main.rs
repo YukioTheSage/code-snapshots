@@ -2,7 +2,8 @@
 //!
 //! `engine` does the work and knows nothing about how it is asked for. `cli`
 //! holds everything around it: the command line, the same commands as JSON
-//! calls, and the connection to a running VS Code. The other modules are used
+//! calls, and the connection to a running VS Code. `link` connects the project with the
+//! same one on other computers. The other modules are used
 //! by both.
 
 mod cli;
@@ -12,6 +13,7 @@ mod engine;
 mod fs;
 mod git;
 mod json;
+mod link;
 mod path;
 mod secrets;
 mod settings;

@@ -13,6 +13,7 @@ use crate::engine::steps::{self, Asked, NO_ID, Work};
 use crate::engine::{Access, Store};
 use crate::fs;
 use crate::json;
+use crate::link::Link;
 use crate::path::{base_name, from_system, inside, is_full, join, parent};
 use crate::secrets::hide;
 use crate::util::{hex, random_hex};
@@ -88,6 +89,10 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
         };
         session.config()
     };
+    let link = Link::of(&workspace);
+    if let Some(link) = &link {
+        link.keep_running();
+    }
     let listener = Listener {
         agent,
         event: named_event,
@@ -96,6 +101,7 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
         workspace: &workspace,
         config: &config,
         config_of: &config_of,
+        link: link.as_ref(),
     };
     let is_told = config.agent_alerts && hears(agent);
     if is_read {

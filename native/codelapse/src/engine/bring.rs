@@ -22,6 +22,10 @@ pub const COPY: &str = "copy";
 /// The other copy, when things are taken from one.
 pub const OTHER: &str = "other";
 const MINE: &str = "this copy";
+/// Things can also come from another computer, whose name begins like this then.
+pub const COMPUTER: &str = "computer ";
+const HERE: &str = "this computer";
+const THERE: &str = "other computer";
 
 /// A file that both sides changed, in ways that cannot be put together.
 pub struct Clash {
@@ -70,14 +74,22 @@ pub struct Unsettled {
 fn title(from: &str) -> String {
     match from {
         "" => PROJECT.into(),
+        name if name.starts_with(COMPUTER) => name.into(),
         name => format!("{COPY} {name}"),
     }
+}
+
+/// How the lines between two versions call the two sides.
+fn titles(from: &str) -> [String; 2] {
+    let mine = if from.starts_with(COMPUTER) { HERE } else { MINE };
+    [mine.into(), title(from)]
 }
 
 impl Unsettled {
     /// The text with only the version of the copy, or of the other side.
     pub fn take_version(&self, text: &str, of_copy: bool) -> Option<String> {
-        take_side(text, [MINE, &title(&self.from)], of_copy)
+        let [mine, theirs] = titles(&self.from);
+        take_side(text, [&mine, &theirs], of_copy)
     }
 
     /// Whether both versions are still there.
@@ -85,9 +97,10 @@ impl Unsettled {
         if !self.beside.is_empty() {
             return fs::exists(&join(workspace, &self.beside));
         }
+        let [mine, theirs] = titles(&self.from);
         let marks = [
-            format!("{BOTH_START} {MINE}"),
-            format!("{BOTH_END} {}", title(&self.from)),
+            format!("{BOTH_START} {mine}"),
+            format!("{BOTH_END} {theirs}"),
         ];
         let data = fs::read(&join(workspace, &self.path)).unwrap_or_default();
         let text = String::from_utf8_lossy(&data);
@@ -121,6 +134,7 @@ impl Wish<'_> {
         match (self.into_copy, self.other) {
             (false, _) => (PROJECT, COPY),
             (true, "") => (COPY, PROJECT),
+            (true, name) if name.starts_with(COMPUTER) => (PROJECT, THERE),
             (true, _) => (COPY, OTHER),
         }
     }
@@ -503,7 +517,8 @@ impl Plan<'_> {
                 return Ok(Together::NoText);
             };
             let Some(text) = merge(base, mine, theirs) else {
-                let text = merge_with_both(base, mine, theirs, [MINE, &title(self.other)]);
+                let [here, there] = titles(self.other);
+                let text = merge_with_both(base, mine, theirs, [&here, &there]);
                 return Ok(Together::SameLines(text));
             };
             (state.hash, state.size) = self.files.make(text.into_bytes());
@@ -520,7 +535,7 @@ impl Plan<'_> {
         new: &FileMap,
         beside: &mut BTreeMap<String, String>,
     ) -> Result<()> {
-        let here = if wish.into_copy { COPY } else { PROJECT };
+        let (here, _) = wish.sides();
         for path in paths.iter().filter(|path| new.contains_key(*path)) {
             if !self.files.is_new(path) {
                 continue;
@@ -597,7 +612,7 @@ impl Plan<'_> {
         }
         let from = match self.other {
             "" => PROJECT,
-            name => name,
+            name => name.trim_start_matches(COMPUTER),
         };
         let name = base_name(path);
         let (stem, end) = match name.rfind('.') {

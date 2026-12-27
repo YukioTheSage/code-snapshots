@@ -242,6 +242,16 @@ pub struct Common<'a> {
 }
 
 impl<'a> Common<'a> {
+    /// For folders of which only the files that both had last are known.
+    pub fn none(store: &'a Store) -> Common<'a> {
+        Common {
+            project: store,
+            to: store,
+            folders: Default::default(),
+            all: Vec::new(),
+        }
+    }
+
     pub(super) fn new(
         project: &'a Store,
         to: &'a Store,
