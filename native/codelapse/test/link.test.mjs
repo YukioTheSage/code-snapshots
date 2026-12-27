@@ -359,6 +359,35 @@ test('only who has the code gets in', async (t) => {
   sync([ann, bob]);
 });
 
+linked('what is still on its way when a computer leaves does not bring it back', two, undefined, async ([ann, bob], { server, outer }) => {
+  // The program in the background, which has not heard of it yet.
+  fs.cpSync(outer.path('home-ann'), outer.path('home-late'), { recursive: true });
+  const late = at(ann, ann.dir, { ...ann.env, CODELAPSE_HOME: outer.path('home-late') });
+  ann.ok('link', 'leave');
+  ann.write('a.txt', LINES.replace('line 1', 'late 1'));
+  ann.create();
+  const comes = () => {
+    const { code, out } = late.run(['link', 'sync']);
+    assert.equal(code, 1);
+    assert.match(out.error, /This computer has left the link/);
+    assert.deepEqual(bob.ok('link', 'sync').computers ?? [], []);
+    assert.deepEqual(bob.ok('link', 'status').computers, []);
+  };
+  comes();
+  // The server still knows after a restart.
+  server.child.kill('SIGKILL');
+  await new Promise((resolve) => server.child.once('exit', resolve));
+  await serve(outer, ['--port', server.port]);
+  comes();
+  // Leaving once more, as after a stop in the middle, works.
+  assert.equal(late.ok('link', 'leave').warning, undefined);
+  // It can join again, as a new one.
+  const { code } = bob.ok('link', 'code');
+  ann.ok('link', 'join', code, '--name', 'ann');
+  sync([ann, bob]);
+  assert.deepEqual(changed(bob), ['a.txt']);
+});
+
 test('a server that is gone, or lost everything, costs nothing', async (t) => {
   const { all, server, outer } = await computers(t, two);
   const [ann, bob] = all;

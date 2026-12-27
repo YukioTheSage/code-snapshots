@@ -76,7 +76,10 @@ struct Inner {
 struct Device {
     number: u64,
     needs: Vec<String>,
+    /// There is no state of it, as it left or as the file got lost.
     is_gone: bool,
+    /// It said so itself, so it does not come back. Whoever joins again is a new one.
+    has_left: bool,
     #[serde(skip)]
     seen: Option<Instant>,
 }
@@ -477,6 +480,10 @@ impl Room {
         };
         let mut inner = lock(&self.inner);
         let old = inner.devices.get(device).cloned();
+        if old.as_ref().is_some_and(|old| old.has_left) {
+            // Its program in the background was still sending.
+            return Ok(told(403, "This computer has left the link"));
+        }
         if let Some(old) = &old
             && old.number >= number
         {
@@ -505,6 +512,7 @@ impl Room {
             number,
             needs,
             is_gone: false,
+            has_left: false,
             seen: Some(Instant::now()),
         };
         self.record(server, &mut inner, device, new)?;
@@ -516,6 +524,9 @@ impl Room {
         let Some(old) = inner.devices.get(device) else {
             return Ok(Answer(200, b"{}".to_vec()));
         };
+        if old.has_left {
+            return Ok(Answer(200, b"{}".to_vec()));
+        }
         if old.number >= number {
             return Ok(Answer(
                 410,
@@ -525,6 +536,7 @@ impl Room {
         let gone = Device {
             number,
             is_gone: true,
+            has_left: true,
             ..Device::default()
         };
         self.record(server, &mut inner, device, gone)?;
