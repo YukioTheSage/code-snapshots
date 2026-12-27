@@ -85,10 +85,13 @@ fn sync_folders(store: &Store, journal: &Journal) -> Result<()> {
     let folders: BTreeSet<&str> = paths.map(|path| parent(path)).collect();
     let sync_all = || {
         for mut folder in folders {
-            // An emptied folder is gone, and the one above it has to say so.
+            // An emptied folder is gone, also if a link has its name now. The one above it
+            // has to say so.
             loop {
                 match fs::sync_dir(&join(&store.workspace, folder)) {
-                    Err(fs::Error::NotFound) if !folder.is_empty() => folder = parent(folder),
+                    Err(fs::Error::NotFound | fs::Error::IsLink) if !folder.is_empty() => {
+                        folder = parent(folder);
+                    }
                     other => break other?,
                 }
             }

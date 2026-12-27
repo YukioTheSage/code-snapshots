@@ -76,6 +76,7 @@ struct Gap<'a> {
 }
 
 /// A folder, with what it went through up to now or to an earlier time.
+#[derive(Clone)]
 pub(super) struct Past {
     id: String,
     current: Current,
@@ -83,14 +84,17 @@ pub(super) struct Past {
     until: i64,
 }
 
+/// Sequences of snapshots in a folder.
+type Places = BTreeSet<i64>;
+
 /// What a folder has of all that was exchanged, by number.
 #[derive(Default)]
 pub(super) struct Known {
-    /// The exchanges whose files are part of its own, and where in its history it got
-    /// them last.
-    has: BTreeMap<u64, i64>,
+    /// The exchanges whose files are part of its own, and where in its history it had
+    /// them. A single file can go back to before the last of these places.
+    has: BTreeMap<u64, Places>,
     /// The same for those of which it has all but what these others had brought, which it
-    /// has undone.
+    /// has undone. Only the last place counts there.
     partly: BTreeMap<u64, (i64, BTreeSet<u64>)>,
     /// Those that it had until they were taken back, and the exchanges with which they
     /// had come.
@@ -106,10 +110,11 @@ impl Known {
         self.has.contains_key(number) || self.partly.contains_key(number)
     }
 
-    /// Where it had the files of one last, and what it lacks of them.
-    fn part(&self, number: &u64) -> Option<(i64, BTreeSet<u64>)> {
-        let whole = self.has.get(number).map(|at| (*at, BTreeSet::new()));
-        whole.or_else(|| self.partly.get(number).cloned())
+    /// Where it had the files of one, and what it lacks of them.
+    fn part(&self, number: &u64) -> Option<(Places, BTreeSet<u64>)> {
+        let whole = self.has.get(number).map(|at| (at.clone(), BTreeSet::new()));
+        let partly = self.partly.get(number);
+        whole.or_else(|| partly.map(|(at, lost)| (Places::from([*at]), lost.clone())))
     }
 }
 
@@ -195,6 +200,7 @@ impl Past {
             });
         }
         let mut known = Known::default();
+        let mut passed_on: Vec<(u64, i64)> = Vec::new();
         for (exchange, at) in of_this.chain(got.map(|one| (one, one.to_at))) {
             if !is_part(at) {
                 continue;
@@ -217,9 +223,10 @@ impl Past {
                 if is_gone || !without.iter().all(|one| is_clear(all, *one)) {
                     continue;
                 }
-                if without.is_empty() {
-                    let last = known.has.entry(number).or_insert(at);
-                    *last = at.max(*last);
+                if without.is_empty() && exchange.from == self.id && number != exchange.number {
+                    passed_on.push((number, at));
+                } else if without.is_empty() {
+                    known.has.entry(number).or_default().insert(at);
                 } else {
                     let last = known.partly.entry(number).or_insert((at, without.clone()));
                     if at >= last.0 {
@@ -227,6 +234,12 @@ impl Past {
                     }
                 }
             }
+        }
+        // It had these before it gave them to somebody, and a file can have gone back in
+        // between. So that counts only if nothing else is known.
+        passed_on.retain(|(number, _)| !known.has.contains_key(number));
+        for (number, at) in passed_on {
+            known.has.entry(number).or_default().insert(at);
         }
         let has = &known.has;
         known.partly.retain(|number, _| !has.contains_key(number));
@@ -314,6 +327,76 @@ impl Start {
 }
 
 impl List {
+    /// All exchanges, and the snapshots to which these folders went back, if the way they
+    /// left was given to somebody. Whoever got a later state had these files too.
+    pub(super) fn with_places_gone_back_to(
+        &self,
+        project: &Store,
+        folders: [(&str, &Store); 2],
+    ) -> Result<Vec<Exchange>> {
+        let mut all = self.exchanges.clone();
+        let mut next = all.iter().map(|one| one.number).max().unwrap_or(0) + 1;
+        for (id, store) in folders {
+            let past = Past::new(id, store);
+            let gone_back_to: BTreeSet<i64> = store.current().jumps.iter().map(|j| j.to).collect();
+            for place in gone_back_to {
+                let mut snapshots = store.snapshots().iter();
+                let snapshot = snapshots.find(|one| one.sequence == place);
+                let Some(snapshot) = snapshot.filter(|one| one.is_whole() && !one.is_selective)
+                else {
+                    continue;
+                };
+                let of_this = |one: &&Exchange| one.from == id;
+                if all.iter().filter(of_this).any(|one| one.from_at == place) {
+                    continue;
+                }
+                let known = past.clone().at(place).known(&all);
+                if !known.partly.is_empty() {
+                    continue;
+                }
+                let knows: Vec<u64> = known.has.into_keys().collect();
+                // What was taken back between the two is not in the later one.
+                let has_all = |one: &Exchange| {
+                    let has = |number: &u64| *number == one.number || one.knows.contains(number);
+                    knows.iter().all(has)
+                };
+                let came_from = |one: &&Exchange| {
+                    one.from_at > place && past.clone().at(one.from_at).current.builds_on(place)
+                };
+                let later = all.iter().filter(of_this).filter(came_from);
+                let mut within: BTreeSet<u64> = later
+                    .filter(|one| has_all(one))
+                    .map(|one| one.number)
+                    .collect();
+                let first = all.iter().position(|one| within.contains(&one.number));
+                let Some(first) = first else {
+                    continue;
+                };
+                adopt(project, store, snapshot.root, all[first].files)?;
+                for one in &mut all[first..] {
+                    let is_later = |number: &u64| within.contains(number);
+                    if is_later(&one.number) || one.knows.iter().any(is_later) && has_all(one) {
+                        one.knows.push(next);
+                        within.insert(one.number);
+                    }
+                }
+                let place = Exchange {
+                    number: next,
+                    from: id.to_owned(),
+                    // Nobody got it like this.
+                    to: "-".into(),
+                    files: snapshot.root,
+                    from_at: place,
+                    knows,
+                    ..Exchange::default()
+                };
+                all.insert(first, place);
+                next += 1;
+            }
+        }
+        Ok(all)
+    }
+
     pub(super) fn note(
         &mut self,
         start: Start,
@@ -406,8 +489,8 @@ type Undone = BTreeMap<u64, [Hash; 2]>;
 /// An exchange whose files two folders both had.
 struct Shared {
     exchange: Exchange,
-    /// Where each folder had them last.
-    at: [i64; 2],
+    /// Where each folder had them.
+    at: [Places; 2],
     /// Both had its files only without what these had brought.
     undone: Undone,
     /// The same for others whose files are partly in it.
@@ -594,10 +677,14 @@ impl<'a> Common<'a> {
         Some(file)
     }
 
-    /// Whether the file is still what it became after that. It can have gone back alone.
-    fn holds(&self, path: &str, at: &[i64; 2]) -> bool {
+    /// Whether the file still builds on what it was then. It can have gone back alone, to
+    /// before that or only to a snapshot since.
+    fn holds(&self, path: &str, at: &[Places; 2]) -> bool {
         let mut sides = self.folders.iter().zip(at);
-        sides.all(|(current, at)| !current.went_back_alone(path, *at))
+        sides.all(|(current, places)| {
+            let mut places = places.iter().rev();
+            places.any(|at| current.file_builds_on(path, *at, *at))
+        })
     }
 
     /// A file with all that both had of it, and its content. When work goes back and
@@ -716,7 +803,10 @@ impl<'a> Common<'a> {
         let last = &exchange.files;
         adopt(self.to, self.project, *last, now)?;
         let mut sides = self.folders.iter().zip(at);
-        if !sides.any(|(current, at)| current.has_files_back(*at)) {
+        let is_back = |(current, at): (&Current, &Places)| {
+            at.last().is_some_and(|last| current.has_files_back(*last))
+        };
+        if !sides.any(is_back) {
             return Ok(*last);
         }
         let mut files = self.to.flatten(last)?;

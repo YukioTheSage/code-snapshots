@@ -978,12 +978,16 @@ impl Project {
             let copies = copies.filter(|copy| carriers.contains(&copy.id));
             brought.carried_by = copies.map(|copy| copy.name.clone()).collect();
         }
+        let project = &self.folder.store;
+        let folders = [(to_id, to), (from_id, from)];
+        let all = self.list.with_places_gone_back_to(project, folders)?;
+        let known = folders.map(|(id, store)| Past::new(id, store).known(&all));
         let common = Common::new(
-            &self.folder.store,
+            project,
             to,
             [to.current().clone(), from.current().clone()],
-            &self.list.exchanges,
-            [&start.known, &start.knows],
+            &all,
+            [&known[0], &known[1]],
         );
         let base = match &other {
             Some(_) => common.files(now.root)?,

@@ -119,7 +119,7 @@ written side by side, and put in place in that order.
 from the top, and folders with equal hashes are stepped over. Edited files are
 put in the store as they are read for this. If content that is about to disappear
 is in no snapshot, a backup snapshot is made of them first, without reading them
-again. Only a file that changed within two seconds of being read is read once
+again. The same content under another path does not count as saved. Only a file that changed within two seconds of being read is read once
 more, because its time cannot show a further edit. Then
 the list of changes is written to `restore.journal`, and files are created and
 overwritten where they are, on several threads. Overwriting goes by inode
@@ -253,6 +253,11 @@ If a step that brought work was undone, an entry that holds this work still coun
 step did: `before` and `after` in its entry are the files around it, and the change between them is taken
 out of the file first. `partly` says which entries a folder has only in this way. If that cannot be done for a file,
 as later work is in the same lines, the entry does not count for this file.
+
+A folder or a single file can also go back to an older snapshot. For each entry the program knows every
+place in the history of a folder that had it, so it still counts for a file that went back to one of them
+or to a later one. If a folder gave away its work and then went back part of the way, the snapshot
+it went back to is what both have in common, so a merge treats it as an entry too.
 
 What agents hear (`engine/copies/others.rs`, `engine/alerts.rs`, `cli/agents/alert.rs`) comes from
 the last snapshot of each other folder, which every step makes. The hook before an edit works out

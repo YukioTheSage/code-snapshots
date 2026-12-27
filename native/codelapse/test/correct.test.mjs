@@ -329,6 +329,56 @@ correct(16, 'files added later go, after a backup if needed', (w) => {
 });
 
 correct(
+  16,
+  'a backup also has what is only saved under another name',
+  (w) => {
+    w.write('a.txt', 'a');
+    w.write('empty.txt', '');
+    const id = w.create();
+    for (const [name, text] of [['b.txt', 'a'], ['new.txt', '']]) {
+      w.write(name, text);
+      const { backupSnapshot } = w.restore(id);
+      assert.equal(w.exists(name), false);
+      w.restore(backupSnapshot);
+      assert.equal(w.read(name), text);
+      assert.equal(w.restore(id).backupSnapshot, undefined, 'it is saved now');
+    }
+  },
+  { onlyNew: true },
+);
+
+correct(
+  16,
+  'a link or a file takes the place of a folder, and the other way round',
+  (w) => {
+    const make = {
+      link: () => fs.symlinkSync('a.txt', w.path('b')),
+      'link to a folder': () => fs.symlinkSync('src', w.path('b')),
+      'link to itself': () => fs.symlinkSync('b', w.path('b')),
+      file: () => w.write('b', 'file'),
+      folder: () => w.write('b/c.txt', 'c'),
+      'deep folder': () => w.write('b/d/e.txt', 'e'),
+    };
+    w.write('a.txt', 'a');
+    w.write('src/s.txt', 's');
+    const saved = [];
+    for (const kind of Object.keys(make)) {
+      fs.rmSync(w.path('b'), { recursive: true, force: true });
+      make[kind]();
+      saved.push([kind, w.create(), w.files()]);
+    }
+    for (const [from, first] of saved) {
+      for (const [to, id, files] of saved) {
+        w.restore(first);
+        w.restore(id);
+        assert.deepEqual(w.files(), files, `${from} to ${to}`);
+      }
+    }
+  },
+  { onlyNew: true, skip: process.platform === 'win32' },
+);
+
+correct(
   7,
   'a restore over a file that cannot be read changes nothing',
   (w) => {

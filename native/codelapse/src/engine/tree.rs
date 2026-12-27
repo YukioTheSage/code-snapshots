@@ -3,6 +3,7 @@
 
 use super::Snapshot;
 use super::objects::{Hash, NO_HASH};
+use super::restore::FileState;
 use super::store::Store;
 use crate::path::{is_git_name, is_valid_name, join};
 use crate::util::{hex, start_threads};
@@ -229,15 +230,25 @@ impl Store {
         self.reachable_without(|_| false)
     }
 
-    /// Every file that restoring some snapshot brings back. What only the undo of
-    /// a step needs is not among them.
-    pub fn restorable(&self) -> Result<HashSet<Hash>> {
-        self.files_under(self.snapshots().iter().map(|snapshot| snapshot.root))
-    }
-
-    /// The hashes of all files in some folders.
-    pub fn files_under(&self, roots: impl Iterator<Item = Hash>) -> Result<HashSet<Hash>> {
-        Ok(self.all_under(roots, Err)?.1)
+    /// Whether each of these files is in some snapshot, at the same path and of the same
+    /// kind.
+    pub fn has_all_in_place<'a>(
+        &self,
+        mut files: impl Iterator<Item = (&'a str, &'a FileState)>,
+    ) -> bool {
+        let finder = Finder::new(self);
+        // Mostly the last snapshot has them all.
+        let snapshots = self.snapshots().iter().rev();
+        let mut seen = HashSet::new();
+        let roots: Vec<Hash> = snapshots
+            .map(|snapshot| snapshot.root)
+            .filter(|root| seen.insert(*root))
+            .collect();
+        files.all(|(path, file)| {
+            let found = |root| finder.find_file(root, path);
+            let is_it = |found: TreeEntry| found.hash == file.hash && found.kind == file.kind;
+            roots.iter().any(|root| found(root).is_some_and(is_it))
+        })
     }
 
     /// Stores a listing with these files alone.
