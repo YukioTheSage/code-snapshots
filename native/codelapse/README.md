@@ -71,6 +71,9 @@ histories with the old core and reads them back, and `settings` and `git`
 compare the answers of both programs. Tests about files that cannot be
 read are skipped for root.
 
+The rules in `src/proved` are also proved, for every input. [proofs/README.md](proofs/README.md)
+has what that covers, what not, and how to check it.
+
 `bench/race.mjs` races one or more builds of the program against git; how to run it is at its top.
 `bench/worktree.mjs` races worktrees and copies against git.
 `bench/packages.mjs` compares plain and compressed packages in new worktrees.
@@ -85,6 +88,7 @@ read are skipped for root.
 | `src/engine`   | The store, saving, restoring, comparing. Knows nothing of the CLI |
 | `src/worktree` | Making, listing, removing and restoring git worktrees             |
 | `src/link`     | The link between computers, and its server                        |
+| `src/proved`   | Rules that are proved, without the loops that use them            |
 | `src/cli`      | Commands as tables, the API, `serve`, `watch`, talking to VS Code |
 
 `unsafe` is only used in `src/fs/windows.rs` and `src/cli/channel/windows.rs`,

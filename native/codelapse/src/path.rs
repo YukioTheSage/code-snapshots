@@ -1,6 +1,8 @@
 //! Paths are text with forward slashes on every system. Inside a snapshot they
 //! start at the workspace; everywhere else they are full paths.
 
+use crate::proved::{self, Name};
+
 pub fn join(a: &str, b: &str) -> String {
     if a.is_empty() || b.is_empty() {
         return [a, b].concat();
@@ -29,27 +31,38 @@ pub fn is_full(path: &str) -> bool {
     path.starts_with('/') || path.as_bytes().get(1) == Some(&b':')
 }
 
-/// Whether name can be one part of a path inside a snapshot.
+/// How a path ends, read one byte after the other. The rules are proved, and so is what
+/// this loop makes of them: change it only together with proofs/paths.
+fn read(path: &str, windows: bool) -> Name {
+    path.bytes().fold(Name::Start, |name, byte| {
+        proved::read(name, proved::byte(byte, windows), windows)
+    })
+}
+
+/// Whether name can be one part of a path inside a snapshot. On Windows a name of dots
+/// and spaces cannot: they are dropped, so that it means another folder.
 pub fn is_valid_name(name: &str) -> bool {
-    !matches!(name, "" | "." | "..")
-        && !name.contains(['/', '\0'])
-        && !(cfg!(windows) && name.contains(['\\', ':']))
+    !name.contains('/')
+        && !matches!(
+            read(name, cfg!(windows)),
+            Name::Start | Name::Dot | Name::Dots | Name::Bad
+        )
 }
 
 /// Windows opens ".git" under other names too: it drops dots and spaces at the
 /// end, and "GIT~1" is the short name.
 pub fn is_git_name(name: &str) -> bool {
-    if cfg!(windows) {
-        let name = name.trim_end_matches(['.', ' ']);
-        return name.eq_ignore_ascii_case(".git") || name.eq_ignore_ascii_case("git~1");
-    }
-    name.eq_ignore_ascii_case(".git")
+    matches!(read(name, cfg!(windows)), Name::Git)
 }
 
 /// Whether a path from a stored file can be used inside the workspace.
 pub fn is_safe(path: &str) -> bool {
-    path.split('/')
-        .all(|part| is_valid_name(part) && !is_git_name(part))
+    proved::can_end(read(path, cfg!(windows)))
+}
+
+/// The same for the name of one file or folder.
+pub fn is_safe_name(name: &str) -> bool {
+    !name.contains('/') && is_safe(name)
 }
 
 /// From the way the system writes a path to the way this program does.
@@ -118,6 +131,38 @@ mod tests {
         assert!(is_git_name(".git") && is_git_name(".GIT") && !is_git_name(".github"));
         for name in ["GIT~1", ".git.", ".git "] {
             assert_eq!(is_git_name(name), cfg!(windows), "{name:?}");
+        }
+    }
+
+    /// The rule as it is said in words, for one name.
+    fn is_usable(name: &str, windows: bool) -> bool {
+        let shown = if windows {
+            name.trim_end_matches(['.', ' '])
+        } else {
+            name
+        };
+        let is_git =
+            shown.eq_ignore_ascii_case(".git") || windows && shown.eq_ignore_ascii_case("git~1");
+        let is_other = windows && (shown.is_empty() || name.contains(['\\', ':']));
+        !matches!(name, "" | "." | "..") && !name.contains('\0') && !is_git && !is_other
+    }
+
+    #[test]
+    fn reading_byte_by_byte_finds_what_the_words_say() {
+        let parts = [
+            "", ".", " ", "/", "\\", ":", "\0", "a", "é", ".git", "GIT~1", "g", "i", "t", "~", "1",
+        ];
+        let mut paths = vec![String::new()];
+        for _ in 0..4 {
+            let longer = |path: &String| parts.map(|part| [path, part].concat());
+            paths = paths.iter().flat_map(longer).collect();
+        }
+        for windows in [false, true] {
+            for path in &paths {
+                let expected = path.split('/').all(|name| is_usable(name, windows));
+                let answer = proved::can_end(read(path, windows));
+                assert_eq!(answer, expected, "{path:?}, windows: {windows}");
+            }
         }
     }
 

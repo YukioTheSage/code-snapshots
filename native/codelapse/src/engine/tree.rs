@@ -5,7 +5,7 @@ use super::Snapshot;
 use super::objects::{Hash, NO_HASH};
 use super::restore::FileState;
 use super::store::Store;
-use crate::path::{is_git_name, is_valid_name, join};
+use crate::path::{is_safe_name, join};
 use crate::util::{hex, start_threads};
 use anyhow::{Context, Result};
 use compact_str::CompactString;
@@ -99,7 +99,7 @@ fn decode(mut data: &[u8]) -> Option<Vec<TreeEntry>> {
         data = rest;
         let kind = Kind::from_u8(head[0]).filter(|kind| *kind != Kind::None)?;
         let in_order = list.last().is_none_or(|last| last.name.as_str() < name);
-        if !is_valid_name(name) || is_git_name(name) || !in_order {
+        if !is_safe_name(name) || !in_order {
             return None;
         }
         list.push(TreeEntry {

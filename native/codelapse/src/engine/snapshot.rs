@@ -2,6 +2,7 @@
 
 use super::objects::{Hash, NO_HASH, hash_from_hex};
 use crate::path::is_under;
+use crate::proved;
 use crate::util::hex;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
@@ -214,19 +215,16 @@ impl Current {
         jumps.any(|jump| !jump.files.is_empty() && jump.at > since)
     }
 
+    /// The rules are proved for this loop: change it only together with proofs/history.
     fn came_from(&self, sequence: i64, counts: impl Fn(&Jump) -> bool) -> bool {
         let mut end = i64::MAX;
         for jump in self.jumps.iter().rev().filter(|jump| counts(jump)) {
-            if jump.at > end {
-                // It happened on a way that was left.
-                continue;
-            }
-            if sequence >= jump.at && sequence <= end {
+            if proved::is_on_way(sequence, jump.at, end) {
                 return true;
             }
-            end = jump.to;
+            end = proved::end_before(jump.at, jump.to, end);
         }
-        sequence <= end
+        proved::is_on_way(sequence, i64::MIN, end)
     }
 }
 

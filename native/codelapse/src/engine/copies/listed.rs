@@ -7,7 +7,7 @@ use crate::engine::rule_files::RuleFiles;
 use crate::engine::{Config, Store};
 use crate::fs;
 use crate::git::is_linked_worktree;
-use crate::path::{is_git_name, is_valid_name, join};
+use crate::path::{is_safe_name, join};
 use crate::util::start_threads;
 use crate::worktree::INCLUDE_FILE;
 use anyhow::{Context, Result};
@@ -69,11 +69,7 @@ impl Walk<'_> {
                 return Vec::new();
             };
             let here = join(path, &name);
-            if !is_valid_name(&name)
-                || is_git_name(&name)
-                || name == ".snapshots"
-                || here == self.location
-            {
+            if !is_safe_name(&name) || name == ".snapshots" || here == self.location {
                 return Vec::new();
             }
             let is_dir = stat.is_dir();

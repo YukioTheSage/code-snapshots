@@ -12,6 +12,7 @@ use super::{Hash, Kind, Snapshot, Store, TreeEntry};
 use crate::diff::{BOTH_END, BOTH_START, as_text, likeness, merge, merge_with_both, take_side};
 use crate::fs;
 use crate::path::{base_name, join, parent};
+use crate::proved::{Take, take};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
@@ -498,11 +499,10 @@ impl Plan<'_> {
         now: State,
     ) -> Result<Together> {
         let is = |a: Option<&TreeEntry>, b: Option<&TreeEntry>| super::change::is_same(a, b);
-        if is(now.as_ref(), old) {
-            return Ok(Together::Is(new.cloned()));
-        }
-        if is(now.as_ref(), new) || is(new, old) {
-            return Ok(Together::Is(now));
+        match take(is(now.as_ref(), old), is(new, old), is(now.as_ref(), new)) {
+            Take::Theirs => return Ok(Together::Is(new.cloned())),
+            Take::Ours => return Ok(Together::Is(now)),
+            Take::Neither => {}
         }
         let (Some(new), Some(now)) = (new, &now) else {
             return Ok(if now.is_none() {

@@ -1,0 +1,33 @@
+{
+  "schema_version": 1,
+  "compilation": {
+    "source_root": "../../src/proved",
+    "crate_root": "mod.rs",
+    "crate_name": "proved",
+    "edition": "2024",
+    "source_files": [
+      "mod.rs"
+    ]
+  },
+  "scope": {
+    "kind": "selected_unit",
+    "roots": [
+      "take"
+    ]
+  },
+  "proof": {
+    "source_root": ".",
+    "sources": [
+      {
+        "module": "Spec",
+        "path": "Spec.lean",
+        "role": "specification"
+      },
+      {
+        "module": "Proof",
+        "path": "Proof.lean",
+        "role": "proof"
+      }
+    ]
+  }
+}
