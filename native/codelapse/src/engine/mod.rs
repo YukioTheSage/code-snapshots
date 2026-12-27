@@ -24,6 +24,7 @@ pub mod manifest;
 pub mod names;
 pub mod objects;
 pub mod records;
+pub mod requests;
 pub mod restore;
 pub mod rule_files;
 pub mod save;
@@ -34,6 +35,7 @@ pub mod steps;
 pub mod store;
 pub mod told;
 pub mod tree;
+pub mod why;
 pub mod zip;
 
 pub use objects::{Hash, NO_HASH};
@@ -55,6 +57,8 @@ pub struct Config {
     pub add_commit_info: bool,
     /// Whether agents hear what others change in copies of the same project.
     pub agent_alerts: bool,
+    /// Whether to keep what the user asked an agent for, and its answer.
+    pub save_requests: bool,
     /// How long to wait for another command that uses the store.
     pub timeout: Duration,
 }

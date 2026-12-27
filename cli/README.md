@@ -121,6 +121,52 @@ Good to know:
 
 `codelapse agent remove all` takes the hooks out again and leaves other hooks alone.
 
+### Why a line is there
+
+```sh
+codelapse config set saveAgentRequests true   # once in each project
+```
+
+From then on, CodeLapse saves what you ask an agent for, and its final answer, if files
+changed. It needs the hooks from [the part above](#save-every-step-of-an-agent).
+
+```sh
+codelapse why src/cart.js:12           # who wrote this line, and what you had asked for
+codelapse why src/cart.js:12-20        # or these, or the whole file without a number
+codelapse agent requests               # what you asked for and what changed, newest last
+codelapse agent undo <request-id>      # take back everything that was done for one request
+codelapse agent forget <request-id>    # delete the text of one, or of "all"
+```
+
+`why` answers with parts of the file. `by` says who wrote each part:
+
+| `by` | Who wrote it |
+| --- | --- |
+| `agent` | An agent. `requestId` leads to your message in `requests` |
+| `copy` | It came with a merge from a copy. Ask in the copy for the request |
+| `other` | You or another program. If `isCertain` is `false`, older snapshots were deleted, and it could have been an agent |
+| `older` | It is in the oldest snapshot there is |
+| `unsaved` | It is in no snapshot yet |
+
+Good to know:
+
+- A line keeps its request when you undo, restore or rename, and when the snapshot of the step
+  is deleted by the limit.
+- An agent that only changes the indentation of a line, or moves it, counts as the one that
+  wrote it. For a line such as `}`, the answer can be wrong.
+- The texts are in `.snapshots`. CodeLapse sends them nowhere, but an agent that runs these
+  commands gives the answer to its model.
+- Passwords and keys that CodeLapse knows by their form are replaced by `[hidden]`. It cannot
+  find all of them, so use `codelapse agent forget` if you wrote one.
+- Of a long message, the first 4,000 characters are kept. The rest of the chat is not saved.
+- The setting is in `.vscode/codelapse.json`. If you commit that file, it counts for everyone
+  in the project who ran `agent setup`.
+- Codex and Claude Code give the final answer. GitHub Copilot CLI and Cursor do not, so for
+  them only your request is saved. This was not tried with those two.
+
+On Linux with 4 cores and 10,000 files, saving requests made no step measurably slower. `why`
+took 0.4 seconds for a file of 3,000 lines that each of 900 steps had changed.
+
 ### Several agents at once
 
 ```sh
@@ -204,7 +250,8 @@ Good to know:
   your computer, but the program of the other agent sends them to its model, as it
   does with all that the agent reads.
 - If you ran `agent setup` with an older version, run it again to get the notes after reads.
-- `codelapse config set agentAlerts false` turns all of this off. Then no message is kept.
+- `codelapse config set agentAlerts false` turns all of this off. Then no message is kept,
+  unless you [save your requests](#why-a-line-is-there).
 
 With three copies of 10,000 small files on Linux with 4 cores, and 20 files changed in two of
 them in each round, a read took 9 ms longer and an edit 35 ms (medians of 11). In all three

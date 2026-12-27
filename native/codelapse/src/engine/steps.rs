@@ -14,14 +14,15 @@ use super::absent::{Absences, Reason};
 use super::change::{Files, InTheWay, State, Writing, is_same, write};
 use super::cleanup::InUse;
 use super::compare::differing;
+use super::requests::{self, Request, id_of};
 use super::save::{self, Details};
 use super::snapshot::{COPY, Step, Undo};
 use super::tree::FileMap;
 use super::{Config, Snapshot, Store, TreeEntry};
 use crate::diff::{as_text, merge};
-use crate::fs::{self, Mode, Prepared, Sync};
+use crate::fs::{self, Prepared, Sync};
 use crate::path::{is_under, join};
-use crate::util::now_ms;
+use crate::util::{now_ms, warn};
 use anyhow::{Context, Result, bail};
 use hashbrown::HashSet;
 use serde::{Deserialize, Serialize};
@@ -61,6 +62,9 @@ struct Started {
     work: Work,
     /// The newest snapshot when it began.
     before: String,
+    /// Snapshots from this one on were saved since it began. After a restore, there can
+    /// be others that are newer than the one before.
+    since: i64,
     at: i64,
 }
 
@@ -73,6 +77,9 @@ struct Turn {
     /// What the user asked for, cut short. Only the last request of a session is kept.
     #[serde(skip_serializing_if = "String::is_empty")]
     request: String,
+    /// The whole message, until it is known whether files change after it. See requests.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    asked: Option<Request>,
     /// The agent has given its answer.
     #[serde(skip_serializing_if = "is_false")]
     is_over: bool,
@@ -110,7 +117,7 @@ impl Running {
         let data = serde_json::to_vec(self)?;
         // A power cut also ends the agent, so this does not wait for the drive.
         let path = store.path(RUNNING);
-        Prepared::write(&path, &data, &store.tmp_dir(), Mode::File, Sync::None)
+        Prepared::write(&path, &data, &store.tmp_dir(), requests::MODE, Sync::None)
             .and_then(Prepared::put_in_place)
             .context("Cannot save what the agent is doing")
     }
@@ -168,7 +175,10 @@ fn details(description: String) -> Details {
 #[derive(Default)]
 pub struct Asked {
     pub id: String,
+    /// In short, for agents in other copies.
     pub request: String,
+    /// Who was asked, and the whole message, if the user wants that kept.
+    pub whole: Option<(String, String)>,
 }
 
 /// The user has sent a message. Steps that did not end were stopped, and what
@@ -179,10 +189,20 @@ pub fn begin_turn(store: &mut Store, config: &Config, session: &str, asked: Aske
     let is_over = |work: &Work| work.session == session && work.worker.is_empty();
     running.steps.retain(|step| !is_over(&step.work));
     running.turns.retain(|turn| turn.session != session);
+    let whole = asked.whole.map(|(agent, request)| Request {
+        id: requests::make_id(session, &asked.id),
+        agent,
+        session: session.to_owned(),
+        turn: asked.id.clone(),
+        timestamp: now_ms(),
+        request,
+        ..Request::default()
+    });
     running.turns.push(Turn {
         session: session.to_owned(),
         id: asked.id,
         at: now_ms(),
+        asked: whole,
         request: asked.request,
         is_over: false,
     });
@@ -224,6 +244,7 @@ pub fn begin(store: &mut Store, config: &Config, work: Work) -> Result<()> {
     running.steps.push(Started {
         work,
         before,
+        since: store.next_sequence(),
         at: now_ms(),
     });
     running.save(store)
@@ -274,13 +295,46 @@ pub fn end_all(store: &mut Store, config: &Config, session: &str, worker: &str) 
     Ok(())
 }
 
+/// What the agent said at the end. It is only kept if the request was.
+pub fn answered(store: &Store, session: &str, turn: &str, answer: &str) -> Result<()> {
+    let running = Running::load(store);
+    let mut turns = running.turns.iter();
+    let turn = match turn {
+        "" => turns
+            .find(|turn| turn.session == session)
+            .map(|turn| &turn.id[..]),
+        turn => Some(turn),
+    };
+    turn.map_or(Ok(()), |turn| {
+        requests::answer(store, &requests::make_id(session, turn), answer)
+    })
+}
+
+/// Forgets the message with this ID, or all, where the agent may still be at work on it.
+pub fn forget_asked(store: &Store, id: Option<&str>) -> Result<()> {
+    let mut running = Running::load(store);
+    let mut found = false;
+    for turn in &mut running.turns {
+        if id.is_none_or(|id| id == requests::make_id(&turn.session, &turn.id)) {
+            found |= turn.asked.take().is_some() || !turn.request.is_empty();
+            turn.request.clear();
+        }
+    }
+    if found { running.save(store) } else { Ok(()) }
+}
+
 fn finish(
     store: &mut Store,
     config: &Config,
     started: Started,
     others: &Running,
 ) -> Result<Option<Snapshot>> {
-    let Started { work, before, .. } = started;
+    let Started {
+        work,
+        before,
+        since,
+        ..
+    } = started;
     let turn = others.turn_of(&work);
     let title = work.title.clone();
     let used = in_use(store).len();
@@ -290,7 +344,7 @@ fn finish(
         let Some(before) = store.snapshot(&before) else {
             return Ok(None);
         };
-        let (old, new, overlaps) = changed_by(store, before, now, &work, others)?;
+        let (old, new, overlaps) = changed_by(store, (before, since), now, &work, others)?;
         if old.is_empty() && new.is_empty() {
             return Ok(None);
         }
@@ -308,14 +362,24 @@ fn finish(
     if saved.is_none() {
         tidy(store, config)?;
     }
-    Ok(saved.filter(|snapshot| snapshot.step.is_some()))
+    let saved = saved.filter(|snapshot| snapshot.step.is_some());
+    if let Some(id) = saved.as_ref().and_then(|saved| id_of(saved.step.as_ref()?)) {
+        let mut asked = others.turns.iter().filter_map(|turn| turn.asked.as_ref());
+        // The step itself is safe, whatever comes of this.
+        if let Some(asked) = asked.find(|asked| asked.id == id)
+            && let Err(err) = requests::add(store, asked)
+        {
+            warn(format!("Warning: {err:#}"));
+        }
+    }
+    Ok(saved)
 }
 
 /// The files a step changed, as they were and as they are, and whether another
 /// one could have changed them.
 fn changed_by(
     store: &Store,
-    before: &Snapshot,
+    (before, since): (&Snapshot, i64),
     now: &Snapshot,
     work: &Work,
     others: &Running,
@@ -328,8 +392,9 @@ fn changed_by(
 
     // What other steps did in the meantime is theirs. This one starts from there.
     let mut overlaps = false;
-    let since = store.snapshots().iter();
-    for other in since.filter(|other| other.sequence > before.sequence) {
+    let since = since.max(before.sequence + 1);
+    let others_since = store.snapshots().iter();
+    for other in others_since.filter(|other| other.sequence >= since) {
         let Some(step) = &other.step else { continue };
         let after = store.flatten(&step.after)?;
         let mut paths: BTreeSet<_> = after.keys().cloned().collect();
@@ -461,6 +526,9 @@ pub fn find(store: &Store, typed: &str, whole_turn: bool) -> Result<Vec<Snapshot
         step.is_some_and(|step| step.undoes.is_empty()) && !undone.contains(snapshot.id.as_str())
     };
     let newest_first = || store.snapshots().iter().rev();
+    if typed.starts_with(requests::PREFIX) {
+        return find_request(store, typed, &undone);
+    }
     let found = if typed == "last" {
         let last = newest_first().find(is_open);
         last.context("There is no step of an agent to undo")?
@@ -493,6 +561,33 @@ pub fn find(store: &Store, typed: &str, whole_turn: bool) -> Result<Vec<Snapshot
         .filter(is_of_turn)
         .cloned()
         .collect())
+}
+
+/// The steps for one request that still count, newest first. Only a part of the ID may
+/// be typed.
+fn find_request(store: &Store, typed: &str, undone: &HashSet<String>) -> Result<Vec<Snapshot>> {
+    let newest_first = store.snapshots().iter().rev();
+    let steps = newest_first.filter_map(|snapshot| {
+        let id = id_of(snapshot.step.as_ref()?)?;
+        id.starts_with(typed).then_some((id, snapshot))
+    });
+    let steps: Vec<(String, &Snapshot)> = steps.collect();
+    let count = steps.iter().map(|(id, _)| id).collect::<HashSet<_>>().len();
+    if count > 1 {
+        bail!("{typed:?} matches {count} requests. Type more of the ID");
+    }
+    if steps.is_empty() {
+        bail!(
+            "There are no steps for {typed}. Those of an old request may have been deleted by the limit of snapshots. \"codelapse agent steps\" lists what is left"
+        );
+    }
+    let open = steps.into_iter().map(|(_, snapshot)| snapshot);
+    let open = open.filter(|snapshot| !undone.contains(&snapshot.id));
+    let open: Vec<Snapshot> = open.cloned().collect();
+    if open.is_empty() {
+        bail!("Everything for {typed} was undone already");
+    }
+    Ok(open)
 }
 
 /// What a copy and the project both have is worked out from which merges and updates

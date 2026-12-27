@@ -61,6 +61,7 @@ pub static SETTINGS: &[Setting] = &[
     setting("autoSnapshot", Kind::Group, r#"{"rules":[]}"#, 0),
     setting(RULES, Kind::List, "[]", 0),
     setting("agentAlerts", Kind::Flag, "true", 0),
+    setting(SAVE_REQUESTS, Kind::Flag, "false", 0),
     setting("git", Kind::Group, r#"{"addCommitInfo":true}"#, 0),
     setting("git.addCommitInfo", Kind::Flag, "true", 0),
     setting(
@@ -78,6 +79,8 @@ pub static SETTINGS: &[Setting] = &[
 
 /// The rules for automatic snapshots.
 pub const RULES: &str = "autoSnapshot.rules";
+/// Whether to keep what the user asks agents for.
+pub const SAVE_REQUESTS: &str = "saveAgentRequests";
 pub const SEARCH_KEY: &str = "semanticSearch.apiKey";
 
 impl Kind {
@@ -299,6 +302,7 @@ pub fn to_config(workspace: &str, settings: &Value, timeout: Duration) -> Result
         max_file_bytes: number("maxFileBytes"),
         add_commit_info: get_path(settings, "git.addCommitInfo") == Some(&Value::Bool(true)),
         agent_alerts: get_path(settings, "agentAlerts") == Some(&Value::Bool(true)),
+        save_requests: get_path(settings, SAVE_REQUESTS) == Some(&Value::Bool(true)),
         timeout,
     })
 }

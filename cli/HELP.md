@@ -10,6 +10,7 @@ Usage: codelapse <command> [options]
 
 Commands:
   status                               Show the workspace and its snapshots
+  why <file:line>                      Say which agent wrote a line, and what the user asked for
   api [method]                         Call one method of the API with JSON
   batch <file>                         Run a list of API calls from a JSON file
   serve                                Answer API calls on standard input, one JSON object a line
@@ -49,6 +50,14 @@ Options for every command:
 Usage: codelapse status
 
 Show the workspace and its snapshots
+```
+
+## why
+
+```text
+Usage: codelapse why <file:line>
+
+Say which agent wrote a line, and what the user asked for
 ```
 
 ## api
@@ -693,12 +702,32 @@ Options:
 ```text
 Usage: codelapse agent undo <step>
 
-Undo one step by its ID, or the "last" one, and keep all other changes
+Undo a step or a request by its ID, or the "last" step, and keep all other changes
 
 Options:
   --turn                     Also undo the other steps for the same message of the user
   --dry-run                  Only show what would change
   --skip-conflicts           Leave files alone where the step cannot be told from later edits
+```
+
+### agent requests
+
+```text
+Usage: codelapse agent requests
+
+List what you asked agents for, their answers and what changed
+
+Options:
+  -l, --limit <number>       Show at most this many, newest kept (default 20)
+  --file <file>              Only requests for which this file or folder changed
+```
+
+### agent forget
+
+```text
+Usage: codelapse agent forget <request>
+
+Delete a saved request by its ID, or "all" of them, and keep the snapshots
 ```
 
 ### agent hook

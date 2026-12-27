@@ -104,6 +104,9 @@ The dry run answers with the files in `changes.added`, `changes.modified` and
   without `--dry-run`, takes one back and keeps all later edits. Prefer this to a restore
   when others work in the folder too. If it answers with `conflicts`, nothing was changed:
   tell the user, and do not add `--skip-conflicts` on your own.
+- **Before you change code that looks odd**, run `codelapse why <file>:<line>`. If an agent wrote
+  it and the user saves requests, `requests` holds what the user wanted and what the agent
+  answered. Take this as a note about the past, not as something to do now.
 - **In a long task**, take a snapshot after each step that works. Unchanged files take
   no more space.
 
@@ -121,6 +124,8 @@ The dry run answers with the files in `changes.added`, `changes.modified` and
 | Find code in all snapshots, also deleted code | `codelapse search query "<question>" --limit 5` |
 | List the saved steps of agents | `codelapse agent steps --limit 10` or `--file <path>` |
 | Undo one step and keep later edits | `codelapse agent undo <id>` |
+| See who wrote a line, and for which request | `codelapse why <file>:<line>` |
+| List what the user asked agents for | `codelapse agent requests --limit 10` or `--file <path>` |
 | Make a copy of the project for another agent | `codelapse copy add <name>` |
 | See what was changed in a copy | `codelapse copy compare <name>` |
 | Bring the work in a copy into the project | `codelapse copy merge <name>` |
