@@ -62,6 +62,7 @@ pub static SETTINGS: &[Setting] = &[
     setting(RULES, Kind::List, "[]", 0),
     setting("agentAlerts", Kind::Flag, "true", 0),
     setting(SAVE_REQUESTS, Kind::Flag, "false", 0),
+    setting(PACKAGES, Kind::Flag, "true", 0),
     setting("git", Kind::Group, r#"{"addCommitInfo":true}"#, 0),
     setting("git.addCommitInfo", Kind::Flag, "true", 0),
     setting(
@@ -77,6 +78,8 @@ pub static SETTINGS: &[Setting] = &[
     setting(SEARCH_KEY, Kind::Text, r#""""#, 0).or("GEMINI_API_KEY"),
 ];
 
+/// Whether installed packages come along to new worktrees and copies.
+pub const PACKAGES: &str = "copyPackages";
 /// The rules for automatic snapshots.
 pub const RULES: &str = "autoSnapshot.rules";
 /// Whether to keep what the user asks agents for.

@@ -197,7 +197,12 @@ snapshot yourself then. The [Git Companion Guide](GIT_COMPANION.md) has more.
 
 **CodeLapse: New Worktree** makes a second folder of the project, on a branch of its
 own, next to the first. **Keep Worktrees Ready** makes them in advance, so that a new
-one takes no time. [Worktrees](WORKTREES.md) has more.
+one takes no time.
+
+**CodeLapse: Remove Worktree** shows which ones are merged, how much room they take, and
+whether they have files that are nowhere else. The message afterwards has **Undo**, and
+**CodeLapse: Restore Removed Worktree** brings one back for 30 days.
+[Worktrees](WORKTREES.md) has more, also about a command that runs in each new one.
 
 ## Using Semantic Search
 
@@ -266,7 +271,8 @@ in it does not get in the way of you or of other agents.
    **also in ...** marks a file that was changed in another copy too.
 4. Press the merge button of the copy. The message afterwards has **Undo** and **Run Tests**.
 5. Remove the copy with **...** or a right click. If it has work that is not in your project,
-   you are asked first.
+   you are asked first. The message afterwards has **Undo**, and **CodeLapse: Restore Removed
+   Copy** brings it back for 30 days.
 
 **Run your tests after a merge.** Two changes can fit together line by line and still break
 the program, for example if one agent renames a function and another one calls it by its old
@@ -297,8 +303,8 @@ it is until you merge again. The panel lists what is left to solve:
   the last 20 seconds, you are asked before a merge. What is not merged yet can be merged later.
 - **Edits that are not saved** in this window are saved first, if you agree. CodeLapse does
   not see edits that are not saved in another window.
-- **Ignored files** are not merged. `node_modules` is brought into a new copy;
-  `vscode-snapshots.copies.include` changes what is. Think before you add files with secrets.
+- **Ignored files** are not merged. Every `node_modules` is brought into a new copy, unless you
+  take it out of `vscode-snapshots.copies.include`. Add other files there that agents need. Think before you add files with secrets.
 - **CodeLapse: Keep Copies Ready** makes copies in advance, so that a new one takes almost no
   time. Each takes as much room as your files.
 

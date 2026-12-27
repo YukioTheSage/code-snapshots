@@ -27,11 +27,23 @@ pub const MOST: usize = 20;
 const NAME: &str = ".spare";
 
 /// What the user asked for.
-#[derive(Serialize, Deserialize, Clone, Default, Debug)]
+#[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default)]
 pub struct Wanted {
     pub count: usize,
     pub include: Vec<String>,
+    /// Installed packages come along as well.
+    pub packages: bool,
+}
+
+impl Default for Wanted {
+    fn default() -> Wanted {
+        Wanted {
+            count: 0,
+            include: Vec::new(),
+            packages: true,
+        }
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
@@ -67,7 +79,7 @@ pub struct Extras {
 
 /// Where spares keep what snapshots leave out. No scan looks in there, so it does not
 /// matter which files are ignored by the time the spare is used.
-fn extras_in(path: &str, config: &Config) -> String {
+pub fn extras_in(path: &str, config: &Config) -> String {
     join(&join(path, &config.location), "included")
 }
 
@@ -154,7 +166,12 @@ impl Project {
     }
 
     /// Keeps this many ready from now on. With 0 there are none any more.
-    pub fn want_spares(&mut self, count: usize, include: Vec<String>) -> Result<()> {
+    pub fn want_spares(
+        &mut self,
+        count: usize,
+        include: Vec<String>,
+        packages: bool,
+    ) -> Result<()> {
         if count > MOST {
             bail!("At most {MOST} spare copies can be kept ready");
         }
@@ -163,7 +180,11 @@ impl Project {
             self.folder
                 .state("Before making spare copies".into(), false)?;
         }
-        self.list.wanted = Wanted { count, include };
+        self.list.wanted = Wanted {
+            count,
+            include,
+            packages,
+        };
         self.list.problem.clear();
         self.drop_surplus(None);
         self.save_list()?;

@@ -11,6 +11,7 @@ Usage: codelapse <command> [options]
 Commands:
   status                               Show the workspace and its snapshots
   why <file:line>                      Say which agent wrote a line, and what the user asked for
+  setup [command]                      Save a command that runs in each new worktree and copy, such as "npm install"
   api [method]                         Call one method of the API with JSON
   batch <file>                         Run a list of API calls from a JSON file
   serve                                Answer API calls on standard input, one JSON object a line
@@ -59,6 +60,18 @@ Show the workspace and its snapshots
 Usage: codelapse why <file:line>
 
 Say which agent wrote a line, and what the user asked for
+```
+
+## setup
+
+```text
+Usage: codelapse setup [command]
+
+Save a command that runs in each new worktree and copy, such as "npm install"
+
+Options:
+  --off                      Run nothing from now on
+  --run                      Run it now, in the folder you are in
 ```
 
 ## api
@@ -515,6 +528,8 @@ Options:
   --from <commit>            Where a new branch starts (default: here)
   -d, --detach               Use no branch
   -i, --include <paths>      Also copy these, which git does not track, such as node_modules
+  --no-packages              Do not copy the installed packages
+  --no-setup                 Do not run the setup command
 ```
 
 ### worktree list
@@ -522,7 +537,10 @@ Options:
 ```text
 Usage: codelapse worktree list
 
-List the worktrees
+List the worktrees, and removed ones that can come back
+
+Options:
+  -d, --details              Also show the size, ignored files and, for a worktree, whether its work is merged
 ```
 
 ### worktree remove
@@ -530,10 +548,30 @@ List the worktrees
 ```text
 Usage: codelapse worktree remove <path>
 
-Remove a worktree, but not its branch
+Remove a worktree, but not its branch. What exists only there is kept for 30 days
 
 Options:
-  -f, --force                Also when work in it would be lost
+  -f, --force                Also with work that is not committed, which is kept too
+  --no-backup                Delete it for good, also what exists only there
+```
+
+### worktree restore
+
+```text
+Usage: codelapse worktree restore [path]
+
+Bring a removed worktree back (default: the last one)
+
+Options:
+  --path <folder>            Where to put it (default: where it was)
+```
+
+### worktree forget
+
+```text
+Usage: codelapse worktree forget <path>
+
+Delete for good what was kept of a removed worktree
 ```
 
 ### worktree prepare
@@ -546,6 +584,7 @@ Keep worktrees ready, so that the next ones take no time
 Options:
   -c, --count <number>       How many; 0 stops it (default 1)
   -i, --include <paths>      Also copy these, which git does not track, such as node_modules
+  --no-packages              Do not copy the installed packages
 ```
 
 ### worktree tidy
@@ -569,6 +608,8 @@ Options:
   --from <snapshot>          Begin with this snapshot (default: the files as they are now)
   --path <folder>            Where to put it (default: <project>-copies/<name>, next to the project)
   -i, --include <paths>      Also copy these, which snapshots leave out, such as node_modules
+  --no-packages              Do not copy the installed packages
+  --no-setup                 Do not run the setup command
 ```
 
 ### copy list
@@ -577,6 +618,9 @@ Options:
 Usage: codelapse copy list
 
 List the copies, what was done in each, and which files several of them changed
+
+Options:
+  -d, --details              Also show the size, ignored files and, for a worktree, whether its work is merged
 ```
 
 ### copy compare
@@ -641,10 +685,31 @@ Options:
 ```text
 Usage: codelapse copy remove <name>
 
-Delete a copy, unless it has work that is not in the project
+Remove a copy, unless it has work that is not in the project. What exists only there is kept for 30 days
 
 Options:
-  -f, --force                Also when work in it would be lost
+  -f, --force                Also with work that is not in the project, which is kept too
+  --no-backup                Delete it for good, also what exists only there
+```
+
+### copy restore
+
+```text
+Usage: codelapse copy restore [name]
+
+Bring a removed copy back (default: the last one)
+
+Options:
+  --as <name>                Give it another name
+  --path <folder>            Where to put it (default: where it was)
+```
+
+### copy forget
+
+```text
+Usage: codelapse copy forget <name>
+
+Delete for good what was kept of a removed copy
 ```
 
 ### copy prepare
@@ -657,6 +722,7 @@ Keep copies ready, so that the next ones take almost no time
 Options:
   -c, --count <number>       How many; 0 stops it (default 1)
   -i, --include <paths>      Also copy these, which snapshots leave out, such as node_modules
+  --no-packages              Do not copy the installed packages
 ```
 
 ### copy tidy

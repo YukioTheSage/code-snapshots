@@ -6,17 +6,22 @@
 //! same one on other computers. The other modules are used
 //! by both.
 
+mod aside;
+mod at_risk;
 mod cli;
 mod dates;
 mod diff;
+mod downloads;
 mod engine;
 mod fs;
 mod git;
 mod json;
 mod link;
+mod packages;
 mod path;
 mod secrets;
 mod settings;
+mod setup;
 mod util;
 mod worktree;
 

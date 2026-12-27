@@ -1,6 +1,16 @@
 import * as path from 'path';
 import * as vscode from 'vscode';
+import { count, sizeInWords } from '../ui/describeSnapshot';
 import { showDone } from '../ui/messages';
+import {
+  offerUndo,
+  openInNewWindow,
+  pickRemoved,
+  restoreAndTell,
+  type Kept,
+  type Removal,
+  type Restored,
+} from '../ui/removed';
 import { register, type CommandDependencies } from './context';
 
 interface Worktree {
@@ -12,10 +22,22 @@ interface Worktree {
   locked?: string;
   unfinished?: boolean;
   missing?: boolean;
+  // Only when asked for the details.
+  /** Null if there is no main branch to look in. */
+  merged?: boolean | null;
+  uncommitted?: number;
+  size?: number;
+  ignored?: { onlyHereCount?: number };
+}
+
+interface RemovedWorktree extends Kept {
+  branch: string | null;
+  commit: string;
 }
 
 interface Worktrees {
   worktrees: Worktree[];
+  removed: RemovedWorktree[];
   spares: {
     ready: number;
     wanted: number;
@@ -33,6 +55,10 @@ export function registerWorktreeCommands(deps: CommandDependencies): void {
     removeWorktree: [
       'Could not remove the worktree',
       () => removeWorktree(deps),
+    ],
+    restoreWorktree: [
+      'Could not restore the worktree',
+      () => restoreWorktree(deps),
     ],
     prepareWorktrees: [
       'Could not prepare worktrees',
@@ -77,17 +103,25 @@ async function newWorktree({ snapshotManager }: Deps): Promise<void> {
   if (!branch) {
     return;
   }
-  const made = await snapshotManager.ask<{
-    path: string;
-    warnings?: string[];
-  }>('createWorktree', {
-    path: worktreePath(
-      worktrees[0].path,
-      branch,
-      worktrees.map((worktree) => worktree.path),
-    ),
-    branch,
-  });
+  // The setup command of the project runs in it, and can take minutes.
+  const made = await vscode.window.withProgress(
+    {
+      location: vscode.ProgressLocation.Window,
+      title: `Making the worktree for ${branch}`,
+    },
+    () =>
+      snapshotManager.askAside<{ path: string; warnings?: string[] }>(
+        'createWorktree',
+        {
+          path: worktreePath(
+            worktrees[0].path,
+            branch,
+            worktrees.map((worktree) => worktree.path),
+          ),
+          branch,
+        },
+      ),
+  );
   const choice = await (made.warnings
     ? vscode.window.showWarningMessage(
         `The worktree for ${branch} is ready. ${made.warnings.join(' ')}`,
@@ -98,46 +132,74 @@ async function newWorktree({ snapshotManager }: Deps): Promise<void> {
         'Open',
       ));
   if (choice) {
-    await open(made.path);
+    await openInNewWindow(made.path);
   }
 }
 
-async function open(folder: string): Promise<void> {
-  await vscode.commands.executeCommand(
-    'vscode.openFolder',
-    vscode.Uri.file(folder),
-    { forceNewWindow: true },
-  );
+/** Branches and commits are the names that people know. */
+const labelOf = ({
+  branch,
+  commit,
+}: {
+  branch: string | null;
+  commit: string;
+}) => branch ?? commit.slice(0, 8);
+
+/** "merged · 2 uncommitted files · 120 MB", with what is known. */
+function describe(worktree: Worktree): string {
+  const { missing, unfinished, locked, merged, uncommitted, size } = worktree;
+  const onlyHere = worktree.ignored?.onlyHereCount;
+  return [
+    missing && 'the folder is gone',
+    unfinished && 'not finished',
+    locked !== undefined && !unfinished && !missing && 'locked',
+    merged === true && 'merged',
+    merged === false && 'not merged',
+    uncommitted && count(uncommitted, 'uncommitted file'),
+    onlyHere && `${count(onlyHere, 'ignored file')} only there`,
+    size !== undefined && sizeInWords(size),
+  ]
+    .filter(Boolean)
+    .join(' · ');
 }
+
+const itemOf = (worktree: Worktree) => ({
+  label: labelOf(worktree),
+  description: describe(worktree),
+  detail: worktree.path,
+  worktree,
+});
 
 async function pickWorktree(
   { snapshotManager }: Deps,
   title: string,
   fits: (worktree: Worktree) => boolean,
+  details = false,
 ): Promise<Worktree | undefined> {
   const { worktrees } = await snapshotManager.ask<Worktrees>('listWorktrees');
-  const items = worktrees.filter(fits).map((worktree) => ({
-    label: worktree.branch ?? worktree.commit.slice(0, 8),
-    description: worktree.missing
-      ? 'the folder is gone'
-      : worktree.unfinished
-      ? 'not finished'
-      : worktree.locked !== undefined
-      ? 'locked'
-      : '',
-    detail: worktree.path,
-    worktree,
-  }));
-  if (items.length === 0) {
+  const found = worktrees.filter(fits);
+  if (found.length === 0) {
     void vscode.window.showInformationMessage(
       'This project has no other worktree.',
     );
     return undefined;
   }
-  const picked = await vscode.window.showQuickPick(items, {
-    title,
-    matchOnDetail: true,
-  });
+  // The picker opens at once, and shows that it is still looking.
+  const closer = async () => {
+    try {
+      const answer = await snapshotManager.askAside<Worktrees>(
+        'listWorktrees',
+        { details: true },
+      );
+      return answer.worktrees.filter(fits).map(itemOf);
+    } catch {
+      return found.map(itemOf);
+    }
+  };
+  const picked = await vscode.window.showQuickPick(
+    details ? closer() : found.map(itemOf),
+    { title, matchOnDetail: true, matchOnDescription: true },
+  );
   return picked?.worktree;
 }
 
@@ -148,7 +210,7 @@ async function openWorktree(deps: Deps): Promise<void> {
     ({ current, missing }) => !current && !missing,
   );
   if (worktree) {
-    await open(worktree.path);
+    await openInNewWindow(worktree.path);
   }
 }
 
@@ -157,14 +219,20 @@ async function removeWorktree(deps: Deps): Promise<void> {
     deps,
     'Remove Worktree',
     ({ main, current }) => !main && !current,
+    true,
   );
   if (!worktree) {
     return;
   }
+  const { snapshotManager } = deps;
   const remove = (force: boolean) =>
-    deps.snapshotManager.ask('removeWorktree', { path: worktree.path, force });
+    snapshotManager.askAside<Removal>('removeWorktree', {
+      path: worktree.path,
+      force,
+    });
+  let removal: Removal;
   try {
-    await remove(false);
+    removal = await remove(false);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     if (!reason.includes('--force')) {
@@ -172,20 +240,41 @@ async function removeWorktree(deps: Deps): Promise<void> {
     }
     // The last sentence is about the command line.
     const choice = await vscode.window.showWarningMessage(
-      'Remove this worktree and lose what is only there?',
+      'Remove this worktree anyway? You can undo that for 30 days.',
       { modal: true, detail: reason.replace(/\. [^.]*--force[^.]*$/, '.') },
       'Remove',
     );
     if (!choice) {
       return;
     }
-    await remove(true);
+    removal = await remove(true);
   }
-  showDone(
+  const { kept } = removal;
+  offerUndo(
     worktree.branch
-      ? `Worktree removed. The branch ${worktree.branch} is still there`
+      ? `Worktree removed, and its branch ${worktree.branch} is still there`
       : 'Worktree removed',
+    kept,
+    () => bringBack(deps, kept?.id),
   );
+}
+
+const bringBack = ({ snapshotManager }: Deps, id?: string) =>
+  snapshotManager.askAside<Restored>('restoreWorktree', { id });
+
+async function restoreWorktree(deps: Deps): Promise<void> {
+  const { removed } = await deps.snapshotManager.ask<Worktrees>(
+    'listWorktrees',
+  );
+  const picked = await pickRemoved(
+    removed,
+    'Restore Removed Worktree',
+    labelOf,
+    'No removed worktree of this project is kept.',
+  );
+  if (picked) {
+    await restoreAndTell(() => bringBack(deps, picked.id));
+  }
 }
 
 async function prepareWorktrees({ snapshotManager }: Deps): Promise<void> {

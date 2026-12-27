@@ -10,6 +10,14 @@ import {
 } from '../ui/copies';
 import { count } from '../ui/describeSnapshot';
 import { showDone } from '../ui/messages';
+import {
+  offerUndo,
+  openInNewWindow,
+  pickRemoved,
+  restoreAndTell,
+  type Removal,
+  type Restored,
+} from '../ui/removed';
 import { showChanges, showDiff, type Change } from './compare';
 import { register, type CommandDependencies } from './context';
 import { saveUnsaved } from './restore';
@@ -119,6 +127,13 @@ export function registerCopyCommands(deps: CommandDependencies): void {
         (copy) => removeCopy(deps, copy),
         ({ current }) => !current,
       ),
+    ],
+    restoreCopy: [
+      'Could not restore the copy',
+      async () => {
+        await restoreCopy(deps);
+        deps.copies.update();
+      },
     ],
     prepareCopies: ['Could not prepare copies', () => prepareCopies(deps)],
   });
@@ -245,11 +260,12 @@ async function addCopy(
   name: string,
   project: string,
 ): Promise<{ path: string; warnings?: string[] }> {
-  const include = await existing(project, getCopyInclude());
+  const wanted = getCopyInclude();
+  const include = await existing(project, wanted);
   const add = (more: object) =>
     snapshotManager.askAside<{ path: string; warnings?: string[] }>(
       'addProjectCopy',
-      { name, ...more },
+      { name, ...withoutPackages(wanted), ...more },
     );
   if (include.length === 0) {
     return await add({});
@@ -264,6 +280,13 @@ async function addCopy(
     return await add({});
   }
 }
+
+/**
+ * Installed packages come along by themselves. Whoever took them out of the
+ * setting does not want that.
+ */
+const withoutPackages = (wanted: string[]) =>
+  wanted.includes('node_modules') ? {} : { noPackages: true };
 
 /** What there is in the project of the files and folders that are to come along. */
 async function existing(project: string, names: string[]): Promise<string[]> {
@@ -286,13 +309,8 @@ function openTerminal({ name, path: cwd }: Pick<Copy, 'name' | 'path'>): void {
   vscode.window.createTerminal({ name: `Copy: ${name}`, cwd }).show();
 }
 
-async function openWindow({ path: folder }: Pick<Copy, 'path'>): Promise<void> {
-  await vscode.commands.executeCommand(
-    'vscode.openFolder',
-    vscode.Uri.file(folder),
-    { forceNewWindow: true },
-  );
-}
+const openWindow = ({ path: folder }: Pick<Copy, 'path'>): Promise<void> =>
+  openInNewWindow(folder);
 
 // ---- Comparing ----
 
@@ -669,11 +687,14 @@ async function settle(
 // ---- Removing, and keeping some ready ----
 
 async function removeCopy(
-  { snapshotManager }: Deps,
+  deps: Deps,
   { name, path: folder }: Copy,
 ): Promise<void> {
   const remove = (force: boolean) =>
-    snapshotManager.askAside('removeProjectCopy', { name, force });
+    deps.snapshotManager.askAside<Removal>('removeProjectCopy', {
+      name,
+      force,
+    });
   const isSaved = await saveUnsaved(
     (file) => isInside(folder, file),
     `Remove copy "${name}"`,
@@ -682,15 +703,16 @@ async function removeCopy(
   if (!isSaved) {
     return;
   }
+  let removal: Removal;
   try {
-    await remove(false);
+    removal = await remove(false);
   } catch (error) {
     const reason = error instanceof Error ? error.message : String(error);
     if (!reason.includes('--force')) {
       throw error;
     }
     const choice = await vscode.window.showWarningMessage(
-      `Remove copy "${name}" and lose the work in it?`,
+      `Remove copy "${name}" anyway? You can undo that for 30 days.`,
       // The rest is about the command line.
       {
         modal: true,
@@ -701,9 +723,30 @@ async function removeCopy(
     if (!choice) {
       return;
     }
-    await remove(true);
+    removal = await remove(true);
   }
-  showDone(`Copy "${name}" removed`);
+  const { kept } = removal;
+  offerUndo(`Copy "${name}" removed`, kept, async () => {
+    const restored = await bringBack(deps, kept?.id);
+    deps.copies.update();
+    return restored;
+  });
+}
+
+const bringBack = ({ snapshotManager }: Deps, id?: string) =>
+  snapshotManager.askAside<Restored>('restoreProjectCopy', { name: id });
+
+async function restoreCopy(deps: Deps): Promise<void> {
+  const { removed } = await deps.copies.list();
+  const picked = await pickRemoved(
+    removed,
+    'Restore Removed Copy',
+    ({ name }) => name,
+    'No removed copy of this project is kept.',
+  );
+  if (picked) {
+    await restoreAndTell(() => bringBack(deps, picked.id));
+  }
 }
 
 async function prepareCopies({ snapshotManager, copies }: Deps): Promise<void> {
@@ -733,6 +776,7 @@ async function prepareCopies({ snapshotManager, copies }: Deps): Promise<void> {
       snapshotManager.askAside('prepareProjectCopies', {
         count: amount,
         include,
+        ...withoutPackages(getCopyInclude()),
       }),
   );
   showDone(

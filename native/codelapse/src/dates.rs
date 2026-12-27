@@ -13,6 +13,13 @@ pub fn iso(ms: i64) -> String {
     moment.format("%Y-%m-%dT%H:%M:%S%.3fZ").to_string()
 }
 
+/// The day where the user is, such as 2026-01-31.
+pub fn day(ms: i64) -> String {
+    let moment = DateTime::from_timestamp_millis(ms).unwrap_or_default();
+    let moment = moment.with_timezone(&Local);
+    moment.format("%Y-%m-%d").to_string()
+}
+
 /// Reads a date people type: "2d" for two days ago, "today", "now", or an ISO
 /// date. As in JavaScript, a day alone is in UTC, and a time without a zone is
 /// local. The API may also give milliseconds since 1970. at_end makes a day

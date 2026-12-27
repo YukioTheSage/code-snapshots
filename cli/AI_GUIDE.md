@@ -191,10 +191,20 @@ a merge back, run `codelapse agent undo <snapshot.id>`.
 - If your helpers work in copies while you stay in the project, tell each to name files with
   their full path and to begin commands with `cd <path of the copy> &&`. Then their steps are
   saved in the copy.
-- `remove` refuses if work would be lost. Do not add `--force`; tell the user what it says.
+- `remove` refuses if there is work that is not in the project. Do not add `--force`; tell the
+  user what it says. If the answer has `kept`, `codelapse copy restore <name>` brings
+  the copy back for 30 days. Never add `--no-backup`, which deletes it for good.
+- Start servers on the `port` that `copy list` has for your copy, so that agents do not take
+  each other's.
+- If the answer of `copy add` has `setup` with `"ok": false`, read the file in `setup.log`, solve
+  the problem, and run `codelapse setup --run` in the copy. Do not change the command of the user.
 - A copy has no `.git`. Commit in the project after a merge, if the user wants a commit.
-- Ignored files are not copied or merged. `copy add <name> --include node_modules` copies
-  them. Ask the user before you include secrets such as `.env`.
+- Installed packages in `node_modules` are copied by `copy add` and `worktree add`, so do not
+  install them again. If `packages.upToDate` in the answer is `false`, run the installation in the
+  new folder, for example `npm install`, because its lock file asks for others.
+- Other ignored files are not copied, and none are merged. `copy add <name> --include .env` copies
+  them, and so does a `.worktreeinclude` in the project. Ask the user before you include
+  secrets such as `.env`.
 - `codelapse copy prepare --count 3` keeps copies ready, so that `copy add` takes almost no
   time. Each takes as much room as the files of the project, so ask the user first.
 - **Other computers.** `codelapse link status` says if the project is linked, and what is new on the
@@ -203,7 +213,8 @@ a merge back, run `codelapse agent undo <snapshot.id>`.
   unless the user asks: the code opens the project to whoever has it, so never show it or write
   it to a file.
 - If each agent needs a branch of its own, use `codelapse worktree add ../app-login
-  feature/login` instead, and `codelapse worktree remove ../app-login` when all is committed.
+  feature/login` instead, and `codelapse worktree remove ../app-login` when all is committed. `codelapse worktree list
+  --details` says which ones are merged.
 
 This is a prompt for an agent in a copy:
 
