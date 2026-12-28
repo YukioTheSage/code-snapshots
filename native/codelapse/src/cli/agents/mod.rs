@@ -4,8 +4,10 @@
 
 mod alert;
 mod edits;
+mod here;
 pub mod hook;
 pub mod setup;
+mod sweep;
 
 use crate::cli::call::{homes, is_same, is_top_of_drive};
 use crate::git::{find_repository, is_linked_worktree};

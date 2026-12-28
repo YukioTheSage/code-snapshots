@@ -121,6 +121,57 @@ Good to know:
 
 `codelapse agent remove all` takes the hooks out again and leaves other hooks alone.
 
+### Agents in the same folder
+
+If several agents work in one folder, each one hears what the others do there, as soon as it
+matters to it. Nothing is locked, so an agent that crashed or thinks for long stops nobody.
+[`codelapse agent setup`](#save-every-step-of-an-agent) is all it takes.
+
+- **When an agent gets a task**, it hears who else is at work, on what, and in which files.
+- **When it comes to a file** that another agent is changing, it hears who that is, what that
+  agent was asked, and which lines are new. This goes for reading, editing and commands such as `cat`.
+- **An edit is held once** if the agent cannot know what it would change: another agent
+  changed the same lines since it last saw them, the file would be written over with an old version,
+  the old text or the file is gone, or the new code uses a name that another agent has renamed or
+  removed. The answer shows what is new. If the agent makes the same edit again, it goes through.
+- **A command is held once** if it would take the work of others with it: `git stash`,
+  `git reset --hard`, `git checkout -- <file>`, `git restore`, `git clean`, `git add -A`,
+  `git commit -a`, a change of the branch, or deleting and replacing files. So is a plain
+  `git commit` while files are staged that another agent is working on, as a folder has one list of
+  staged files for everybody. If you run a command yourself, nothing stops you.
+- **After any other command** that took out what others did, such as a script with old text, the
+  agent hears which lines are gone, and how to take back its step.
+
+Good to know:
+
+- Only what is new to an agent is told, and once. Its own changes, and what it has read since, are not.
+- If two edits of one file begin at the same moment, the second one waits up to 0.6 seconds for
+  the first. If one still writes over the other, the agent whose edit is lost hears it.
+- What you change in the editor counts too: an agent that would write a whole file over it is
+  held. If no snapshot has the version that the agent had read, it hears that the file changed, but not
+  which lines.
+- An agent counts as at work until it gives its answer, or does nothing for 10 minutes. If a
+  command of it has not ended, it is 30 minutes, as nobody tells a long build from an agent that was
+  closed. What it did is remembered for two days.
+- Helpers of Claude Code are told apart. Codex does not say which of its helpers runs a tool, so
+  they count as one agent.
+- It works in Claude Code, Codex and GitHub Copilot CLI. An agent in Cursor hears nothing, but
+  others hear of its work.
+- Names are found by reading lines. Some uses are missed, and now and then an edit is held for
+  nothing. A search does not count as reading a file.
+- The first 300 characters of your message are kept for this, without passwords and keys as far as they are found.
+  `codelapse agent forget all` deletes them, and `codelapse config set agentAlerts false` turns all
+  of this off.
+
+With 10 other agents that had changed 20 files each, among 10,000 files on Linux with 4 cores, a
+hook took 0.3 to 1.2 ms longer than before (medians of 41). Reading a file with news took 1.7 ms longer. Claude
+Code 2.1.358 and Codex 0.180.0 showed the notes and kept to the held steps, with a stand-in for the
+model. It has not been tried with real models, on Windows or on macOS.
+
+For work that takes long or goes in different directions, [a copy for each
+agent](#several-agents-at-once) is still better: their tests then do not see each other's
+half-done work.
+
 ### When the tests fail
 
 ```sh
@@ -275,6 +326,9 @@ kept ready, and `git worktree add` 455 ms (medians of 11). With 10 files changed
 one kept ready was made, it took 49 ms. Merging 100 changed files took 51 ms (median of 21). Copies have not been run on Windows and macOS yet.
 
 #### Agents that know of each other
+
+This is about agents in different copies. For those in one folder, see
+[Agents in the same folder](#agents-in-the-same-folder).
 
 Two agents in two copies can change the same lines, or one renames a function that the other
 is about to call. A merge at the end is late for that. If you ran

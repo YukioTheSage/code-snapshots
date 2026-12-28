@@ -181,7 +181,10 @@ check('the project and its copies hear about each other', (w) => {
   assert.match(note, /That work will be merged into this folder/);
   assert.doesNotMatch(note, /codelapse copy/);
   w.ok('copy', 'merge', 'one');
-  assert.deepEqual(new Agent(w, 'claude', 'new').read('src/users.js'), nothing);
+  // What is left is that the agent in the project is at work there.
+  const last = new Agent(w, 'claude', 'new').read('src/users.js').note;
+  assert.match(last, /changed by another agent .*"Work here"/);
+  assert.doesNotMatch(last, /copy/);
 });
 
 check('an agent hears of files that a command shows or changes', (w) => {

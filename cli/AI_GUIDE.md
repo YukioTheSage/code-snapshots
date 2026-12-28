@@ -154,6 +154,24 @@ The dry run answers with the files in `changes.added`, `changes.modified` and
 
 [HELP.md](HELP.md) has all commands and options.
 
+### Others in the same folder
+
+If `codelapse agent setup` was run, a note that begins with
+`[CodeLapse] Others work in this folder` tells what other agents change there. Do this:
+
+1. Build on their lines, also if something there is not ready yet. Do not take them back.
+2. If your edit was held, look at the file as it is now, and make an edit that keeps both works.
+   Make the same edit again only if it is still right.
+3. If a command was held, name only your own files, such as `git restore <file>`. Commit with
+   `git add <file>` and then `git commit -m <message> -- <file>`: a plain `git commit` also takes what
+   others have staged. If another agent changed the same file, take back your own steps with `codelapse agent undo <id>`,
+   which keeps the rest.
+4. If the note says that your step took out what others did, put it back, or undo your step
+   with the command in the note.
+
+Do your own task only. Once another agent has finished, you may repair what it left broken, so
+that both requests hold.
+
 ### Several agents at once
 
 Agents that share a folder also share its snapshots, and a full restore by one undoes

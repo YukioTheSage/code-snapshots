@@ -56,6 +56,7 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `setup.test.mjs`        | Ports, and the command for new worktrees and copies               |
 | `packages.test.mjs`     | Installed packages in new worktrees and copies, also when stopped |
 | `agent.test.mjs`        | Steps of AI agents, their hooks, and undoing one step             |
+| `folder.test.mjs`       | What agents in one folder hear of each other, and what is held    |
 | `copy.test.mjs`         | Copies of a project, and bringing changes together                |
 | `spare.test.mjs`        | Copies made in advance, against others, also when stopped midway  |
 | `mixed.test.mjs`        | Copies that take, merge, go and come back, in random histories     |
@@ -230,6 +231,30 @@ comes after the merge, so the hook at the end also writes it to the project.
 **Helpers in copies.** An agent can stay in the project and send helpers into copies. The hooks then
 name the project as the folder. `elsewhere` in `cli/agents/hook.rs` goes by the file of an edit, or by
 the `cd` that a command begins with. The end of the agent, or of the helper, is passed on to the copies.
+
+**Agents in one folder** (`engine/peers`, `cli/agents/here.rs`, `cli/agents/sweep.rs`). Nobody locks a
+file: agents think for minutes, wait for their user, or crash. Instead `store/peers` has two files for each
+agent and helper. `.seen` lists the version of each file that it knows, by hash, one line for each
+time. `.did` has what it changed for its last five requests, with the hashes before and after. What is news for
+an agent is the difference between the version that it knows and the file as it is now, so nothing has to
+keep track of what was said. If it knows no version, the work of those who are at work now counts,
+and before an edit also what changed since the session began.
+
+The hook before an edit works out the new file, as for copies, and merges it with the news. If the merge
+gives the same file, the edit goes on. Else it is held, unless the edit had to name the lines that it
+replaces and their author has finished: then the agent knows them. To hold an edit marks the
+news as known, so the next try goes through. Edits that were sent together within a second are held
+together. This happens under the lock of the store. The step that begins then is in
+`store/agents`, and the hook for another edit of that file waits for its end, at most 0.6 seconds, without the
+lock. The hook after a step merges again, with what the step really did, and so finds what a command took out.
+
+If no snapshot has the version that an agent had read, only the hashes tell that the file changed. Then a
+write of the whole file is held, but not for an ignored file: a snapshot is taken first to see whether
+the file is in it.
+
+`sweep.rs` reads command lines with the parser for tests (`engine/repair/command.rs`). What it misses is
+still found after the command. A read only opens the store if there is news. Times in the future are not believed, as
+a project can come with a store that somebody else made.
 
 **Copies for agents** (`engine/copies.rs`, `engine/bring.rs`). A copy is a folder with a
 store of its own. The packs of the project's store are hard links there, so that only the
@@ -416,7 +441,9 @@ names and removes nothing.
 - The hooks in Cursor itself, and of any agent on Windows and macOS. Claude Code 2.1.358,
   Codex 0.180.0 and Copilot CLI 1.0.129 were run on Linux, with a stand-in for the model.
 - Saving requests with Copilot CLI and Cursor.
-- Copies, and notes between agents in them, on Windows and macOS.
+- Copies, and notes between agents in them or in one folder, on Windows and macOS. If two agents there write the
+  name of one file with other capitals, they do not hear of each other.
+- Notes between agents in one folder with real models, and in Copilot CLI itself.
 - Real models inside a real Claude Code, Codex or Copilot CLI. Six real Claude agents worked with copies, notes
   and requests, but through a script that calls the hooks as Claude Code does.
 - Helpers in copies, apart from tests that imitate the calls.

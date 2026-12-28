@@ -23,6 +23,7 @@ pub mod legacy;
 pub mod manifest;
 pub mod names;
 pub mod objects;
+pub mod peers;
 pub mod records;
 pub mod repair;
 pub mod requests;

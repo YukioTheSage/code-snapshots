@@ -137,6 +137,15 @@ impl<'a> Change<'a> {
         Change::new(&theirs.path, &theirs.before, &theirs.after)
     }
 
+    pub fn path(&self) -> &'a str {
+        self.path
+    }
+
+    /// Whether it begins to use any name at all.
+    pub fn adds_names(&self) -> bool {
+        !is_prose(self.path) && !self.added().is_empty()
+    }
+
     pub fn touched(&self) -> &Touched<'a> {
         let find = || {
             self.texts
