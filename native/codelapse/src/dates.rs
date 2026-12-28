@@ -20,6 +20,16 @@ pub fn day(ms: i64) -> String {
     moment.format("%Y-%m-%d").to_string()
 }
 
+/// When something was, where the user is: "14:02", or "2026-03-01 14:02" if that was not
+/// today.
+pub fn moment(ms: i64) -> String {
+    let moment = DateTime::from_timestamp_millis(ms).unwrap_or_default();
+    let moment = moment.with_timezone(&Local);
+    let is_today = moment.date_naive() == Local::now().date_naive();
+    let format = if is_today { "%H:%M" } else { "%Y-%m-%d %H:%M" };
+    moment.format(format).to_string()
+}
+
 /// Reads a date people type: "2d" for two days ago, "today", "now", or an ISO
 /// date. As in JavaScript, a day alone is in UTC, and a time without a zone is
 /// local. The API may also give milliseconds since 1970. at_end makes a day

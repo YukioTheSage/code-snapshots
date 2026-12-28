@@ -121,6 +121,39 @@ Good to know:
 
 `codelapse agent remove all` takes the hooks out again and leaves other hooks alone.
 
+### When the tests fail
+
+```sh
+codelapse check npm test
+```
+
+It runs the tests in this folder and shows their output. If they fail, it says what changed
+since they last passed, who changed it and what each of them was asked. It ends with the
+exit code of the tests, so it can stand in front of them in a script. If they end with 0
+although their output says that some failed, it ends with 1. After `codelapse agent setup`,
+Claude Code, Codex and GitHub Copilot CLI get the same note by themselves. The user wanted
+every request. Repair the code so that each still holds. `codelapse agent undo` takes one
+edit back. `codelapse config set agentAlerts false` turns the notes off, also from
+`codelapse check`.
+
+What to know about the note:
+
+- It compares with the last pass of the same tests. That `npm test cart` passed says nothing
+  about `npm test`, but a pass of `npm test` counts for both.
+- Each change is followed from snapshot to snapshot. So each agent is shown with its own lines,
+  and what you or another program changed is shown as that.
+- A test that never passed here is not news. If the output names the tests, one that is new
+  among those that fail is still found.
+- Only a run that ended and whose output fits counts as a pass. One that was stopped or goes on
+  in the background does not. For Claude Code, a background run counts once it has ended.
+- If the files are as they were when the tests passed, the note says that, and not to change
+  good code for it.
+- The snapshot of the last pass is kept for as long as it is needed, also above the limit.
+
+`codelapse check --json npm test` answers with JSON. `--silent` prints nothing. Put
+options of CodeLapse before the test command. Arguments of the test command keep their
+quoting: `codelapse check npm test -- --grep "gift wrap"`.
+
 ### Why a line is there
 
 ```sh

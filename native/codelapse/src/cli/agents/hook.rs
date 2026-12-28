@@ -9,6 +9,8 @@ use super::edits::edited;
 use super::{Agent, find, names, project_of};
 use crate::cli::call::{Call, Reply, Session, is_top_of_drive};
 use crate::engine::copies::others::{Content, copies_of, project_of as project_of_copy};
+use crate::engine::repair::command::{Tests, tests_in};
+use crate::engine::repair::{self, Exit, Outcome, Reader};
 use crate::engine::steps::{self, Asked, NO_ID, Work};
 use crate::engine::{Access, Config, Store, requests};
 use crate::fs;
@@ -164,19 +166,45 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
             steps::begin(&mut store, &config, work)?;
         }
         (_, Some(work)) => {
+            let command = command_in(input).unwrap_or_default().to_owned();
+            // Only whoever hears the note needs to have the results kept.
+            let tests = is_told.then(|| tests_in(&command, &folder)).flatten();
+            let mut run = tests.and_then(|tests| Run::of(agent, &event, &said, tests));
+            let before = run
+                .as_ref()
+                .and_then(|_| steps::began_with(&store, &work))
+                .unwrap_or_default();
+            if let Some(run) = &mut run {
+                run.begin(&mut store, &config, session, &before);
+            }
             let saved = steps::end(&mut store, &config, &work)?;
+            let own = saved.as_ref().map(|saved| &saved.id[..]);
+            let name = run.as_ref().map(|run| run.tests.name.clone());
+            // The step is safe, whatever comes of this.
+            let repair = run.and_then(|run| {
+                let reader = Reader {
+                    session,
+                    folder: &folder,
+                };
+                run.end(&mut store, &config, &before, own, reader).ok()?
+            });
+            let name = name.unwrap_or_default();
+            let news = |text: &String| listener.is_changed(&name, text);
+            let repair = repair.map(|text| if news(&text) { text } else { SAME.to_owned() });
             if event != "posttooluse" || !is_told {
-                return Ok(None);
+                drop(store);
+                return Ok(repair.map(|text| listener.answer_text(&text)));
             }
             let step = saved.and_then(|saved| saved.step);
             let done = Done {
                 wrote: step.map_or(Vec::new(), |step| wrote(&store, &step.before, &step.after)),
-                command: command_in(input).unwrap_or_default().to_owned(),
+                command,
                 ..Done::default()
             };
             // The others may be waiting for it.
             drop(store);
-            return Ok(listener.note(&done).ok().flatten());
+            let copy = listener.note(&done).ok().flatten();
+            return Ok(merge_notes(copy, repair, &listener));
         }
         ("stop" | "subagentstop" | "interrupt", None) => {
             steps::end_all(&mut store, &config, session, worker)?;
@@ -210,6 +238,25 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
             }
         }
         (_, None) => {
+            let request = json::text(&said, "prompt");
+            // Claude Code sends the end of a background command as a message, too. That is
+            // not what the user asked for, and the agent goes on with what that was.
+            if repair::is_host_message(request) {
+                steps::go_on(&store, session, turn)?;
+                let mut notes = Vec::new();
+                let notices = repair::notices(request).into_iter();
+                for notice in notices.filter(|_| is_told) {
+                    let reader = Reader {
+                        session,
+                        folder: &folder,
+                    };
+                    let note = after_notice(&mut store, &config, &notice, reader);
+                    notes.extend(note.ok().flatten());
+                }
+                drop(store);
+                let text = notes.join("\n");
+                return Ok((!text.is_empty()).then(|| listener.answer_text(&text)));
+            }
             let id = match turn {
                 "" => random_hex::<8>(),
                 id => id.to_owned(),
@@ -218,7 +265,6 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
                 id,
                 ..Asked::default()
             };
-            let request = json::text(&said, "prompt");
             if config.agent_alerts {
                 asked.request = in_short(&hide(start_of(request)).0);
             }
@@ -229,6 +275,258 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
         }
     }
     Ok(None)
+}
+
+/// Told again and again, a long note would only fill the conversation.
+const SAME: &str = "[CodeLapse] These tests still fail, and nothing changed since the last note about them. What it says still holds.";
+
+/// A run of tests, as the agent's program tells of it.
+struct Run {
+    tests: Tests,
+    result: Told,
+    /// Nothing once it is noted.
+    ended: Option<repair::Ended>,
+}
+
+/// How it came out.
+enum Told {
+    /// It goes on in the background, with this name and this file for its output.
+    Waits {
+        task: String,
+        output: String,
+    },
+    Ended {
+        output: String,
+        exit: Exit,
+    },
+}
+
+impl Run {
+    fn of(agent: &Agent, event: &str, said: &Value, mut tests: Tests) -> Option<Run> {
+        let response = &said["tool_response"];
+        // Behind a pipe, only Claude Code itself knows.
+        if json::text(response, "hiddenRunFailure") == "tests" {
+            tests.other_is_fail = true;
+        }
+        Some(Run {
+            tests,
+            result: told(agent, event, said)?,
+            ended: None,
+        })
+    }
+
+    /// Before the step ends, as the limits can delete the snapshot from before it then.
+    fn begin(&mut self, store: &mut Store, config: &Config, session: &str, before: &str) {
+        let tests = &self.tests;
+        // If it cannot be noted, a later note only knows less.
+        let _ = match &self.result {
+            Told::Waits { .. } if before.is_empty() => Ok(()),
+            Told::Waits { task, output } => repair::wait_for(
+                store,
+                config,
+                (session, task),
+                output,
+                tests.clone(),
+                before,
+            ),
+            Told::Ended { output, exit } => {
+                let ended = repair::judge(tests, output, *exit);
+                if ended.outcome == Outcome::Pass && !before.is_empty() {
+                    repair::note_pass(store, config, tests, ended, before)
+                } else {
+                    self.ended = Some(ended);
+                    Ok(())
+                }
+            }
+        };
+    }
+
+    /// After the step, whose snapshot is own if it changed files. Returns the note.
+    fn end(
+        self,
+        store: &mut Store,
+        config: &Config,
+        before: &str,
+        own: Option<&str>,
+        reader: Reader,
+    ) -> Result<Option<String>> {
+        let Told::Ended { output, .. } = &self.result else {
+            return Ok(None);
+        };
+        // The step has just saved the files, if its beginning is known.
+        let saved = store.last_full_snapshot().filter(|_| !before.is_empty());
+        match self.ended {
+            None => {
+                let now = saved.cloned();
+                now.map_or(Ok(()), |now| repair::note_during(store, before, &now))?;
+                Ok(None)
+            }
+            Some(ended) if ended.outcome == Outcome::Fail => {
+                let now = match saved {
+                    Some(now) => now.clone(),
+                    None => repair::save_state(store, config, "After the tests")?,
+                };
+                let failed = repair::Failed {
+                    tests: &self.tests,
+                    output,
+                    before,
+                    now: &now,
+                    own,
+                    reader,
+                };
+                repair::note_failure(store, config, ended, &failed)
+            }
+            Some(_) => Ok(None),
+        }
+    }
+}
+
+/// Tests that ran in the background have ended.
+fn after_notice(
+    store: &mut Store,
+    config: &Config,
+    notice: &repair::Notice,
+    reader: Reader,
+) -> Result<Option<String>> {
+    let Some(started) = repair::ended(store, reader.session, &notice.task)? else {
+        return Ok(None);
+    };
+    let path = match &started.output[..] {
+        "" => &notice.output,
+        path => path,
+    };
+    let output = repair::read_end(path).unwrap_or_default();
+    let ended = repair::judge(&started.tests, &output, notice.exit);
+    let before = &started.before[..];
+    match ended.outcome {
+        Outcome::Unclear => Ok(None),
+        Outcome::Pass => {
+            repair::note_pass(store, config, &started.tests, ended, before)?;
+            let now = repair::save_state(store, config, "After the tests")?;
+            repair::note_during(store, before, &now)?;
+            Ok(None)
+        }
+        Outcome::Fail => {
+            let now = repair::save_state(store, config, "After the tests")?;
+            let failed = repair::Failed {
+                tests: &started.tests,
+                output: &output,
+                before,
+                now: &now,
+                own: None,
+                reader,
+            };
+            repair::note_failure(store, config, ended, &failed)
+        }
+    }
+}
+
+/// What the agent's program says about how a command ended. Each has its own way.
+/// Nothing if it goes on and there is no telling where.
+fn told(agent: &Agent, event: &str, said: &Value) -> Option<Told> {
+    let response = &said["tool_response"];
+    let output = output_of(said);
+    let task = json::text(response, "backgroundTaskId");
+    if !task.is_empty() {
+        // Also a command that took too long, and was put there by Claude Code.
+        return Some(Told::Waits {
+            task: task.to_owned(),
+            output: json::text(response, "backgroundOutputPath").to_owned(),
+        });
+    }
+    if json::is_true(&said["tool_input"], "run_in_background") {
+        // "Command running in background with ID: b1. Output is ..."
+        let (_, rest) = output.split_once("with ID: ")?;
+        let end = rest.find(|c: char| !(c.is_alphanumeric() || "-_".contains(c)));
+        return Some(Told::Waits {
+            task: rest[..end.unwrap_or(rest.len())].to_owned(),
+            output: String::new(),
+        });
+    }
+    let has_failed = event == "posttoolusefailure";
+    let is_stopped = json::is_true(said, "is_interrupt")
+        || json::is_true(response, "interrupted")
+        || response
+            .get("timedOutAfterMs")
+            .is_some_and(|time| !time.is_null());
+    let code = |text: &str| -> Option<i32> { text.trim().parse().ok() };
+    let first = || {
+        output
+            .lines()
+            .next()?
+            .strip_prefix("Exit code ")
+            .and_then(code)
+    };
+    // Copilot: "<exited with exit code 1>"
+    let last = || {
+        let line = output.trim_end().lines().last()?;
+        let (_, end) = line.strip_prefix('<')?.rsplit_once("exit code ")?;
+        code(end.strip_suffix('>')?)
+    };
+    let exit = match agent.name {
+        _ if is_stopped => Exit::Stopped,
+        "claude" if json::text(response, "hiddenRunFailure") == "tests" => Exit::Bad,
+        "claude" if !has_failed => Exit::Code(0),
+        // Without a code, it was stopped or never began.
+        "claude" => first().map_or(Exit::Stopped, Exit::Code),
+        _ => match first().or_else(last) {
+            Some(code) => Exit::Code(code),
+            None if has_failed => Exit::Bad,
+            // Codex does not say it, and Copilot calls every command a success that ran.
+            None => Exit::Unknown,
+        },
+    };
+    Some(Told::Ended { output, exit })
+}
+
+/// What a command printed, by all the names that the programs have for it.
+fn output_of(said: &Value) -> String {
+    fn add(value: &Value, parts: &mut Vec<String>) {
+        match value {
+            Value::String(text) if !text.is_empty() => parts.push(text.clone()),
+            Value::Array(items) => items.iter().for_each(|item| add(item, parts)),
+            Value::Object(fields) => {
+                let names = ["stdout", "stderr", "output", "text", "content"];
+                let texts = ["text_result_for_llm", "textResultForLlm"];
+                let found = names
+                    .iter()
+                    .chain(&texts)
+                    .filter_map(|name| fields.get(*name));
+                found.for_each(|item| add(item, parts));
+            }
+            _ => {}
+        }
+    }
+    let mut parts = Vec::new();
+    for name in ["error", "tool_response", "tool_result", "toolResult"] {
+        add(&said[name], &mut parts);
+    }
+    parts.join("\n")
+}
+
+fn merge_notes(copy: Option<Value>, repair: Option<String>, listener: &Listener) -> Option<Value> {
+    match (copy, repair) {
+        (None, None) => None,
+        (Some(copy), None) => Some(copy),
+        (None, Some(repair)) => Some(listener.answer_text(&repair)),
+        (Some(mut copy), Some(repair)) => {
+            let old = copy["hookSpecificOutput"]["additionalContext"]
+                .as_str()
+                .or_else(|| copy["additionalContext"].as_str())
+                .unwrap_or("")
+                .to_owned();
+            let text = if old.is_empty() {
+                repair
+            } else {
+                format!("{old}\n\n{repair}")
+            };
+            if copy.get("additionalContext").is_some() {
+                copy["additionalContext"] = text.clone().into();
+            }
+            copy["hookSpecificOutput"]["additionalContext"] = text.into();
+            Some(copy)
+        }
+    }
 }
 
 /// Enough of a message for all that is kept of it. A log that was pasted can have
@@ -559,6 +857,71 @@ fn place(typed: &str, workspace: &str, folder: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn it_is_known_how_a_command_ended() {
+        let ended = |agent: &str, event: &str, said: Value| {
+            let agent = find(agent).unwrap();
+            match told(agent, event, &said) {
+                Some(Told::Ended { output, exit }) => (output, Some(exit)),
+                Some(Told::Waits { task, output }) => (format!("{task} {output}"), None),
+                None => ("nothing".into(), None),
+            }
+        };
+        let after = "posttooluse";
+        let failed = "posttoolusefailure";
+        // As Claude Code 2.1 and Codex 0.180 send it.
+        let response = |more: Value| {
+            let mut response = json!({ "stdout": "a\nb", "stderr": "", "interrupted": false });
+            crate::json::merge(&mut response, &more);
+            json!({ "tool_response": response })
+        };
+        let is = |text: &str, exit| (text.to_owned(), Some(exit));
+        assert_eq!(
+            ended("claude", after, response(json!({}))),
+            is("a\nb", Exit::Code(0))
+        );
+        assert_eq!(
+            ended(
+                "claude",
+                after,
+                response(json!({ "hiddenRunFailure": "tests" }))
+            ),
+            is("a\nb", Exit::Bad)
+        );
+        let waits = json!({ "backgroundTaskId": "b1", "backgroundOutputPath": "/t/b1" });
+        assert_eq!(
+            ended("claude", after, response(waits)),
+            ("b1 /t/b1".into(), None)
+        );
+        assert_eq!(
+            ended("claude", after, response(json!({ "interrupted": true }))),
+            is("a\nb", Exit::Stopped)
+        );
+        let error = |text: &str| json!({ "error": text, "is_interrupt": false });
+        assert_eq!(
+            ended("claude", failed, error("Exit code 2\nx")),
+            is("Exit code 2\nx", Exit::Code(2))
+        );
+        assert_eq!(
+            ended("claude", failed, error("Command timed out after 2m")).1,
+            Some(Exit::Stopped)
+        );
+        let text = json!({ "tool_response": "exit code 3\nx\n" });
+        assert_eq!(
+            ended("codex", after, text),
+            is("exit code 3\nx\n", Exit::Unknown)
+        );
+        let copilot = |text: &str| json!({ "tool_result": { "result_type": "success", "text_result_for_llm": text } });
+        for (text, exit) in [
+            ("x\n<exited with exit code 1>", Exit::Code(1)),
+            ("x\n<exited with exit code 0>\n", Exit::Code(0)),
+            ("it exited with exit code 1", Exit::Unknown),
+        ] {
+            assert_eq!(ended("copilot", after, copilot(text)), is(text, exit));
+        }
+        assert_eq!(ended("copilot", failed, error("x")), is("x", Exit::Bad));
+    }
 
     #[test]
     fn the_title_never_holds_the_command() {

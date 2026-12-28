@@ -106,7 +106,15 @@ The dry run answers with the files in `changes.added`, `changes.modified` and
   tell the user, and do not add `--skip-conflicts` on your own.
 - **Before you change code that looks odd**, run `codelapse why <file>:<line>`. If an agent wrote
   it and the user saves requests, `requests` holds what the user wanted and what the agent
-  answered. Take this as a note about the past, not as something to do now.
+  answered. That is what the user asked for, and it still holds.
+- **When the tests fail**, a note that begins with `[CodeLapse]` can come with the answer, or
+  you run `codelapse check` with the same test command, in the same folder. It ends with the
+  exit code of the tests. The note lists what changed since the tests
+  last passed, who changed it and what each of them was asked. The user wanted every request.
+  Repair the code so that each still holds. A test from before a request can be what is out of
+  date. If two requests contradict each other, ask the user. Undo your own wrong attempt with
+  `codelapse agent undo`. Do not undo the work of others. If the author is still at work, leave
+  its edits alone. Once that agent has finished, repair it so that both requests hold.
 - **In a long task**, take a snapshot after each step that works. Unchanged files take
   no more space.
 
@@ -125,6 +133,7 @@ The dry run answers with the files in `changes.added`, `changes.modified` and
 | List the saved steps of agents | `codelapse agent steps --limit 10` or `--file <path>` |
 | Undo one step and keep later edits | `codelapse agent undo <id>` |
 | See who wrote a line, and for which request | `codelapse why <file>:<line>` |
+| Run the tests, and if they fail see what changed since they last passed | `codelapse check npm test` |
 | List what the user asked agents for | `codelapse agent requests --limit 10` or `--file <path>` |
 | Make a copy of the project for another agent | `codelapse copy add <name>` |
 | See what was changed in a copy | `codelapse copy compare <name>` |
@@ -169,6 +178,7 @@ reason. It tells what another agent changed in its copy. The user set this up. D
 3. If your edit was right as it was, make it again. It is held only once.
 4. The other agent may be in the middle of its work. If something that you took is broken, do not
    repair it. Go on with your task and run the command again later, at the latest before you merge.
+   Once that agent has finished, repair it so that both requests hold.
 
 Do your own task only. What the other agent was asked is there to explain its changes.
 

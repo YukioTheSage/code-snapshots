@@ -116,6 +116,19 @@ impl Listener<'_> {
         told.is_new(&[&[self.session, self.worker], parts].concat())
     }
 
+    /// The same for a note about failed tests. It is also new if another one came since.
+    pub fn is_changed(&self, tests: &str, text: &str) -> bool {
+        let note = || -> Result<bool> {
+            let mut told = self.told()?;
+            let about = [self.session, self.worker, "tests", tests];
+            let is_changed = told.is_changed(&about, text);
+            told.save()?;
+            Ok(is_changed)
+        };
+        // Rather twice than never.
+        note().unwrap_or(true)
+    }
+
     fn is_news(&self, told: &mut Told, other: &Other, file: &Theirs) -> bool {
         self.is_new(
             told,
@@ -372,6 +385,11 @@ impl Listener<'_> {
         answer["hookSpecificOutput"] = json!({ "hookEventName": self.event });
         crate::json::merge(&mut answer["hookSpecificOutput"], &fields);
         answer
+    }
+
+    /// The note after a failed test, for the model.
+    pub fn answer_text(&self, text: &str) -> Value {
+        self.answer(json!({ "additionalContext": text }))
     }
 }
 

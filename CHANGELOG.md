@@ -24,6 +24,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- When tests fail, CodeLapse tells the agent what changed since they last passed, who changed
+  it and what each of them was asked. `codelapse check npm test` does the same for you and for
+  agents without hooks. After `codelapse agent setup`, Claude Code, Codex and GitHub Copilot
+  CLI get the note by themselves. `agentAlerts` turns it off. The note goes by each change
+  since the pass, so nobody is named for the lines of another. A run that did not end, was
+  stopped, or ran only other tests does not count as a pass.
+- When a background command of Claude Code ends, its notice is no longer saved as your
+  request. `why` and the notes of other agents keep the task you gave. The note after a
+  failed background test reads the output file of that command.
 - `codelapse copy` lets several AI agents work at once, each in a copy of the project, also
   without Git. `copy merge` brings the changes together line by line, and `copy update` puts
   both versions into the copy where two changed the same lines. `copy prepare` keeps a copy

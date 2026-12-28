@@ -11,6 +11,7 @@ Usage: codelapse <command> [options]
 Commands:
   status                               Show the workspace and its snapshots
   why <file:line>                      Say which agent wrote a line, and what the user asked for
+  check <command>                      Run the tests in this folder and show their output. If they fail, say what changed since they last passed. Ends with their exit code. --json answers with JSON; --silent prints nothing
   setup [command]                      Save a command that runs in each new worktree and copy, such as "npm install"
   api [method]                         Call one method of the API with JSON
   batch <file>                         Run a list of API calls from a JSON file
@@ -60,6 +61,14 @@ Show the workspace and its snapshots
 Usage: codelapse why <file:line>
 
 Say which agent wrote a line, and what the user asked for
+```
+
+## check
+
+```text
+Usage: codelapse check <command>
+
+Run the tests in this folder and show their output. If they fail, say what changed since they last passed. Ends with their exit code. --json answers with JSON; --silent prints nothing
 ```
 
 ## setup
@@ -802,7 +811,7 @@ Delete a saved request by its ID, or "all" of them, and keep the snapshots
 ```text
 Usage: codelapse agent hook <agent>
 
-What the hooks run. It reads JSON, and tells agents in copies what others change
+What the hooks run. It reads JSON, tells agents in copies what others change, and after a failed test what changed since they last passed
 ```
 
 ## link

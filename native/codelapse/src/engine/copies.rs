@@ -237,6 +237,18 @@ fn load_from(store_dir: &str) -> Result<List> {
     Ok(list)
 }
 
+/// The store of the copy with this name. The list can be made by a stranger, so the copy
+/// has to name this project, too.
+pub fn store_of(project: &Store, name: &str) -> Option<String> {
+    let list = load(project).ok()?;
+    let copy = list.copies.into_iter().find(|copy| copy.name == name)?;
+    let dir = project.path("");
+    let place = crate::path::inside(&project.workspace, dir.trim_end_matches('/'))?;
+    let dir = join(&copy.path, &place);
+    let of = CopyOf::read(&dir)?;
+    (of.id == copy.id && fs::is_same_folder(&of.project, &project.workspace)).then_some(dir)
+}
+
 /// The nearest folder, from this one up, that is a copy or has copies. A folder in a
 /// project can look like a project itself.
 pub fn find(folder: &str, config_of: ConfigOf) -> Option<String> {

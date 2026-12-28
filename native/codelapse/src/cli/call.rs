@@ -248,6 +248,8 @@ pub struct Reply {
     pub failed: bool,
     /// The command has printed its answer itself.
     pub printed: bool,
+    /// What the program ends with, if that says more than whether it worked.
+    pub code: Option<i32>,
 }
 
 impl Reply {
@@ -258,6 +260,7 @@ impl Reply {
             fields,
             failed: false,
             printed: false,
+            code: None,
         }
     }
 

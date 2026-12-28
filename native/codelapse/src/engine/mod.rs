@@ -24,6 +24,7 @@ pub mod manifest;
 pub mod names;
 pub mod objects;
 pub mod records;
+pub mod repair;
 pub mod requests;
 pub mod restore;
 pub mod rule_files;
