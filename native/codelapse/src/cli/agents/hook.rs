@@ -240,18 +240,44 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
             // own. That is not what the user asked, and saving it would make why
             // and the notes of other agents name the wrong task.
             if repair::is_host_message(request) {
-                let output = repair::host_output(request).unwrap_or_default();
-                let command = command_from_notice(request);
-                let repair = if is_told && repair::is_test(&command) {
-                    let outcome = repair::judge(&command, &output, false, None);
-                    let seen = Seen {
-                        output: &output,
-                        session,
-                        during: &[],
-                    };
-                    repair::after_run(&mut store, &config, &command, &output, outcome, &seen)
+                let notice = repair::read_notice(request);
+                let repair = if is_told {
+                    notice.and_then(|notice| {
+                        let looks_like_test = repair::is_test(&notice.command)
+                            || notice.command.to_lowercase().contains("test")
+                            || repair::output_failed(&notice.output)
+                            || !repair::named_tests(&notice.output).is_empty();
+                        if !looks_like_test {
+                            return None;
+                        }
+                        let command = if repair::is_test(&notice.command) {
+                            notice.command.clone()
+                        } else {
+                            "npm test".into()
+                        };
+                        let failed = notice.failed.unwrap_or(false);
+                        let outcome = repair::judge(
+                            &command,
+                            &notice.output,
+                            failed,
+                            notice.failed.map(|f| if f { 1 } else { 0 }),
+                        );
+                        let seen = Seen {
+                            output: &notice.output,
+                            session,
+                            during: &[],
+                        };
+                        repair::after_run(
+                            &mut store,
+                            &config,
+                            &command,
+                            &notice.output,
+                            outcome,
+                            &seen,
+                        )
                         .ok()
                         .flatten()
+                    })
                 } else {
                     None
                 };
@@ -299,14 +325,13 @@ fn repair_after_tool(
         return Ok(None);
     }
     let failed = event == "posttoolusefailure";
-    // Codex does not say whether the command failed. The result line decides.
-    // Claude Code and Copilot say so: PostToolUse is a success, unless a pipe hid it.
-    let outcome = if agent.name == "codex" || repair::is_piped(command) {
-        repair::judge(command, &output, false, None)
-    } else if failed {
+    // Copilot can report PostToolUse with resultType success after a nonzero
+    // exit. Codex does not say whether the command failed. The output decides
+    // whenever it shows a result; a failure event still counts as a failure.
+    let outcome = if failed && !repair::follows(command) {
         repair::Outcome::Fail
     } else {
-        repair::Outcome::Pass
+        repair::judge(command, &output, failed, None)
     };
     let seen = Seen {
         output: &output,
@@ -338,30 +363,6 @@ fn tool_output(said: &Value) -> String {
         parts.push(text.to_owned());
     }
     parts.join("\n")
-}
-
-/// The command named in a background notice, if it is there.
-fn command_from_notice(prompt: &str) -> String {
-    for line in prompt.lines() {
-        let line = line.trim();
-        if let Some(rest) = line.strip_prefix("Background command \"")
-            && let Some(command) = rest.strip_suffix('"')
-        {
-            return command.to_owned();
-        }
-        if let Some(at) = line.find("Background command \"") {
-            let rest = &line[at + "Background command \"".len()..];
-            if let Some(end) = rest.find('"') {
-                return rest[..end].to_owned();
-            }
-        }
-    }
-    // Without the command, a notice that talks of tests still counts as a test run.
-    if prompt.to_lowercase().contains("test") {
-        "npm test".into()
-    } else {
-        String::new()
-    }
 }
 
 fn merge_notes(copy: Option<Value>, repair: Option<String>, listener: &Listener) -> Option<Value> {

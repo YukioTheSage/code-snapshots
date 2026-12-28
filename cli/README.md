@@ -131,10 +131,16 @@ It runs the tests, shows their output, and if they fail says what changed since 
 passed, who changed it and what each of them was asked. After `codelapse agent setup`,
 Claude Code, Codex and GitHub Copilot CLI get the same note by themselves. The user wanted
 every request. Repair the code so that each still holds. `codelapse agent undo` takes one
-edit back. `codelapse config set agentAlerts false` turns the notes off.
+edit back. `codelapse config set agentAlerts false` turns the notes off, also from
+`codelapse check`.
 
-If a test always failed, it does not count. If the files are as they were when the tests
+If a test always failed, it does not count. A suite that always has one failure still
+keeps the names of the tests that passed. If the files are as they were when the tests
 passed, the cause is outside them.
+
+`codelapse check --json npm test` answers with JSON. `--silent` prints nothing. Put
+options of CodeLapse before the test command. Arguments of the test command keep their
+quoting: `codelapse check npm test -- --grep "gift wrap"`.
 
 ### Why a line is there
 

@@ -9,10 +9,11 @@
 
 use super::alerts::show_changes;
 use super::compare::differing;
-use super::requests::{self, Request};
+use super::requests;
 use super::save::{self, Details};
 use super::snapshot::COPY;
 use super::steps::{self, of_agents};
+use super::why::{self, Origin};
 use super::{Config, Snapshot, Store, TreeEntry};
 use crate::dates;
 use crate::diff::as_text;
@@ -52,6 +53,14 @@ pub struct LastPass {
     pub passed: Vec<String>,
     /// Names of tests that failed then. Empty if the output named none.
     pub failed: Vec<String>,
+    /// Whether the whole run passed. A suite that always has one failure still
+    /// leaves a baseline of the tests that passed.
+    #[serde(default = "yes")]
+    pub full: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 /// What the note is built from.
@@ -106,17 +115,24 @@ pub fn is_test(command: &str) -> bool {
     false
 }
 
-/// Whether something follows the test command, such as `| tail -3`.
-pub fn is_piped(command: &str) -> bool {
+/// Whether something follows the test command, such as `| tail -3` or `; true`.
+/// Then the exit code of the whole line is not the result of the tests.
+pub fn follows(command: &str) -> bool {
     let mut quote = None;
-    for c in command.chars() {
+    let chars: Vec<char> = command.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
         match (quote, c) {
             (Some(q), _) if c == q => quote = None,
             (Some(_), _) => {}
             (None, '"' | '\'') => quote = Some(c),
             (None, '|') => return true,
+            (None, ';') => return true,
+            (None, '&') => return true,
             _ => {}
         }
+        i += 1;
     }
     false
 }
@@ -142,16 +158,100 @@ pub fn is_host_message(prompt: &str) -> bool {
     TAGS.iter().any(|tag| text.starts_with(tag))
 }
 
-/// The output of a background command, if this message is that.
-pub fn host_output(prompt: &str) -> Option<String> {
+/// What a background notice says, and the output of the command if it can be read.
+pub struct Notice {
+    pub command: String,
+    pub output: String,
+    pub failed: Option<bool>,
+}
+
+/// Reads a Claude Code background notice. The quoted text is often the tool
+/// description, not the command. The output is usually in a file outside the
+/// project.
+pub fn read_notice(prompt: &str) -> Option<Notice> {
     if !is_host_message(prompt) {
         return None;
     }
     let text = prompt.trim();
-    if let Some(at) = text.find("Last output:") {
-        return Some(text[at + "Last output:".len()..].trim().to_owned());
+    let command = tag(text, "summary")
+        .and_then(|summary| quoted_after(&summary, "Background command \""))
+        .or_else(|| quoted_after(text, "Background command \""))
+        .unwrap_or_default();
+    let status = tag(text, "status").unwrap_or_default().to_lowercase();
+    let summary = tag(text, "summary").unwrap_or_default().to_lowercase();
+    let exit = exit_in(&summary).or_else(|| exit_in(&text.to_lowercase()));
+    let failed = if status.contains("fail") || summary.contains("failed") {
+        Some(true)
+    } else if let Some(code) = exit {
+        Some(code != 0)
+    } else if status.contains("complete") || summary.contains("completed") {
+        Some(false)
+    } else {
+        None
+    };
+    let mut output = String::new();
+    if let Some(path) = tag(text, "output-file")
+        && let Some(file) = read_output_file(path.trim())
+    {
+        output = file;
     }
-    Some(text.to_owned())
+    if output.is_empty()
+        && let Some(at) = text.find("Last output:")
+    {
+        output = text[at + "Last output:".len()..].trim().to_owned();
+    }
+    if output.is_empty() {
+        output = text.to_owned();
+    }
+    Some(Notice {
+        command,
+        output,
+        failed,
+    })
+}
+
+fn tag(text: &str, name: &str) -> Option<String> {
+    let start = format!("<{name}>");
+    let end = format!("</{name}>");
+    let from = text.find(&start)? + start.len();
+    let to = text[from..].find(&end)? + from;
+    Some(text[from..to].trim().to_owned())
+}
+
+fn quoted_after(text: &str, start: &str) -> Option<String> {
+    let at = text.find(start)? + start.len();
+    let rest = &text[at..];
+    let end = rest.find('"')?;
+    Some(rest[..end].to_owned())
+}
+
+fn exit_in(text: &str) -> Option<i32> {
+    for marker in ["exit code ", "exit code:"] {
+        if let Some(at) = text.find(marker) {
+            let rest = text[at + marker.len()..].trim_start();
+            let digits: String = rest.chars().take_while(|c| c.is_ascii_digit()).collect();
+            if let Ok(code) = digits.parse() {
+                return Some(code);
+            }
+        }
+    }
+    None
+}
+
+/// Reads a background output file. It is often outside the project. A link is
+/// not followed, and only a regular file of modest size is read.
+fn read_output_file(path: &str) -> Option<String> {
+    const MOST: i64 = 1 << 20;
+    let path = crate::path::from_system(path);
+    if !crate::path::is_full(&path) {
+        return None;
+    }
+    let stat = fs::lstat(&path).ok()?;
+    if !stat.is_file() || stat.size > MOST {
+        return None;
+    }
+    let data = fs::read(&path).ok()?;
+    String::from_utf8(data).ok()
 }
 
 /// Whether a background command is still running, so its result is not in yet.
@@ -171,8 +271,17 @@ pub fn judge(command: &str, output: &str, failed_event: bool, exit: Option<i32>)
     if is_background_start(false, output) {
         return Outcome::Unclear;
     }
-    let piped = is_piped(command);
-    if !piped {
+    // The output wins over a zero exit: `npm test; true` exits 0 after a failure.
+    if result_line(output) == Some(false) || named_tests(output).iter().any(|(_, failed)| *failed) {
+        return Outcome::Fail;
+    }
+    if let Some(code) = exit_in(&output.to_lowercase())
+        && code != 0
+    {
+        return Outcome::Fail;
+    }
+    let hidden = follows(command);
+    if !hidden {
         if failed_event {
             return Outcome::Fail;
         }
@@ -187,10 +296,15 @@ pub fn judge(command: &str, output: &str, failed_event: bool, exit: Option<i32>)
     match result_line(output) {
         Some(true) => Outcome::Pass,
         Some(false) => Outcome::Fail,
-        None if piped || exit.is_none() && !failed_event => Outcome::Unclear,
+        None if hidden || exit.is_none() && !failed_event => Outcome::Unclear,
         None if failed_event => Outcome::Fail,
         None => Outcome::Unclear,
     }
+}
+
+/// Whether the output shows that tests failed, so a pass must not be recorded.
+pub fn output_failed(output: &str) -> bool {
+    result_line(output) == Some(false) || named_tests(output).iter().any(|(_, failed)| *failed)
 }
 
 /// True if the result line says the tests passed, false if it says they failed.
@@ -344,7 +458,7 @@ pub fn remember_saved(
         .filter(|(_, failed)| !failed)
         .map(|(name, _)| name.clone())
         .collect();
-    let failed = named
+    let failed: Vec<String> = named
         .into_iter()
         .filter(|(_, failed)| *failed)
         .map(|(name, _)| name)
@@ -357,15 +471,24 @@ pub fn remember_saved(
     } else {
         snapshot
     };
+    let full = failed.is_empty() && !output_failed(output);
     let pass = LastPass {
         snapshot,
         at: now_ms(),
         command: fingerprint(command),
         passed,
         failed,
+        full,
     };
     save_pass(store, &pass)?;
     Ok(pass)
+}
+
+/// The snapshot of the last check, which a limit must not delete.
+pub fn kept(store: &Store) -> Option<String> {
+    load(store)
+        .map(|pass| pass.snapshot)
+        .filter(|id| !id.is_empty())
 }
 
 /// Files that differ between two snapshots, oldest path first.
@@ -413,7 +536,7 @@ pub fn note(store: &mut Store, config: &Config, seen: &Seen) -> Result<Option<St
         return Ok(Some(never_passed(store, &now, seen, &named)?));
     };
     let Some(before) = store.snapshot(&pass.snapshot).cloned() else {
-        return Ok(Some(never_passed(store, &now, seen, &named)?));
+        return Ok(Some(pass_gone(&pass, &named)));
     };
     let mut changed = changed_between(store, &before, &now)?;
     for path in seen.during {
@@ -433,15 +556,11 @@ fn never_passed(store: &Store, now: &Snapshot, seen: &Seen, named: &[String]) ->
     let mut text =
         String::from("[CodeLapse] These tests fail, and none passed before in this folder.\n");
     let files = store.flatten(&now.root)?;
-    let listed: Vec<String> = if named.is_empty() {
-        files.keys().take(12).cloned().collect()
-    } else {
-        named
-            .iter()
-            .filter(|path| files.contains_key(*path))
-            .cloned()
-            .collect()
-    };
+    let listed: Vec<String> = named
+        .iter()
+        .filter(|path| files.contains_key(*path))
+        .cloned()
+        .collect();
     if listed.is_empty() {
         text.push_str("The output names no file of this project.\n");
     } else {
@@ -457,6 +576,23 @@ fn never_passed(store: &Store, now: &Snapshot, seen: &Seen, named: &[String]) ->
         }
     }
     Ok(cut(text))
+}
+
+fn pass_gone(pass: &LastPass, named: &[String]) -> String {
+    let mut text = format!(
+        "[CodeLapse] These tests passed at {}, and fail now.\n\
+         The snapshot of that pass is no longer in the store, so the changes since then cannot be listed in full.\n",
+        dates::clock(pass.at)
+    );
+    if named.is_empty() {
+        text.push_str("The output names no file of this project.\n");
+    } else {
+        text.push_str("Files named in the output:\n");
+        for path in named {
+            text.push_str(&format!("  {path}\n"));
+        }
+    }
+    text
 }
 
 fn outside(pass: &LastPass) -> String {
@@ -560,56 +696,54 @@ fn group(
     changed: &[String],
     mine: &str,
 ) -> Result<Vec<Group>> {
-    let mut by_session: BTreeMap<String, Group> = BTreeMap::new();
+    let mut by_key: BTreeMap<String, Group> = BTreeMap::new();
     let mut claimed: BTreeSet<String> = BTreeSet::new();
-    let turns = steps::session_turns(store);
-    for (snapshot, step) in of_agents(store) {
-        if snapshot.sequence <= before.sequence || snapshot.sequence > now.sequence {
+    for path in changed {
+        let text = file_text(store, now, path)?
+            .or(file_text(store, before, path)?)
+            .unwrap_or_default();
+        if text.is_empty() {
             continue;
         }
-        if step.agent == COPY {
-            continue;
-        }
-        let after = store.flatten(&step.after)?;
-        let old = store.flatten(&step.before)?;
-        let mut files: Vec<String> = after.keys().chain(old.keys()).cloned().collect();
-        files.sort();
-        files.dedup();
-        files.retain(|path| changed.iter().any(|had| had == path));
-        if files.is_empty() {
-            continue;
-        }
-        claimed.extend(files.iter().cloned());
-        let entry = by_session.entry(step.session.clone()).or_insert_with(|| {
-            let turn = turns.iter().find(|turn| turn.session == step.session);
-            let request = request_of(store, snapshot, step, turn);
-            let at_work = steps::author_at_work(store, &step.session);
-            let who = if !mine.is_empty() && step.session == mine {
-                "You".to_owned()
-            } else {
-                format!("Another {} session", title_of(&step.agent))
+        let asked = 0..text.lines().count();
+        let parts = why::explain(store, path, &text, asked).unwrap_or_default();
+        for part in parts {
+            let Some(who) = writer(store, &part.origin) else {
+                continue;
             };
-            let when = if at_work {
-                "still at work".to_owned()
+            claimed.insert(path.clone());
+            let key = if who.request_id.is_empty() {
+                format!("{}:{}", who.session, who.agent)
             } else {
-                format!("finished at {}", dates::clock(snapshot.timestamp))
+                who.request_id.clone()
             };
-            Group {
-                title: format!("{who}, {when}."),
-                request,
-                at_work,
-                files: Vec::new(),
-                newest: snapshot.timestamp,
-            }
-        });
-        entry.newest = entry.newest.max(snapshot.timestamp);
-        for path in files {
-            if !entry.files.contains(&path) {
-                entry.files.push(path);
+            let entry = by_key.entry(key).or_insert_with(|| {
+                let at_work = !who.session.is_empty() && steps::author_at_work(store, &who.session);
+                let name = if !mine.is_empty() && who.session == mine {
+                    "You".to_owned()
+                } else {
+                    format!("Another {} session", title_of(&who.agent))
+                };
+                let when = if at_work {
+                    "still at work".to_owned()
+                } else {
+                    format!("finished at {}", dates::clock(who.at))
+                };
+                Group {
+                    title: format!("{name}, {when}."),
+                    request: who.request,
+                    at_work,
+                    files: Vec::new(),
+                    newest: who.at,
+                }
+            });
+            entry.newest = entry.newest.max(who.at);
+            if !entry.files.contains(path) {
+                entry.files.push(path.clone());
             }
         }
     }
-    let mut groups: Vec<Group> = by_session.into_values().collect();
+    let mut groups: Vec<Group> = by_key.into_values().collect();
     groups.sort_by_key(|group| group.newest);
     let others: Vec<String> = changed
         .iter()
@@ -628,25 +762,64 @@ fn group(
     Ok(groups)
 }
 
-fn request_of(
-    store: &Store,
-    snapshot: &Snapshot,
-    step: &super::snapshot::Step,
-    turn: Option<&steps::SessionTurn>,
-) -> String {
-    if let Some(id) = requests::id_of(step)
-        && let Some(Request { request, .. }) = requests::load(store, &id)
-        && !request.is_empty()
-    {
-        return request;
+struct Writer {
+    agent: String,
+    session: String,
+    request: String,
+    request_id: String,
+    at: i64,
+}
+
+fn writer(store: &Store, origin: &Origin) -> Option<Writer> {
+    match origin {
+        Origin::Gone(request, _) => {
+            let request = requests::load(store, request)?;
+            Some(Writer {
+                agent: request.agent,
+                session: request.session,
+                request: request.request,
+                request_id: request.id,
+                at: request.timestamp,
+            })
+        }
+        Origin::Step(id) => {
+            let snapshot = store.snapshot(id)?;
+            let step = snapshot.step.as_ref()?;
+            if step.agent == COPY {
+                return requests::all(store).into_iter().find_map(|request| {
+                    request
+                        .gone
+                        .iter()
+                        .any(|gone| gone.merge == *id)
+                        .then_some(Writer {
+                            agent: request.agent,
+                            session: request.session,
+                            request: request.request,
+                            request_id: request.id,
+                            at: request.timestamp,
+                        })
+                });
+            }
+            let request_id = requests::id_of(step).unwrap_or_default();
+            let request = requests::load(store, &request_id)
+                .map(|had| had.request)
+                .or_else(|| {
+                    steps::session_turns(store)
+                        .into_iter()
+                        .find(|turn| turn.session == step.session)
+                        .map(|turn| turn.request)
+                })
+                .unwrap_or_default();
+            Some(Writer {
+                agent: step.agent.clone(),
+                session: step.session.clone(),
+                request,
+                request_id,
+                at: snapshot.timestamp,
+            })
+        }
+        _ => None,
     }
-    if let Some(turn) = turn
-        && !turn.request.is_empty()
-    {
-        return turn.request.clone();
-    }
-    let _ = snapshot;
-    String::new()
 }
 
 fn title_of(agent: &str) -> &'static str {
@@ -828,12 +1001,21 @@ pub fn after_named(
     match outcome {
         Outcome::Unclear => Ok(None),
         Outcome::Pass => {
-            if seen.during.is_empty() {
+            if seen.during.is_empty() && !output_failed(output) {
                 remember(store, config, command, output)?;
             }
             Ok(None)
         }
-        Outcome::Fail => note(store, config, seen),
+        Outcome::Fail => {
+            let text = note(store, config, seen)?;
+            // Keep a full pass as the baseline. A suite that never fully passes
+            // still leaves the names of the tests that passed last time.
+            let keep_pass = load(store).is_some_and(|pass| pass.full);
+            if !keep_pass && !named_tests(output).is_empty() {
+                remember(store, config, command, output)?;
+            }
+            Ok(text)
+        }
     }
 }
 
@@ -853,12 +1035,19 @@ pub fn after_run(
     match outcome {
         Outcome::Unclear => Ok(None),
         Outcome::Pass => {
-            if seen.during.is_empty() {
+            if seen.during.is_empty() && !output_failed(output) {
                 remember_saved(store, command, output, String::new())?;
             }
             Ok(None)
         }
-        Outcome::Fail => note(store, config, seen),
+        Outcome::Fail => {
+            let text = note(store, config, seen)?;
+            let keep_pass = load(store).is_some_and(|pass| pass.full);
+            if !keep_pass && !named_tests(output).is_empty() {
+                remember_saved(store, command, output, String::new())?;
+            }
+            Ok(text)
+        }
     }
 }
 
@@ -910,9 +1099,12 @@ mod tests {
 
     #[test]
     fn a_pipe_is_seen() {
-        assert!(is_piped("npm test | tail -3"));
-        assert!(!is_piped("npm test"));
-        assert!(!is_piped("echo 'a|b'"));
+        assert!(follows("npm test | tail -3"));
+        assert!(!follows("npm test"));
+        assert!(!follows("echo 'a|b'"));
+        assert!(follows("npm test; true"));
+        assert!(follows("npm test && echo ok"));
+        assert!(!follows("npm test"));
     }
 
     #[test]
@@ -946,6 +1138,27 @@ mod tests {
         );
         assert_eq!(judge("npm test", "", false, Some(0)), Outcome::Pass);
         assert_eq!(judge("npm test", "1 failed", true, None), Outcome::Fail);
+        assert_eq!(
+            judge(
+                "npm test; true",
+                "Tests: 0 passed, 1 failed",
+                false,
+                Some(0)
+            ),
+            Outcome::Fail
+        );
+        assert_eq!(
+            judge("npm test", "Tests: 0 passed, 1 failed", false, Some(0)),
+            Outcome::Fail
+        );
+    }
+
+    #[test]
+    fn a_real_background_notice_is_read() {
+        let notice = "<task-notification>\n<task-id>abc</task-id>\n<output-file>/tmp/out</output-file>\n<status>failed</status>\n<summary>Background command \"Run test suite\" failed with exit code 1</summary>\n</task-notification>";
+        let read = read_notice(notice).unwrap();
+        assert_eq!(read.command, "Run test suite");
+        assert_eq!(read.failed, Some(true));
     }
 
     #[test]

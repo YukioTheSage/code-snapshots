@@ -254,11 +254,15 @@ fn into_request(command: &'static Command, mut options: Found) -> Result<Parsed>
             command.name
         );
     }
-    options.remove("json");
+    // `check --json` needs to know that JSON was asked for. Other commands
+    // already print JSON, so the flag changes nothing for them.
+    if !command.rest {
+        options.remove("json");
+    }
     Ok(Parsed::Run(Request {
         command,
         args,
-        silent: options.remove("silent").is_some(),
+        silent: options.contains_key("silent"),
         verbose: options.remove("verbose").is_some(),
         timeout,
         options,

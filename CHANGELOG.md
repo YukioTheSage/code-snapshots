@@ -30,7 +30,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   CLI get the note by themselves. `agentAlerts` turns it off. A repair that fits keeps what
   each request asked for, and `codelapse agent undo` stays the way out.
 - When a background command of Claude Code ends, its notice is no longer saved as your
-  request. `why` and the notes of other agents keep the task you gave.
+  request. `why` and the notes of other agents keep the task you gave. The note after a
+  failed background test reads the output file of that command.
 
 - `codelapse copy` lets several AI agents work at once, each in a copy of the project, also
   without Git. `copy merge` brings the changes together line by line, and `copy update` puts

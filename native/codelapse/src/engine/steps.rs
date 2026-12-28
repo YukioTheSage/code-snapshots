@@ -139,7 +139,11 @@ impl Running {
 /// meanwhile: what steps under way began with, and the steps since then, which
 /// would else count as theirs.
 pub fn in_use(store: &Store) -> HashSet<String> {
-    needed(store, &Running::load(store).steps)
+    let mut ids = needed(store, &Running::load(store).steps);
+    if let Some(id) = crate::engine::repair::kept(store) {
+        ids.insert(id);
+    }
+    ids
 }
 
 fn needed(store: &Store, steps: &[Started]) -> HashSet<String> {

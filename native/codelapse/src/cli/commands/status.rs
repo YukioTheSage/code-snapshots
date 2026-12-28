@@ -29,7 +29,7 @@ pub static COMMANDS: &[Command] = &[
     Command::new(
         "check",
         "<command>",
-        "Run the tests, show their output, and if they fail say what changed since they last passed",
+        "Run the tests and show their output. If they fail, say what changed since they last passed. --json answers with JSON; --silent prints nothing",
         super::check::run,
     )
     .rest(),

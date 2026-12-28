@@ -5,6 +5,7 @@ use crate::cli::call::{Call, Reply};
 use crate::engine::Access;
 use crate::engine::repair::{self, Outcome, Seen};
 use anyhow::{Context, Result, bail};
+use serde_json::json;
 use std::io::Write;
 use std::process::{Command, Stdio};
 
@@ -12,19 +13,23 @@ pub fn run(call: &Call) -> Result<Reply> {
     if call.args.is_empty() {
         bail!("missing required argument 'command'");
     }
-    let command = call.args.join(" ");
+    let command = fingerprint_text(&call.args);
     let config = call.config()?;
     let mut store = call.open(Access::Write)?;
     let before = repair::state_id(&mut store, config, "Before the tests")?;
     drop(store);
 
-    let output = run_command(call.workspace(), &command)?;
-    let mut stdout = std::io::stdout().lock();
-    stdout
-        .write_all(output.text.as_bytes())
-        .context("Cannot show the output of the tests")?;
-    if !output.text.ends_with('\n') && !output.text.is_empty() {
-        stdout.write_all(b"\n").ok();
+    let output = run_command(call.workspace(), &call.args)?;
+    let silent = call.has("silent");
+    let as_json = call.has("json");
+    if !silent && !as_json {
+        let mut stdout = std::io::stdout().lock();
+        stdout
+            .write_all(output.text.as_bytes())
+            .context("Cannot show the output of the tests")?;
+        if !output.text.ends_with('\n') && !output.text.is_empty() {
+            stdout.write_all(b"\n").ok();
+        }
     }
 
     let mut store = call.open(Access::Write)?;
@@ -35,22 +40,29 @@ pub fn run(call: &Call) -> Result<Reply> {
         session: "",
         during: &during,
     };
-    // A pipe can hide the exit code. Then only the result line counts.
-    let outcome = if outcome == Outcome::Unclear && !repair::is_piped(&command) {
-        if output.code == 0 {
-            Outcome::Pass
-        } else {
-            Outcome::Fail
-        }
-    } else {
-        outcome
-    };
-    if let Some(note) =
+    let note = if config.agent_alerts {
         repair::after_named(&mut store, config, &command, &output.text, outcome, &seen)?
-    {
-        stdout.write_all(note.as_bytes()).ok();
-        if !note.ends_with('\n') {
-            stdout.write_all(b"\n").ok();
+    } else {
+        // Still remember a pass, so turning the notes back on has a baseline.
+        if outcome == Outcome::Pass && during.is_empty() && !repair::output_failed(&output.text) {
+            repair::remember(&mut store, config, &command, &output.text)?;
+        }
+        None
+    };
+    if !silent {
+        if as_json {
+            let answer = json!({
+                "success": outcome != Outcome::Fail && output.code == 0,
+                "output": output.text,
+                "note": note,
+            });
+            println!("{answer}");
+        } else if let Some(note) = &note {
+            let mut stdout = std::io::stdout().lock();
+            stdout.write_all(note.as_bytes()).ok();
+            if !note.ends_with('\n') {
+                stdout.write_all(b"\n").ok();
+            }
         }
     }
     let mut reply = Reply::printed();
@@ -60,28 +72,46 @@ pub fn run(call: &Call) -> Result<Reply> {
     Ok(reply)
 }
 
+fn fingerprint_text(args: &[String]) -> String {
+    args.join(" ")
+}
+
 struct Ran {
     text: String,
     code: i32,
 }
 
-fn run_command(folder: &str, command: &str) -> Result<Ran> {
-    let child = if cfg!(windows) {
-        Command::new("cmd")
-            .args(["/C", command])
-            .current_dir(folder)
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
+fn needs_shell(args: &[String]) -> bool {
+    args.len() == 1 && repair::follows(&args[0]) || args.len() == 1 && args[0].contains(' ')
+}
+
+fn run_command(folder: &str, args: &[String]) -> Result<Ran> {
+    let child = if needs_shell(args) {
+        let command = args.join(" ");
+        if cfg!(windows) {
+            Command::new("cmd")
+                .args(["/C", &command])
+                .current_dir(folder)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+        } else {
+            Command::new("sh")
+                .args(["-c", &command])
+                .current_dir(folder)
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+        }
     } else {
-        Command::new("sh")
-            .args(["-c", command])
+        Command::new(&args[0])
+            .args(&args[1..])
             .current_dir(folder)
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
     }
-    .with_context(|| format!("Cannot run {command}"))?;
+    .with_context(|| format!("Cannot run {}", args.join(" ")))?;
     let out = child
         .wait_with_output()
         .context("The tests did not finish")?;

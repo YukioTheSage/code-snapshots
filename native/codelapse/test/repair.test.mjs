@@ -93,22 +93,31 @@ check('tests that always failed are not a new break', (w) => {
   writeProject(w, ['src/ok.js']);
   w.write(
     'tests.mjs',
-    `console.log('FAIL always');
-console.log('PASS src/ok.js');
-console.log('Tests: 1 passed, 1 failed');
+    `import fs from 'node:fs';
+console.log('FAIL always');
+const bad = fs.readFileSync('src/ok.js', 'utf8').includes('bad');
+console.log(bad ? 'FAIL src/ok.js' : 'PASS src/ok.js');
+console.log(bad ? 'Tests: 0 passed, 2 failed' : 'Tests: 1 passed, 1 failed');
 process.exit(1);
 `,
   );
   const first = runCheck(w);
   assert.equal(first.code, 1);
-  // Never a pass: the note says so.
   assert.match(textOf(first), /none passed before/);
+  assert.doesNotMatch(textOf(first), /package\.json/);
+  assert.doesNotMatch(textOf(first), /\.cursor\/hooks\.json/);
 
-  w.write('src/ok.js', 'still ok\n');
   const again = runCheck(w);
   assert.equal(again.code, 1);
-  // Still no earlier pass of the whole run, because one test always failed.
-  // After a later full pass this case is covered below.
+  assert.doesNotMatch(textOf(again), /passed at /);
+
+  const a = new Agent(w, 'claude', 's1');
+  a.tell('UserPromptSubmit', { prompt: 'break the file that passed' });
+  a.edit('src/ok.js', 'bad\n');
+  a.tell('Stop', { last_assistant_message: 'done' });
+  const failed = runCheck(w);
+  assert.match(textOf(failed), /src\/ok\.js/);
+  assert.match(textOf(failed), /break the file that passed/);
 });
 
 check('only a test that passed before and fails now counts', (w) => {
@@ -138,6 +147,7 @@ check('there was never a pass', (w) => {
   const note = textOf(failed);
   assert.match(note, /none passed before/);
   assert.match(note, /src\/cart\.js|tests\.mjs/);
+  assert.doesNotMatch(note, /package\.json/);
 });
 
 check('the same files passed before', (w) => {
@@ -397,6 +407,7 @@ check('102 breaks: no suspect is missing', { timeout: 180_000 }, (w) => {
     for (const file of broken) {
       if (!note.includes(file)) missing++;
     }
+    if (!note.includes('task of agent')) missing++;
     for (const file of broken) {
       const who = workers[0];
       who.edit(file, 'ok\n');
@@ -404,6 +415,174 @@ check('102 breaks: no suspect is missing', { timeout: 180_000 }, (w) => {
     assert.equal(runCheck(w).code, 0, `pass after break ${n}`);
   }
   assert.equal(missing, 0, `${missing} suspects were missing`);
+});
+
+check('npm test; true does not save a failing run as a pass', (w) => {
+  writeProject(w, ['src/cart.js']);
+  assert.equal(runCheck(w).code, 0);
+  w.write('src/cart.js', 'bad\n');
+  if (windows) {
+    w.run(['check', 'cmd', '/C', 'node tests.mjs & exit 0']);
+  } else {
+    const ran = w.run(['check', 'sh', '-c', 'node tests.mjs; true']);
+    assert.equal(ran.code, 1, textOf(ran));
+  }
+  const kept = JSON.parse(fs.readFileSync(w.path('.snapshots/store/last-check'), 'utf8'));
+  assert.equal(kept.full, true);
+  w.write('src/cart.js', 'ok\n');
+  assert.equal(runCheck(w).code, 0);
+  w.write('src/cart.js', 'bad\n');
+  const failed = runCheck(w);
+  assert.match(textOf(failed), /src\/cart\.js/);
+  assert.doesNotMatch(textOf(failed), /outside them/);
+});
+
+check('a real background notice reads the output file', (w) => {
+  writeProject(w, ['src/cart.js']);
+  assert.equal(runCheck(w).code, 0);
+  const b = new Agent(w, 'claude', 's2');
+  b.tell('UserPromptSubmit', { prompt: 'raise shipping' });
+  b.edit('src/cart.js', 'bad\n');
+  b.tell('Stop', { last_assistant_message: 'raised' });
+
+  const out = w.path('outside-output.txt');
+  fs.writeFileSync(
+    out,
+    'FAIL src/cart.js\nTests: 0 passed, 1 failed\nsrc/cart.js\n',
+  );
+  const a = new Agent(w, 'claude', 's1');
+  const notice = `<task-notification>
+<task-id>abc</task-id>
+<output-file>${out}</output-file>
+<status>failed</status>
+<summary>Background command "Run test suite" failed with exit code 1</summary>
+</task-notification>`;
+  const heard = a.tell('UserPromptSubmit', { prompt: notice, prompt_id: 'n1' });
+  const answer = JSON.parse(heard);
+  const note = answer.hookSpecificOutput.additionalContext;
+  assert.match(note, /src\/cart\.js/);
+  assert.match(note, /raise shipping/);
+  const listed = w.ok('agent', 'requests').requests.map((r) => r.request).join('\n');
+  assert.doesNotMatch(listed, /task-notification/);
+});
+
+check('after a copy merge the note still names the agent and the request', (w) => {
+  writeProject(w, ['src/cart.js']);
+  w.followAgents();
+  assert.equal(runCheck(w).code, 0);
+  const copy = w.ok('copy', 'add', 'login').path;
+  const at = Object.assign(Object.create(Object.getPrototypeOf(w)), w, { dir: copy });
+  at.followAgents();
+  at.config({ saveAgentRequests: true });
+  const agent = new Agent(at, 'claude', 'copy-s');
+  agent.tell('UserPromptSubmit', { prompt: 'Free shipping from $75' });
+  agent.edit('src/cart.js', 'bad\n');
+  agent.tell('Stop', { last_assistant_message: 'done' });
+  at.ok('copy', 'merge');
+  const failed = runCheck(w);
+  const note = textOf(failed);
+  assert.match(note, /src\/cart\.js/);
+  assert.match(note, /Free shipping from \$75/);
+  assert.doesNotMatch(note, /Not by an agent/);
+});
+
+check('each change is attributed to the request that caused it', (w) => {
+  writeProject(w, ['src/cart.js', 'src/gift.js']);
+  assert.equal(runCheck(w).code, 0);
+  const a = new Agent(w, 'claude', 's1');
+  a.tell('UserPromptSubmit', { prompt: 'Free shipping from $75' });
+  a.edit('src/cart.js', 'bad\n');
+  a.tell('Stop', { last_assistant_message: 'one' });
+  a.turn = 'turn 2';
+  a.tell('UserPromptSubmit', { prompt: 'Add a gift wrap price' });
+  a.edit('src/gift.js', 'bad\n');
+  a.tell('Stop', { last_assistant_message: 'two' });
+  const note = textOf(runCheck(w));
+  const said = note.slice(note.indexOf('[CodeLapse]'));
+  const cart = said.indexOf('src/cart.js');
+  const gift = said.indexOf('src/gift.js');
+  const first = said.indexOf('Free shipping from $75');
+  const second = said.indexOf('Add a gift wrap price');
+  assert.ok(first >= 0 && second >= 0, said);
+  assert.ok(cart > first, said);
+  assert.ok(gift > second, said);
+  assert.ok(
+    (cart < second && first < second) || (gift < first && second < first),
+    said,
+  );
+});
+
+check('a pruned last-pass snapshot does not say nothing ever passed', (w) => {
+  writeProject(w, ['src/cart.js']);
+  w.config({ saveAgentRequests: true, maxSnapshots: 3 });
+  assert.equal(runCheck(w).code, 0);
+  for (let i = 0; i < 8; i++) {
+    w.write(`n${i}.txt`, `${i}\n`);
+    w.ok('snapshot', 'create', `n${i}`);
+  }
+  w.write('src/cart.js', 'bad\n');
+  const note = textOf(runCheck(w));
+  assert.doesNotMatch(note, /none passed before/);
+  assert.match(note, /passed at |no longer in the store|src\/cart\.js/);
+});
+
+check('check keeps quoting of its arguments', (w) => {
+  writeProject(w, ['src/cart.js']);
+  w.write(
+    'args.mjs',
+    `console.log(process.argv.slice(2).join('|'));
+console.log('Tests: 1 passed, 0 failed');
+`,
+  );
+  const ran = w.run(['check', 'node', 'args.mjs', '--grep', 'gift wrap']);
+  assert.equal(ran.code, 0, textOf(ran));
+  assert.match(textOf(ran), /--grep\|gift wrap/);
+});
+
+check('Copilot PostToolUse reads a failure in the output', (w) => {
+  writeProject(w, ['src/cart.js']);
+  assert.equal(runCheck(w).code, 0);
+  const b = new Agent(w, 'claude', 's2');
+  b.edit('src/cart.js', 'bad\n');
+  const a = new Agent(w, 'copilot', 's1');
+  const fields = {
+    tool_name: 'bash',
+    tool_input: { command: 'npm test' },
+    timestamp: '2026-12-26T00:00:00Z',
+    tool_result: {
+      result_type: 'success',
+      text_result_for_llm: 'FAIL src/cart.js\nTests: 0 passed, 1 failed\n',
+    },
+  };
+  a.tell('PreToolUse', fields);
+  const heard = a.tell('PostToolUse', fields);
+  const answer = JSON.parse(heard);
+  const note =
+    answer.additionalContext ?? answer.hookSpecificOutput.additionalContext;
+  assert.match(note, /src\/cart\.js/);
+  const kept = JSON.parse(fs.readFileSync(w.path('.snapshots/store/last-check'), 'utf8'));
+  assert.equal(kept.full, true);
+});
+
+check('agentAlerts off keeps the note from check', (w) => {
+  writeProject(w, ['src/cart.js']);
+  assert.equal(runCheck(w).code, 0);
+  w.config({ saveAgentRequests: true, agentAlerts: false });
+  w.write('src/cart.js', 'bad\n');
+  const failed = runCheck(w);
+  assert.equal(failed.code, 1);
+  assert.doesNotMatch(textOf(failed), /\[CodeLapse\]/);
+});
+
+check('check --json and --silent follow the command line', (w) => {
+  writeProject(w, ['src/cart.js']);
+  const json = w.run(['check', '--json', 'node', 'tests.mjs']);
+  assert.equal(json.code, 0);
+  assert.equal(json.out.success, true);
+  assert.match(json.out.output, /passed/);
+  const silent = w.run(['check', '--silent', 'node', 'tests.mjs']);
+  assert.equal(silent.code, 0);
+  assert.equal(silent.out, '');
 });
 
 check('10,000 files: a step stays within 5 ms of the old cost', { timeout: 180_000 }, (w) => {
