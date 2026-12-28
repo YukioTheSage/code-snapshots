@@ -83,6 +83,13 @@ struct Turn {
     /// The agent has given its answer.
     #[serde(skip_serializing_if = "is_false")]
     is_over: bool,
+    /// When it began or ended its last step.
+    #[serde(skip_serializing_if = "is_zero")]
+    seen: i64,
+    /// Other IDs for the same message. The agent's program sends messages of its own, such
+    /// as that a command in the background has ended, and the agent goes on with its task.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    also: Vec<String>,
     /// The helper that works in this folder, if the agent itself is in another one.
     #[serde(skip_serializing_if = "String::is_empty")]
     helper: String,
@@ -90,6 +97,16 @@ struct Turn {
 
 fn is_false(value: &bool) -> bool {
     !value
+}
+
+fn is_zero(value: &i64) -> bool {
+    *value == 0
+}
+
+impl Turn {
+    fn is(&self, session: &str, id: &str) -> bool {
+        self.session == session && (self.id == id || self.also.iter().any(|also| also == id))
+    }
 }
 
 /// What is under way. Without it only the borders between steps are less
@@ -126,12 +143,40 @@ impl Running {
     }
 
     fn turn_of(&self, work: &Work) -> String {
-        if !work.turn.is_empty() {
-            return work.turn.clone();
-        }
+        self.message(&work.session, &work.turn)
+    }
+
+    /// Where a step is that ends now.
+    fn place_of(&self, work: &Work) -> Option<usize> {
+        let is_it = |step: &Started| step.work.session == work.session && step.work.key == work.key;
+        // A program that gives no ID may also show its input in another way now.
+        let is_like_it = |step: &Started| {
+            work.key.starts_with(NO_ID)
+                && step.work.session == work.session
+                && step.work.agent == work.agent
+                && step.work.tool == work.tool
+        };
+        let steps = || self.steps.iter();
+        steps()
+            .position(is_it)
+            .or_else(|| steps().position(is_like_it))
+    }
+
+    /// The message of the user that this ID is for, or the last one if there is no ID.
+    fn message(&self, session: &str, id: &str) -> String {
         let mut turns = self.turns.iter();
-        let found = turns.find(|turn| turn.session == work.session);
-        found.map(|turn| turn.id.clone()).unwrap_or_default()
+        let found = turns.find(|turn| match id {
+            "" => turn.session == session,
+            id => turn.is(session, id),
+        });
+        found.map_or(id, |turn| &turn.id[..]).to_owned()
+    }
+
+    /// An agent does something, so it has not finished, whatever it said before.
+    fn sees(&mut self, session: &str) {
+        for turn in self.turns.iter_mut().filter(|turn| turn.session == session) {
+            (turn.seen, turn.is_over) = (now_ms(), false);
+        }
     }
 }
 
@@ -139,11 +184,20 @@ impl Running {
 /// meanwhile: what steps under way began with, and the steps since then, which
 /// would else count as theirs.
 pub fn in_use(store: &Store) -> HashSet<String> {
-    let mut ids = needed(store, &Running::load(store).steps);
-    if let Some(id) = crate::engine::repair::kept(store) {
-        ids.insert(id);
-    }
+    held(store, &Running::load(store).steps)
+}
+
+/// The same, with the states of the files that tests are compared with, see repair.
+fn held(store: &Store, steps: &[Started]) -> HashSet<String> {
+    let mut ids = needed(store, steps);
+    ids.extend(super::repair::kept(store));
     ids
+}
+
+/// Deletes above the limits what was in use until now. So many were in use before.
+pub fn let_go(store: &mut Store, config: &Config, before: usize) -> Result<()> {
+    release(store, before, &Running::load(store));
+    tidy(store, config)
 }
 
 fn needed(store: &Store, steps: &[Started]) -> HashSet<String> {
@@ -163,7 +217,7 @@ fn needed(store: &Store, steps: &[Started]) -> HashSet<String> {
 /// Lets go of what only a step needed that is over now. All of that may be
 /// deleted at once, or the limit would not be reached again.
 fn release(store: &mut Store, before: usize, running: &Running) {
-    let ids = needed(store, &running.steps);
+    let ids = held(store, &running.steps);
     store.in_use = Some(InUse {
         released: before.saturating_sub(ids.len()),
         ids,
@@ -192,7 +246,7 @@ pub struct Asked {
 /// changed since then can be the user's. Helpers go on in the background.
 pub fn begin_turn(store: &mut Store, config: &Config, session: &str, asked: Asked) -> Result<()> {
     let mut running = Running::load(store);
-    let used = needed(store, &running.steps).len();
+    let used = held(store, &running.steps).len();
     let is_over = |work: &Work| work.session == session && work.worker.is_empty();
     running.steps.retain(|step| !is_over(&step.work));
     running.turns.retain(|turn| turn.session != session);
@@ -227,7 +281,8 @@ pub fn come_from(store: &Store, their_store: &str, session: &str, helper: &str) 
     };
     let mut running = Running::load(store);
     let is_it = |here: &Turn| {
-        here.session == session && here.id == turn.id && here.helper == helper && !here.is_over
+        let is_same = here.session == session && here.id == turn.id && here.also == turn.also;
+        is_same && here.helper == helper && !here.is_over
     };
     if running.turns.iter().any(is_it) {
         return Ok(());
@@ -239,6 +294,24 @@ pub fn come_from(store: &Store, their_store: &str, session: &str, helper: &str) 
         at: now_ms(),
         ..turn
     });
+    running.save(store)
+}
+
+/// The agent's program has told the agent something in a message with this ID. That is not
+/// from the user, whose last message still says what the agent works on.
+pub fn go_on(store: &Store, session: &str, id: &str) -> Result<()> {
+    const MOST: usize = 100;
+    let mut running = Running::load(store);
+    let mut turns = running.turns.iter_mut();
+    let Some(turn) = turns.find(|turn| turn.session == session) else {
+        return Ok(());
+    };
+    (turn.seen, turn.is_over) = (now_ms(), false);
+    if !id.is_empty() && !turn.is(session, id) {
+        turn.also.push(id.to_owned());
+        let old = turn.also.len().saturating_sub(MOST);
+        turn.also.drain(..old);
+    }
     running.save(store)
 }
 
@@ -282,6 +355,7 @@ pub fn begin(store: &mut Store, config: &Config, work: Work) -> Result<()> {
             None => return Ok(()),
         },
     };
+    running.sees(&work.session);
     running.steps.push(Started {
         work,
         before,
@@ -291,27 +365,23 @@ pub fn begin(store: &mut Store, config: &Config, work: Work) -> Result<()> {
     running.save(store)
 }
 
+/// The newest snapshot when a step began that has not ended yet.
+pub fn began_with(store: &Store, work: &Work) -> Option<String> {
+    let running = Running::load(store);
+    let at = running.place_of(work)?;
+    Some(running.steps[at].before.clone())
+}
+
 /// After a step: saves the workspace with what the step changed. Nothing if it
 /// changed no files.
 pub fn end(store: &mut Store, config: &Config, work: &Work) -> Result<Option<Snapshot>> {
     let mut running = Running::load(store);
-    let is_it = |step: &Started| step.work.session == work.session && step.work.key == work.key;
-    // A program that gives no ID may also show its input in another way now.
-    let is_like_it = |step: &Started| {
-        work.key.starts_with(NO_ID)
-            && step.work.session == work.session
-            && step.work.agent == work.agent
-            && step.work.tool == work.tool
-    };
-    let steps = || running.steps.iter();
-    let at = steps()
-        .position(is_it)
-        .or_else(|| steps().position(is_like_it));
     // Without a beginning there is no telling what the step did.
-    let Some(at) = at else {
+    let Some(at) = running.place_of(work) else {
         return Ok(None);
     };
     let started = running.steps.remove(at);
+    running.sees(&work.session);
     let saved = finish(store, config, started, &running)?;
     running.save(store)?;
     Ok(saved)
@@ -343,12 +413,8 @@ pub fn answered(store: &Store, session: &str, turn: &str, answer: &str) -> Resul
 
 /// The ID of a message. Some programs do not number them, so it is the last one then.
 pub fn request_id(store: &Store, session: &str, turn: &str) -> Option<String> {
-    if !turn.is_empty() {
-        return Some(requests::make_id(session, turn));
-    }
-    let turns = Running::load(store).turns;
-    let last = turns.into_iter().find(|turn| turn.session == session)?;
-    Some(requests::make_id(session, &last.id))
+    let id = Running::load(store).message(session, turn);
+    (!id.is_empty()).then(|| requests::make_id(session, &id))
 }
 
 /// Forgets the message with this ID, or all, where the agent may still be at work on it.
@@ -500,53 +566,65 @@ pub struct Task {
     pub is_at_work: bool,
 }
 
-/// The last request of one session, in short, and whether that agent is still at work.
+/// The last request of one session.
 #[derive(Clone, Default, Debug)]
 pub struct SessionTurn {
     pub session: String,
+    pub id: String,
+    /// In short.
     pub request: String,
-    pub is_over: bool,
     pub at: i64,
 }
 
-/// After this long without a step, an agent that has not answered counts as gone.
-pub const IDLE: i64 = 10 * 60 * 1000;
-
 /// The last request of each session that is still remembered.
 pub fn session_turns(store: &Store) -> Vec<SessionTurn> {
-    Running::load(store)
-        .turns
-        .into_iter()
+    turns_in(&store.path(""))
+}
+
+/// The same by the folder of a store. The file is replaced as a whole, so this needs no
+/// lock.
+pub fn turns_in(store_dir: &str) -> Vec<SessionTurn> {
+    let turns = Running::load_from(store_dir).turns.into_iter();
+    turns
         .map(|turn| SessionTurn {
             session: turn.session,
+            id: turn.id,
             request: turn.request,
-            is_over: turn.is_over,
             at: turn.at,
         })
         .collect()
 }
 
-/// Whether this session still has a command or an edit under way.
-pub fn session_busy(store: &Store, session: &str) -> bool {
-    Running::load(store)
-        .steps
-        .iter()
-        .any(|step| step.work.session == session)
+/// Whether an agent will go on with what it did.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Activity {
+    AtWork,
+    /// It gave its answer.
+    Finished,
+    /// It gave no answer, but did nothing for a while either.
+    Quiet,
 }
 
-/// The author is still at work: a command is running, or it has not answered and
-/// did something in the last 10 minutes.
-pub fn author_at_work(store: &Store, session: &str) -> bool {
-    if session_busy(store, session) {
-        return true;
+/// What a session does now that did its last known step then. A command can take long, but
+/// an edit that did not end for minutes was cut off.
+pub fn state_of(store: &Store, session: &str, last_step: i64) -> Activity {
+    const IDLE: i64 = 10 * 60 * 1000;
+    let running = Running::load(store);
+    let is_new = |at: i64| now_ms() - at < IDLE;
+    let mut steps = running
+        .steps
+        .iter()
+        .filter(|step| step.work.session == session);
+    if steps.any(|step| step.work.files.is_none() || is_new(step.at)) {
+        return Activity::AtWork;
     }
-    let Some(turn) = session_turns(store)
-        .into_iter()
-        .find(|turn| turn.session == session)
-    else {
-        return false;
-    };
-    !turn.is_over && now_ms() - turn.at < IDLE
+    let turn = running.turns.iter().find(|turn| turn.session == session);
+    match turn {
+        Some(turn) if turn.is_over => Activity::Finished,
+        Some(turn) if is_new(turn.at.max(turn.seen).max(last_step)) => Activity::AtWork,
+        None if is_new(last_step) => Activity::AtWork,
+        _ => Activity::Quiet,
+    }
 }
 
 /// What the agents in a folder do or did last, by its store. The file is replaced as a

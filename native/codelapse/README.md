@@ -62,6 +62,7 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `reasons.test.mjs`      | Requests that come with merges of copies, and helpers in copies   |
 | `why.test.mjs`          | Saved requests, and who wrote a line, in random histories         |
 | `repair.test.mjs`       | The note after failed tests, 102 breaks, and the background notice |
+| `suspects.test.mjs`     | That the note blames nobody for another's change, and what counts as a pass, in random histories too |
 | `link.test.mjs`         | Linked computers, each a folder here, with a real server, in random histories too |
 | `extension.test.mjs`    | What is passed on to the extension, with a stand-in for it        |
 
@@ -195,9 +196,16 @@ were and as they are. So a step can be undone when the snapshot before it is gon
 other steps did in the meantime is taken out, and an edit only counts for the files it
 names. Which steps are under way is in `store/agents`; limits do not delete what those
 need. The hook does nothing in a project that was not set up. It answers only if there is
-something to tell, see below. After a test run it also notes a pass in `store/last-check`,
-or when the tests fail says what changed since then (`engine/repair.rs`). A notice that
-Claude Code sends when a background command ends is not saved as the request of the user.
+something to tell, see below. A notice that Claude Code sends when a background command ends
+is not saved as the request of the user.
+
+The hook also follows test runs (`engine/repair`). `command.rs` finds the tests in a command,
+and `output.rs` reads how they ended, where the agent's program does not say it. `store/last-check`
+holds the last runs of each test command with the snapshot from before the run, and the runs
+that go on in the background. Limits do not delete these snapshots. When tests fail that passed
+before, `blame.rs` goes from snapshot to snapshot since then and follows each line, so that
+only what is still there counts, for whoever wrote it. `note.rs` puts that into words: every
+change is named first, and the differences get the room that is left.
 
 An undo looks at each of these files as it is now. If it is as the step left it, the old
 one comes back. If it was edited since, the two changes are put together line by line, and

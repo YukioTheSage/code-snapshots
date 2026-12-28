@@ -31,14 +31,15 @@ pub const VERSION: &str = match option_env!("CODELAPSE_VERSION") {
     None => env!("CARGO_PKG_VERSION"),
 };
 
-/// Returns whether all went well.
-pub fn run(args: Vec<String>) -> bool {
+/// Returns what the program ends with, which is 0 if all went well.
+pub fn run(args: Vec<String>) -> i32 {
+    let code = |is_good: bool| i32::from(!is_good);
     let request = match parse(args) {
         Ok(Parsed::Run(request)) => request,
-        Ok(Parsed::Print { text, ok }) => return print_out(text) && ok,
+        Ok(Parsed::Print { text, ok }) => return code(print_out(text) && ok),
         Err(err) => {
             eprintln!("error: {err}");
-            return false;
+            return code(false);
         }
     };
     if request.silent {
@@ -53,16 +54,16 @@ pub fn run(args: Vec<String>) -> bool {
         warn(format!("{} took {ms:.1} ms", command.name));
     }
     match result {
-        Ok(reply) if reply.printed => !reply.failed,
+        Ok(reply) if reply.printed => reply.code.unwrap_or(code(!reply.failed)),
         Ok(reply) => {
             let is_told = silent || print_out(Value::Object(reply.fields));
-            is_told && !reply.failed
+            code(is_told && !reply.failed)
         }
         Err(err) => {
             if !silent {
                 print_out(failure(&err, command.suggestions));
             }
-            false
+            code(false)
         }
     }
 }
@@ -72,7 +73,7 @@ fn carry_out(request: Request) -> Result<Reply> {
     // The steps are where the hooks were set up, which can be further up.
     if matches!(
         request.command.name,
-        "agent steps" | "agent undo" | "agent remove"
+        "agent steps" | "agent undo" | "agent remove" | "check"
     ) && let Some(project) = agents::project_of(&session.folder)
     {
         session.workspace = project;

@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import { test } from 'node:test';
 import { Agent } from './agent.mjs';
 import { windows, workspace } from './engine.mjs';
+import { lastPass, mulberry, ran } from './tests-of-agents.mjs';
 
 const check = (name, options, body) => {
   if (typeof options === 'function') {
@@ -55,17 +56,6 @@ function textOf(result) {
   return typeof result.out === 'string' ? result.out : JSON.stringify(result.out);
 }
 
-function mulberry(seed) {
-  let a = seed >>> 0;
-  return () => {
-    a |= 0;
-    a = (a + 0x6d2b79f5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-
 check('a pass is remembered and a later failure names every change', (w) => {
   writeProject(w, ['src/cart.js', 'src/gift.js']);
   const first = runCheck(w);
@@ -85,7 +75,7 @@ check('a pass is remembered and a later failure names every change', (w) => {
   const said = note.slice(note.indexOf('[CodeLapse]'));
   assert.match(said, /src\/cart\.js/);
   assert.match(said, /Free shipping from \$75/);
-  assert.match(said, /The user wanted both/);
+  assert.match(said, /The user asked for this/);
   assert.doesNotMatch(said, /src\/gift\.js/);
 });
 
@@ -103,13 +93,13 @@ process.exit(1);
   );
   const first = runCheck(w);
   assert.equal(first.code, 1);
-  assert.match(textOf(first), /none passed before/);
+  assert.match(textOf(first), /no earlier pass of them is known/);
   assert.doesNotMatch(textOf(first), /package\.json/);
   assert.doesNotMatch(textOf(first), /\.cursor\/hooks\.json/);
 
   const again = runCheck(w);
   assert.equal(again.code, 1);
-  assert.doesNotMatch(textOf(again), /passed at /);
+  assert.match(textOf(again), /failed before, too/);
 
   const a = new Agent(w, 'claude', 's1');
   a.tell('UserPromptSubmit', { prompt: 'break the file that passed' });
@@ -145,7 +135,7 @@ check('there was never a pass', (w) => {
   const failed = runCheck(w);
   assert.equal(failed.code, 1);
   const note = textOf(failed);
-  assert.match(note, /none passed before/);
+  assert.match(note, /no earlier pass of them is known/);
   assert.match(note, /src\/cart\.js|tests\.mjs/);
   assert.doesNotMatch(note, /package\.json/);
 });
@@ -222,8 +212,7 @@ check('the command itself is not kept', (w) => {
   const ran = w.run(['check', 'node', 'tests.mjs']);
   assert.equal(ran.code, 0, textOf(ran));
   const kept = fs.readFileSync(w.path('.snapshots/store/last-check'), 'utf8');
-  assert.doesNotMatch(kept, /node --test/);
-  assert.match(kept, /"command":/);
+  assert.doesNotMatch(kept, /node|tests\.mjs|cart/);
 });
 
 check('a background notice is not saved as the request', (w) => {
@@ -348,7 +337,7 @@ check('the author still at work is named', (w) => {
   author.edit('src/cart.js', 'bad\n');
   const failed = runCheck(w);
   assert.match(textOf(failed), /still at work/);
-  assert.match(textOf(failed), /Leave its edits alone/);
+  assert.match(textOf(failed), /Unless that is you, leave its edits alone/);
 });
 
 check('no text after a pass from the hook', (w) => {
@@ -427,8 +416,7 @@ check('npm test; true does not save a failing run as a pass', (w) => {
     const ran = w.run(['check', 'sh', '-c', 'node tests.mjs; true']);
     assert.equal(ran.code, 1, textOf(ran));
   }
-  const kept = JSON.parse(fs.readFileSync(w.path('.snapshots/store/last-check'), 'utf8'));
-  assert.equal(kept.full, true);
+  assert.ok(lastPass(w));
   w.write('src/cart.js', 'ok\n');
   assert.equal(runCheck(w).code, 0);
   w.write('src/cart.js', 'bad\n');
@@ -451,6 +439,8 @@ check('a real background notice reads the output file', (w) => {
     'FAIL src/cart.js\nTests: 0 passed, 1 failed\nsrc/cart.js\n',
   );
   const a = new Agent(w, 'claude', 's1');
+  const response = { backgroundTaskId: 'abc', backgroundOutputPath: out };
+  ran(a, 'npm test', { input: { run_in_background: true }, response });
   const notice = `<task-notification>
 <task-id>abc</task-id>
 <output-file>${out}</output-file>
@@ -522,7 +512,7 @@ check('a pruned last-pass snapshot does not say nothing ever passed', (w) => {
   }
   w.write('src/cart.js', 'bad\n');
   const note = textOf(runCheck(w));
-  assert.doesNotMatch(note, /none passed before/);
+  assert.doesNotMatch(note, /no earlier pass of them is known/);
   assert.match(note, /passed at |no longer in the store|src\/cart\.js/);
 });
 
@@ -560,8 +550,7 @@ check('Copilot PostToolUse reads a failure in the output', (w) => {
   const note =
     answer.additionalContext ?? answer.hookSpecificOutput.additionalContext;
   assert.match(note, /src\/cart\.js/);
-  const kept = JSON.parse(fs.readFileSync(w.path('.snapshots/store/last-check'), 'utf8'));
-  assert.equal(kept.full, true);
+  assert.ok(lastPass(w));
 });
 
 check('agentAlerts off keeps the note from check', (w) => {
@@ -596,9 +585,7 @@ check('Claude Code records a pass without a result line', (w) => {
   };
   a.tell('PreToolUse', fields);
   assert.equal(a.tell('PostToolUse', fields), '');
-  const kept = JSON.parse(fs.readFileSync(w.path('.snapshots/store/last-check'), 'utf8'));
-  assert.ok(kept.snapshot);
-  assert.equal(kept.full, true);
+  assert.ok(lastPass(w).snapshot);
 });
 
 check('a completed background notice without output is not a pass', (w) => {
@@ -620,7 +607,7 @@ check('a completed background notice without output is not a pass', (w) => {
 <summary>Background command "Run test suite" completed (exit code 0)</summary>
 </task-notification>`;
   a.tell('UserPromptSubmit', { prompt: notice, prompt_id: 'n2' });
-  assert.equal(w.exists('.snapshots/store/last-check'), false);
+  assert.equal(lastPass(w), undefined);
 });
 
 check('a background pass saves a snapshot when none existed', (w) => {
@@ -643,9 +630,7 @@ check('a background pass saves a snapshot when none existed', (w) => {
 <summary>Background command "Run test suite" completed (exit code 0)</summary>
 </task-notification>`;
   a.tell('UserPromptSubmit', { prompt: notice, prompt_id: 'n3' });
-  const kept = JSON.parse(fs.readFileSync(w.path('.snapshots/store/last-check'), 'utf8'));
-  assert.ok(kept.snapshot);
-  assert.notEqual(kept.snapshot, '');
+  assert.ok(lastPass(w).snapshot);
 });
 
 check('edits during a background test are listed', (w) => {
@@ -713,7 +698,7 @@ check('a missing pass snapshot does not treat Node.js as a project file', (w) =>
   writeProject(w, ['src/cart.js']);
   assert.equal(runCheck(w).code, 0);
   const kept = JSON.parse(fs.readFileSync(w.path('.snapshots/store/last-check'), 'utf8'));
-  kept.snapshot = 'snapshot-gone';
+  kept.runs[0].snapshot = 'snapshot-gone';
   fs.writeFileSync(w.path('.snapshots/store/last-check'), JSON.stringify(kept));
   w.write(
     'tests.mjs',
@@ -725,7 +710,7 @@ process.exit(1);
   );
   const note = textOf(runCheck(w));
   const said = note.slice(note.indexOf('[CodeLapse]'));
-  assert.match(said, /no longer in the store/);
+  assert.match(said, /the snapshot from then was deleted/);
   assert.doesNotMatch(said, /Node\.js/);
   assert.doesNotMatch(said, /\/tmp\/claude/);
 });

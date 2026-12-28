@@ -17,7 +17,7 @@ const MOST: usize = 1000;
 pub struct Told {
     file: File,
     known: Vec<String>,
-    is_changed: bool,
+    is_dirty: bool,
 }
 
 impl Told {
@@ -38,7 +38,7 @@ impl Told {
         Ok(Told {
             file,
             known: text.lines().map(str::to_owned).collect(),
-            is_changed: false,
+            is_dirty: false,
         })
     }
 
@@ -49,12 +49,27 @@ impl Told {
             return false;
         }
         self.known.push(name);
-        self.is_changed = true;
+        self.is_dirty = true;
+        true
+    }
+
+    /// The same for something of which only the last state counts: whatever is told again
+    /// after something else was told is news.
+    pub fn is_changed(&mut self, about: &[&str], text: &str) -> bool {
+        let hash = |text: &str| hex(&sha256(text.as_bytes())[..12]);
+        let start = format!("{} ", hash(&about.join("\0")));
+        let line = format!("{start}{}", hash(text));
+        if self.known.contains(&line) {
+            return false;
+        }
+        self.known.retain(|known| !known.starts_with(&start));
+        self.known.push(line);
+        self.is_dirty = true;
         true
     }
 
     pub fn save(mut self) -> Result<()> {
-        if !self.is_changed {
+        if !self.is_dirty {
             return Ok(());
         }
         let old = self.known.len().saturating_sub(MOST);

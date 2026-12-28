@@ -34,7 +34,9 @@ fn main() -> ExitCode {
     // Every name a snapshot can hold is text, so nothing is lost here.
     let args = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
     match cli::run(args) {
-        true => ExitCode::SUCCESS,
-        false => ExitCode::FAILURE,
+        0 => ExitCode::SUCCESS,
+        1 => ExitCode::FAILURE,
+        // Windows has codes that an ExitCode does not hold.
+        code => std::process::exit(code),
     }
 }

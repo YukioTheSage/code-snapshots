@@ -11,7 +11,7 @@ Usage: codelapse <command> [options]
 Commands:
   status                               Show the workspace and its snapshots
   why <file:line>                      Say which agent wrote a line, and what the user asked for
-  check <command>                      Run the tests and show their output. If they fail, say what changed since they last passed. --json answers with JSON; --silent prints nothing
+  check <command>                      Run the tests in this folder and show their output. If they fail, say what changed since they last passed. Ends with their exit code. --json answers with JSON; --silent prints nothing
   setup [command]                      Save a command that runs in each new worktree and copy, such as "npm install"
   api [method]                         Call one method of the API with JSON
   batch <file>                         Run a list of API calls from a JSON file
@@ -68,7 +68,7 @@ Say which agent wrote a line, and what the user asked for
 ```text
 Usage: codelapse check <command>
 
-Run the tests and show their output. If they fail, say what changed since they last passed. --json answers with JSON; --silent prints nothing
+Run the tests in this folder and show their output. If they fail, say what changed since they last passed. Ends with their exit code. --json answers with JSON; --silent prints nothing
 ```
 
 ## setup

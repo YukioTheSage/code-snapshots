@@ -108,7 +108,8 @@ The dry run answers with the files in `changes.added`, `changes.modified` and
   it and the user saves requests, `requests` holds what the user wanted and what the agent
   answered. That is what the user asked for, and it still holds.
 - **When the tests fail**, a note that begins with `[CodeLapse]` can come with the answer, or
-  you run `codelapse check` with the same test command. It lists what changed since the tests
+  you run `codelapse check` with the same test command, in the same folder. It ends with the
+  exit code of the tests. The note lists what changed since the tests
   last passed, who changed it and what each of them was asked. The user wanted every request.
   Repair the code so that each still holds. A test from before a request can be what is out of
   date. If two requests contradict each other, ask the user. Undo your own wrong attempt with
