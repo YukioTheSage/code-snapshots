@@ -24,6 +24,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Agents that work in the same folder now know of each other. Each one hears who is changing
+  the file that it comes to, which lines are new and what the other agent was asked. An edit is
+  held once if it would write over something that the agent has not seen, or uses a name that
+  another agent took away. So is a command such as `git stash` or `git reset --hard` that would
+  take the work of others with it. If a script took out the lines of another agent, the agent
+  hears how to put them back. Nothing is locked. It works after `codelapse agent setup` in Claude Code,
+  Codex and GitHub Copilot CLI, and `agentAlerts` turns it off. See
+  [Agents in the same folder](cli/README.md#agents-in-the-same-folder).
 - When tests fail, CodeLapse tells the agent what changed since they last passed, who changed
   it and what each of them was asked. `codelapse check npm test` does the same for you and for
   agents without hooks. After `codelapse agent setup`, Claude Code, Codex and GitHub Copilot

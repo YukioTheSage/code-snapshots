@@ -30,6 +30,18 @@ pub fn moment(ms: i64) -> String {
     moment.format(format).to_string()
 }
 
+/// How long something is ago, roughly: "40 seconds", "3 minutes".
+pub fn length(ms: i64) -> String {
+    let seconds = ms.max(0) / 1000;
+    let (count, unit) = match seconds {
+        0..60 => (seconds.max(1), "second"),
+        60..3600 => (seconds / 60, "minute"),
+        3600..172_800 => (seconds / 3600, "hour"),
+        _ => (seconds / 86_400, "day"),
+    };
+    format!("{count} {unit}{}", if count == 1 { "" } else { "s" })
+}
+
 /// Reads a date people type: "2d" for two days ago, "today", "now", or an ISO
 /// date. As in JavaScript, a day alone is in UTC, and a time without a zone is
 /// local. The API may also give milliseconds since 1970. at_end makes a day

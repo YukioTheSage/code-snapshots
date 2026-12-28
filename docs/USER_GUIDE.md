@@ -259,7 +259,9 @@ snapshot you can look at all it did, and take it back.
   changed since they last passed. After agent setup, the agent hears the same. See
   [When the tests fail](../cli/README.md#when-the-tests-fail).
 - **Several agents at once:** give each [a copy of the project](#copies-for-several-agents).
-  If each needs a Git branch of its own, use **CodeLapse: New Worktree**.
+  If each needs a Git branch of its own, use **CodeLapse: New Worktree**. If they work in the same
+  folder, they hear of each other's edits after agent setup. See
+  [Agents in the same folder](../cli/README.md#agents-in-the-same-folder).
 
 ### Copies for several agents
 

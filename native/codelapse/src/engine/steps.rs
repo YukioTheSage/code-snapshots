@@ -388,13 +388,19 @@ pub fn end(store: &mut Store, config: &Config, work: &Work) -> Result<Option<Sna
 }
 
 /// The agent, or one of its helpers, has stopped. What it did not end was cut off,
-/// and counts as done.
-pub fn end_all(store: &mut Store, config: &Config, session: &str, worker: &str) -> Result<()> {
+/// and counts as done. Returns the steps that changed something.
+pub fn end_all(
+    store: &mut Store,
+    config: &Config,
+    session: &str,
+    worker: &str,
+) -> Result<Vec<Snapshot>> {
     let mut running = Running::load(store);
+    let mut ended = Vec::new();
     let is_its = |step: &Started| step.work.session == session && step.work.worker == worker;
     while let Some(at) = running.steps.iter().position(is_its) {
         let started = running.steps.remove(at);
-        finish(store, config, started, &running)?;
+        ended.extend(finish(store, config, started, &running)?);
         running.save(store)?;
     }
     let mut turns = running.turns.iter_mut();
@@ -403,7 +409,7 @@ pub fn end_all(store: &mut Store, config: &Config, session: &str, worker: &str) 
         turn.is_over = true;
         running.save(store)?;
     }
-    Ok(())
+    Ok(ended)
 }
 
 /// What the agent said at the end. It is only kept if the request was.
@@ -427,7 +433,12 @@ pub fn forget_asked(store: &Store, id: Option<&str>) -> Result<()> {
             turn.request.clear();
         }
     }
-    if found { running.save(store) } else { Ok(()) }
+    if found {
+        running.save(store)?;
+    }
+    super::peers::forget_asked(store, |session, turn| {
+        id.is_none_or(|id| id == requests::make_id(session, turn))
+    })
 }
 
 fn finish(
@@ -605,26 +616,66 @@ pub enum Activity {
     Quiet,
 }
 
-/// What a session does now that did its last known step then. A command can take long, but
-/// an edit that did not end for minutes was cut off.
+/// What the sessions of agents in a folder are doing now.
+pub struct Sessions(Running);
+
+impl Sessions {
+    /// The file is replaced as a whole, so this needs no lock.
+    pub fn load(store_dir: &str) -> Sessions {
+        Sessions(Running::load_from(store_dir))
+    }
+
+    /// What a session does now that did its last known step then. A command can take long,
+    /// but an edit that did not end for minutes was cut off.
+    pub fn state(&self, session: &str, last_step: i64) -> Activity {
+        const IDLE: i64 = 10 * 60 * 1000;
+        let is_new = |at: i64| now_ms() - at < IDLE;
+        let steps = self.0.steps.iter();
+        let mut steps = steps.filter(|step| step.work.session == session);
+        if steps.any(|step| step.work.files.is_none() || is_new(step.at)) {
+            return Activity::AtWork;
+        }
+        let turn = self.0.turns.iter().find(|turn| turn.session == session);
+        match turn {
+            Some(turn) if turn.is_over => Activity::Finished,
+            Some(turn) if is_new(turn.at.max(turn.seen).max(last_step)) => Activity::AtWork,
+            None if is_new(last_step) => Activity::AtWork,
+            _ => Activity::Quiet,
+        }
+    }
+
+    /// When a session began or ended its last step.
+    pub fn last_seen(&self, session: &str) -> i64 {
+        let turn = self.0.turns.iter().find(|turn| turn.session == session);
+        turn.map_or(0, |turn| turn.seen.max(turn.at))
+    }
+
+    /// The message that a session works on, and what the user asked in it, in short.
+    pub fn task(&self, session: &str) -> Option<(&str, &str)> {
+        let turn = self.0.turns.iter().find(|turn| turn.session == session)?;
+        Some((&turn.id, &turn.request))
+    }
+
+    /// Whether somebody else has begun to edit one of these files since then.
+    pub fn others_edit(&self, files: &[String], me: (&str, &str), since: i64) -> bool {
+        self.0.steps.iter().any(|step| {
+            let named = step.work.files.iter().flatten();
+            (&step.work.session[..], &step.work.worker[..]) != me
+                && step.at >= since
+                && named.into_iter().any(|file| files.contains(file))
+        })
+    }
+}
+
+/// See Sessions.
 pub fn state_of(store: &Store, session: &str, last_step: i64) -> Activity {
-    const IDLE: i64 = 10 * 60 * 1000;
+    Sessions::load(&store.path("")).state(session, last_step)
+}
+
+/// When a step began that has not ended yet.
+pub fn began_at(store: &Store, work: &Work) -> Option<i64> {
     let running = Running::load(store);
-    let is_new = |at: i64| now_ms() - at < IDLE;
-    let mut steps = running
-        .steps
-        .iter()
-        .filter(|step| step.work.session == session);
-    if steps.any(|step| step.work.files.is_none() || is_new(step.at)) {
-        return Activity::AtWork;
-    }
-    let turn = running.turns.iter().find(|turn| turn.session == session);
-    match turn {
-        Some(turn) if turn.is_over => Activity::Finished,
-        Some(turn) if is_new(turn.at.max(turn.seen).max(last_step)) => Activity::AtWork,
-        None if is_new(last_step) => Activity::AtWork,
-        _ => Activity::Quiet,
-    }
+    running.place_of(work).map(|at| running.steps[at].at)
 }
 
 /// What the agents in a folder do or did last, by its store. The file is replaced as a

@@ -5,8 +5,15 @@ use crate::engine::copies::others::Content;
 use crate::json;
 use serde_json::Value;
 
-/// The new content of a file, by the path that the agent gave.
-pub type Edited = (String, Content);
+/// What an edit does to a file, by the path that the agent gave.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Edited {
+    pub path: String,
+    /// Nothing if the text to replace is not there, as the edit will fail then.
+    pub after: Option<Content>,
+    /// The text that the agent expects in the file. Empty if it writes all of it.
+    pub expected: String,
+}
 
 /// Works out the edits of a tool, with its name in small letters and without "_". read
 /// gets the content of a file by the path that the agent gave.
@@ -26,33 +33,103 @@ pub fn edited(tool: &str, input: &Value, read: &dyn Fn(&str) -> Content) -> Vec<
         Content::Text(text) => Some(text),
         Content::Unread => None,
     };
+    let mut expected = String::new();
     let whole = first(&["content", "file_text", "contents"]);
     let is_creation = matches!(tool, "write" | "writefile" | "create" | "createfile")
         || json::text(input, "command") == "create";
-    let text = if let Some(whole) = whole.filter(|_| is_creation) {
+    let after = if let Some(whole) = whole.filter(|_| is_creation) {
         Some(whole.to_owned())
-    } else if let Some(edits) = input.get("edits").and_then(Value::as_array) {
-        let mut text = all();
-        for edit in edits {
-            text = text.and_then(|text| replaced(&text, edit));
-        }
-        text
     } else {
-        all().and_then(|text| replaced(&text, input))
+        let edits = match input.get("edits").and_then(Value::as_array) {
+            Some(edits) => edits.iter().collect(),
+            None => vec![input],
+        };
+        let Some(mut text) = all() else {
+            return Vec::new();
+        };
+        let mut fits = true;
+        for edit in edits {
+            // Else it is not known what this does.
+            let Some(change) = change_in(edit) else {
+                return Vec::new();
+            };
+            expected.push_str(change.0);
+            expected.push('\n');
+            match replaced(&text, change, json::is_true(edit, "replace_all")) {
+                Some(new) => text = new,
+                None => fits = false,
+            }
+        }
+        fits.then_some(text)
     };
-    let text = text.map(|text| (path.to_owned(), Content::Text(text)));
-    text.into_iter().collect()
+    vec![Edited {
+        path: path.to_owned(),
+        after: after.map(Content::Text),
+        expected,
+    }]
 }
 
-/// The text with one edit made. Nothing if the old lines are not there, as the edit
-/// will fail then.
-fn replaced(text: &str, edit: &Value) -> Option<String> {
+/// Whether the file has what the tool was to put there. Nothing if that is not clear.
+pub fn is_made(tool: &str, input: &Value, path: &str, text: &str) -> Option<bool> {
+    let text = text.replace("\r\n", "\n");
+    let has = |new: &str| text.contains(new.replace("\r\n", "\n").trim());
+    let is_there = |change: Option<(&str, &str)>| {
+        let (old, new) = change?;
+        // Something that was deleted leaves nothing to look for.
+        (!new.trim().is_empty() && new.trim() != old.trim()).then(|| has(new))
+    };
+    if let Some(patch) = patch_in(input) {
+        let mut is_here = false;
+        let mut lines = patch.lines().filter(|line| {
+            if let Some((_, name)) = line
+                .strip_prefix("*** ")
+                .and_then(|head| head.split_once(": "))
+            {
+                is_here = name.trim() == path;
+                return false;
+            }
+            is_here && line.starts_with('+') && !line[1..].trim().is_empty()
+        });
+        let mut found = None;
+        let is_all = lines.all(|line| {
+            found = Some(());
+            has(&line[1..])
+        });
+        return found.map(|()| is_all);
+    }
+    if let Some(edits) = input.get("edits").and_then(Value::as_array) {
+        let mut all = edits
+            .iter()
+            .filter_map(|edit| is_there(change_in(edit)))
+            .peekable();
+        return all.peek().is_some().then(|| all.all(|made| made));
+    }
+    if matches!(tool, "write" | "writefile" | "create" | "createfile") {
+        const LEAST: f64 = 0.5;
+        let names = ["content", "file_text", "contents"];
+        let whole = names
+            .iter()
+            .find_map(|name| input.get(*name)?.as_str())?
+            .replace("\r\n", "\n");
+        return Some(crate::diff::likeness(&whole, &text) >= LEAST);
+    }
+    is_there(change_in(input))
+}
+
+/// The old text of an edit and the new one.
+fn change_in(edit: &Value) -> Option<(&str, &str)> {
     let first = |names: [&str; 3]| {
         let mut texts = names.iter().filter_map(|name| edit.get(*name)?.as_str());
         texts.next()
     };
     let old = first(["old_string", "old_str", "oldString"])?;
     let new = first(["new_string", "new_str", "newString"])?;
+    Some((old, new))
+}
+
+/// The text with one edit made. Nothing if the old lines are not there, as the edit
+/// will fail then.
+fn replaced(text: &str, (old, new): (&str, &str), is_all: bool) -> Option<String> {
     if old.is_empty() {
         return text.is_empty().then(|| new.to_owned());
     }
@@ -64,7 +141,7 @@ fn replaced(text: &str, edit: &Value) -> Option<String> {
     if !text.contains(&old) {
         return None;
     }
-    Some(if json::is_true(edit, "replace_all") {
+    Some(if is_all {
         text.replace(&old, &new)
     } else {
         text.replacen(&old, &new, 1)
@@ -104,22 +181,35 @@ fn patched(patch: &str, read: &dyn Fn(&str) -> Content) -> Vec<Edited> {
                 None => body.push(line),
             }
         }
+        let expected = || {
+            let old = body.iter().filter(|line| line.starts_with([' ', '-']));
+            old.map(|line| format!("{}\n", &line[1..])).collect()
+        };
+        let mut add = |path: String, after: Option<Content>, expected: String| {
+            found.push(Edited {
+                path,
+                after,
+                expected,
+            });
+        };
         if let Some(path) = head("*** Add File: ") {
             let text = body.iter().filter_map(|line| line.strip_prefix('+'));
             let text = text.map(|line| format!("{line}\n")).collect();
-            found.push((path, Content::Text(text)));
+            add(path, Some(Content::Text(text)), String::new());
         } else if let Some(path) = head("*** Delete File: ") {
-            found.push((path, Content::None));
+            add(path, Some(Content::None), String::new());
         } else if let Some(path) = head("*** Update File: ") {
-            let text = read(&path);
-            let Some(text) = text.text().and_then(|text| with_hunks(text, &body)) else {
-                continue;
+            let text = match read(&path) {
+                Content::Unread => continue,
+                Content::None => None,
+                Content::Text(text) => with_hunks(&text, &body),
             };
-            if let Some(to) = moved {
-                found.push((to, Content::Text(text)));
-                found.push((path, Content::None));
+            let after = text.map(Content::Text);
+            if let Some(to) = moved.filter(|_| after.is_some()) {
+                add(to, after, expected());
+                add(path, Some(Content::None), expected());
             } else {
-                found.push((path, Content::Text(text)));
+                add(path, after, expected());
             }
         }
     }
@@ -176,7 +266,7 @@ mod tests {
         };
         let edited = edited(tool, &input, &read).into_iter();
         edited
-            .map(|(path, content)| (path, content.text().map(str::to_owned)))
+            .filter_map(|one| Some((one.path, one.after?.text().map(str::to_owned))))
             .collect()
     }
 
@@ -224,5 +314,42 @@ mod tests {
         assert_eq!(after("applypatch", json!({ "input": moved })), wanted);
         let wrong = "*** Begin Patch\n*** Update File: a\n@@\n-9\n+x\n*** End Patch";
         assert_eq!(after("applypatch", json!({ "input": wrong })), []);
+    }
+
+    #[test]
+    fn it_is_known_whether_an_edit_was_made() {
+        let made = |tool, input: Value| is_made(tool, &input, "a", "1\r\ntwo\r\n3\r\n");
+        let edit = |new: &str| json!({ "file_path": "a", "old_string": "2", "new_string": new });
+        assert_eq!(made("edit", edit("1\ntwo")), Some(true));
+        assert_eq!(made("edit", edit("zwei")), Some(false));
+        assert_eq!(made("edit", edit("")), None);
+        assert_eq!(made("edit", json!({ "file_path": "a" })), None);
+        let many = |new: &str| json!({ "edits": [edit("two"), edit(new)] });
+        assert_eq!(made("multiedit", many("3")), Some(true));
+        assert_eq!(made("multiedit", many("4")), Some(false));
+        let write = |text: &str| json!({ "file_path": "a", "content": text });
+        assert_eq!(made("write", write("1\n2\n3\n")), Some(true));
+        assert_eq!(made("write", write("x\ny\nz\n")), Some(false));
+        let patch = |line: &str| {
+            json!(format!(
+                "*** Begin Patch\n*** Update File: b\n+none\n*** Update File: a\n@@\n-2\n+{line}\n*** End Patch"
+            ))
+        };
+        assert_eq!(made("applypatch", patch("two")), Some(true));
+        assert_eq!(made("applypatch", patch("zwei")), Some(false));
+        assert_eq!(made("applypatch", patch("")), None);
+    }
+
+    #[test]
+    fn an_edit_that_does_not_fit_is_known_too() {
+        let read = |_: &str| Content::Text("1\n2\n".into());
+        let edit = json!({ "file_path": "a", "old_string": "9", "new_string": "x" });
+        let found = edited("edit", &edit, &read);
+        assert_eq!(
+            (found[0].after.clone(), &found[0].expected[..]),
+            (None, "9\n")
+        );
+        // It does not say what it does.
+        assert_eq!(edited("edit", &json!({ "file_path": "a" }), &read), []);
     }
 }

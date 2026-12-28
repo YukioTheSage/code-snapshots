@@ -11,6 +11,7 @@
 //! manifest             file states seen by the last save, only ever a speed-up
 //! agents               what AI agents are doing now, see steps
 //! requests/<id>.json   what agents were asked for, if the user wants that kept
+//! peers/<id>.did/.seen  what each agent changed, and which files it knows, see peers
 //! told                 what agents here have heard of the work of others, see told
 //! copies               the copies of this project, see copies
 //! copy-of              in a copy: the project it was made from
@@ -37,7 +38,7 @@ use std::time::{Duration, Instant};
 const FORMAT: &str = "1";
 pub const JOURNAL: &str = "restore.journal";
 /// Everything in the store that is a folder.
-const FOLDERS: [&str; 5] = ["packs", "snapshots", "tmp", "search", "requests"];
+const FOLDERS: [&str; 6] = ["packs", "snapshots", "tmp", "search", "requests", "peers"];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Access {

@@ -44,6 +44,69 @@ enum Then {
 struct Part {
     words: Vec<String>,
     then: Then,
+    /// Files that it writes from the start, with ">".
+    into: Vec<String>,
+}
+
+/// One command of a line, for others than tests.
+#[derive(PartialEq, Eq, Debug)]
+pub struct Ran {
+    /// The program without its folder, and what it was given.
+    pub words: Vec<String>,
+    /// Where it is run.
+    pub folder: String,
+    /// Files that it writes from the start, with ">".
+    pub into: Vec<String>,
+}
+
+/// The commands of a line that is run in this folder, as far as they can be told, also
+/// those in `bash -c "..."`.
+pub fn commands_in(line: &str, folder: &str) -> Vec<Ran> {
+    commands(line, folder, 0)
+}
+
+fn commands(line: &str, folder: &str, depth: usize) -> Vec<Ran> {
+    const DEEPEST: usize = 4;
+    let mut place = folder.trim_end_matches('/').to_owned();
+    let mut found = Vec::new();
+    for part in split(line).unwrap_or_default() {
+        let mut words = &part.words[..];
+        // "if", "sudo", "env A=1" and such stand in front of what is run.
+        while let Some(first) = words.first() {
+            let count = if is_keyword(words) || is_setting(first) {
+                1
+            } else {
+                let rest = &words[1..];
+                match &program(first)[..] {
+                    "time" | "nohup" | "command" | "exec" | "env" | "nice" | "sudo" => {
+                        1 + options_end(rest, &["-n", "-u"])
+                    }
+                    "timeout" | "gtimeout" => 2 + options_end(rest, &["-k", "-s"]),
+                    _ => break,
+                }
+            };
+            words = words.get(count..).unwrap_or_default();
+        }
+        if let [cd, to] = words
+            && matches!(&cd[..], "cd" | "pushd" | "Set-Location")
+        {
+            place = go(&place, to);
+            continue;
+        }
+        if let Some(line) = shell_line(words).filter(|_| depth < DEEPEST) {
+            found.extend(commands(&line, &place, depth + 1));
+        }
+        let mut words = words.to_vec();
+        if let Some(first) = words.first_mut() {
+            *first = program(first);
+        }
+        found.push(Ran {
+            words,
+            folder: place.clone(),
+            into: part.into,
+        });
+    }
+    found
 }
 
 /// The tests in a command line that is run in this folder. Nothing if there are none, or
@@ -572,8 +635,10 @@ fn is_about_output(word: &str) -> bool {
 enum Next {
     #[default]
     Word,
-    /// A file that the output goes to, or that the input is from.
+    /// A file that the output is added to, or that the input is from.
     File,
+    /// A file that gets the output and nothing else.
+    Into,
     /// What a text ends with that begins in the next line.
     TextEnd,
 }
@@ -585,6 +650,7 @@ struct Parts {
     words: Vec<String>,
     word: Option<String>,
     next: Next,
+    into: Vec<String>,
     text_ends: Vec<String>,
 }
 
@@ -598,6 +664,7 @@ impl Parts {
             match std::mem::take(&mut self.next) {
                 Next::Word => self.words.push(word),
                 Next::File => {}
+                Next::Into => self.into.push(word),
                 Next::TextEnd => self.text_ends.push(word),
             }
         }
@@ -605,9 +672,10 @@ impl Parts {
 
     fn end_part(&mut self, then: Then) {
         self.end_word();
+        let into = std::mem::take(&mut self.into);
         if !self.words.is_empty() {
             let words = std::mem::take(&mut self.words);
-            self.done.push(Part { words, then });
+            self.done.push(Part { words, then, into });
         }
     }
 }
@@ -715,8 +783,11 @@ fn split(line: &str) -> Option<Vec<Part>> {
                 // "&>file"
                 Some('>') => {
                     parts.end_word();
-                    while chars.next_if_eq(&'>').is_some() {}
-                    parts.next = Next::File;
+                    let mut count = 0;
+                    while chars.next_if_eq(&'>').is_some() {
+                        count += 1;
+                    }
+                    parts.next = if count == 1 { Next::Into } else { Next::File };
                 }
                 _ => {
                     parts.end_part(Then::Background);
@@ -742,9 +813,12 @@ fn split(line: &str) -> Option<Vec<Part>> {
                     parts.next = Next::TextEnd;
                     continue;
                 }
+                let is_added = chars.peek() == Some(&'>');
                 while chars.next_if(|c| ">|".contains(*c)).is_some() {}
                 if chars.next_if_eq(&'&').is_some() {
                     while chars.next_if(|c| c.is_ascii_digit() || *c == '-').is_some() {}
+                } else if c == '>' && !is_added {
+                    parts.next = Next::Into;
                 } else {
                     parts.next = Next::File;
                 }

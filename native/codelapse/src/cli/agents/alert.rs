@@ -7,6 +7,7 @@
 
 use super::Agent;
 use super::edits::Edited;
+use super::here::held;
 use crate::engine::alerts::{Change, Standing, print_of, show_changes, standing};
 use crate::engine::copies::others::{Content, Other, Theirs, look_at_others};
 use crate::engine::told::Told;
@@ -107,8 +108,25 @@ impl Listener<'_> {
         others
     }
 
+    pub fn store_dir(&self) -> String {
+        join(&join(self.workspace, &self.config.location), "store")
+    }
+
+    /// Whether anything was ever saved here.
+    pub fn has_store(&self) -> bool {
+        crate::fs::exists(&join(&self.store_dir(), "format"))
+    }
+
     fn told(&self) -> Result<Told> {
-        Told::open(&join(&join(self.workspace, &self.config.location), "store"))
+        Told::open(&self.store_dir())
+    }
+
+    /// Notes something that another agent in this folder did, or was asked.
+    pub fn is_new_here(&self, parts: &[&str]) -> Result<bool> {
+        let mut told = self.told()?;
+        let is_new = self.is_new(&mut told, &[&["here"], parts].concat());
+        told.save()?;
+        Ok(is_new)
     }
 
     /// Notes something for this agent. False if it had that already.
@@ -138,7 +156,12 @@ impl Listener<'_> {
 
     /// The answer that holds an edit, unless it can go on.
     pub fn hold(&self, edits: &[Edited]) -> Result<Option<Value>> {
-        let paths: Vec<String> = edits.iter().map(|(path, _)| path.clone()).collect();
+        // One whose old text is not there will fail anyway.
+        let edits = edits.iter();
+        let edits: Vec<(&String, &Content)> = edits
+            .filter_map(|edit| Some((&edit.path, edit.after.as_ref()?)))
+            .collect();
+        let paths: Vec<String> = edits.iter().map(|(path, _)| (*path).clone()).collect();
         let others = self.others(&paths);
         if others.iter().all(|other| other.files.is_empty()) {
             return Ok(None);
@@ -195,10 +218,12 @@ impl Listener<'_> {
             head(&others),
             parts.join("\n\n")
         );
-        Ok(Some(self.answer(json!({
-            "permissionDecision": "deny",
-            "permissionDecisionReason": text,
-        }))))
+        Ok(Some(self.answer(held(&text))))
+    }
+
+    /// The answer that holds a step.
+    pub fn answer_held(&self, text: &str) -> Value {
+        self.answer(held(text))
     }
 
     /// The answer with what the agent has to know after a step, if there is anything.
@@ -387,7 +412,7 @@ impl Listener<'_> {
         answer
     }
 
-    /// The note after a failed test, for the model.
+    /// A note for the model.
     pub fn answer_text(&self, text: &str) -> Value {
         self.answer(json!({ "additionalContext": text }))
     }

@@ -1,6 +1,16 @@
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 
+/** What an agent hears of others in its folder, if it hears nothing else. */
+export function heard(printed) {
+  if (!printed) return '';
+  const { hookSpecificOutput: said, ...more } = JSON.parse(printed);
+  assert.deepEqual(more, {});
+  assert.deepEqual(Object.keys(said), ['hookEventName', 'additionalContext']);
+  assert.match(said.additionalContext, /^\[CodeLapse\] Others work in this folder/);
+  return said.additionalContext;
+}
+
 /** Plays the part of an agent's program. */
 export class Agent {
   constructor(w, name = 'claude', session = 's1') {
@@ -36,7 +46,7 @@ export class Agent {
   before(tool, input, id = `${this.session}-${++this.count}`) {
     const fields = { tool_name: tool, tool_input: input, tool_use_id: id };
     assert.equal(this.tell('PreToolUse', fields), '');
-    return () => assert.equal(this.tell('PostToolUse', fields), '');
+    return () => heard(this.tell('PostToolUse', fields));
   }
 
   /** A command. */
@@ -71,8 +81,8 @@ export class Agent {
 
 /** Plays the part of an agent's program, which does as the hooks say. */
 export class Listener {
-  constructor(w, name = 'claude', session = `s-${w.dir}`) {
-    Object.assign(this, { w, name, session, count: 0 });
+  constructor(w, name = 'claude', session = `s-${w.dir}`, worker) {
+    Object.assign(this, { w, name, session, worker, count: 0, turn: 'p' });
   }
 
   tell(event, fields = {}) {
@@ -83,7 +93,8 @@ export class Listener {
         session_id: this.session,
         cwd: this.w.dir,
         hook_event_name: event,
-        prompt_id: 'p',
+        prompt_id: this.turn,
+        ...(this.worker && { agent_id: this.worker }),
         ...fields,
       }),
     });
@@ -99,6 +110,16 @@ export class Listener {
   asked(prompt) {
     assert.deepEqual(this.tell('UserPromptSubmit', { prompt }), {});
     return this;
+  }
+
+  /** The user sends a message. Returns what the agent hears then. */
+  ask(prompt, turn = 'p') {
+    this.turn = turn;
+    return this.tell('UserPromptSubmit', { prompt }).additionalContext;
+  }
+
+  stop() {
+    assert.deepEqual(this.tell(this.worker ? 'SubagentStop' : 'Stop'), {});
   }
 
   /** One use of a tool. Returns what the agent hears, and whether the tool did not run. */

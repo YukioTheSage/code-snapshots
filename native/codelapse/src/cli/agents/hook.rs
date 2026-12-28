@@ -5,23 +5,26 @@
 //! alert. If a snapshot fails, it says so, and the agent goes on.
 
 use super::alert::{Done, Listener, hears, wrote};
-use super::edits::edited;
+use super::edits::{Edited, edited};
+use super::here::{Ended, Folder};
 use super::{Agent, find, names, project_of};
 use crate::cli::call::{Call, Reply, Session, is_top_of_drive};
 use crate::engine::copies::others::{Content, copies_of, project_of as project_of_copy};
+use crate::engine::peers::{self, Here, Me};
 use crate::engine::repair::command::{Tests, tests_in};
 use crate::engine::repair::{self, Exit, Outcome, Reader};
 use crate::engine::steps::{self, Asked, NO_ID, Work};
-use crate::engine::{Access, Config, Store, requests};
+use crate::engine::{Access, Config, Snapshot, Store, requests};
 use crate::fs;
 use crate::json;
 use crate::link::Link;
 use crate::path::{base_name, from_system, inside, is_full, join, parent};
 use crate::secrets::hide;
-use crate::util::{hex, random_hex};
+use crate::util::{hex, now_ms, random_hex};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::io::Read;
+use std::time::{Duration, Instant};
 
 pub fn run(call: &Call) -> Result<Reply> {
     let agent = find(call.arg(0))
@@ -124,12 +127,20 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
             read: read.collect(),
             ..Done::default()
         };
+        if !is_told || done.read.is_empty() {
+            return Ok(None);
+        }
         // Whoever does not hear the news is not worse off than without them.
-        let has_file = is_told && !done.read.is_empty();
-        return Ok(has_file
-            .then(|| listener.note(&done).ok().flatten())
-            .flatten());
+        let copy = listener.note(&done).ok().flatten();
+        let here = Folder::load(&listener).after_read(&done.read);
+        return Ok(merge_notes(copy, here.ok().flatten(), &listener));
     }
+    let me = Me {
+        agent: agent.name,
+        session,
+        worker,
+    };
+    let mut edits: Vec<Edited> = Vec::new();
     if event.contains("tooluse") {
         let named = Work {
             session: session.to_owned(),
@@ -146,17 +157,39 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
             let read = |path: &str| {
                 full(path).map_or(Content::Unread, |path| Content::read(&workspace, &path))
             };
-            let edits = edited(&tool, input, &read).into_iter();
-            let edits = edits.filter_map(|(path, content)| Some((full(&path)?, content)));
-            let edits: Vec<_> = edits.collect();
+            let found = edited(&tool, input, &read).into_iter();
+            let found = found.filter_map(|edit| {
+                Some(Edited {
+                    path: full(&edit.path)?,
+                    ..edit
+                })
+            });
+            edits = found.collect();
             // Held before it is a step, as nobody tells how it ended.
             if let Ok(Some(answer)) = listener.hold(&edits) {
                 return Ok(Some(answer));
             }
         }
+        if event == "pretooluse"
+            && is_told
+            && let Some(command) = command_in(input).filter(|_| named.files.is_none())
+            && let Ok(Some(text)) = Folder::load(&listener).hold_command(command, &folder)
+        {
+            return Ok(Some(listener.answer_held(&text)));
+        }
         work = Some(named);
     }
     let mut store = Store::open(&workspace, &config, Access::Write)?;
+    if event == "pretooluse"
+        && is_told
+        && let Some(files) = work.as_ref().and_then(|work| work.files.as_deref())
+    {
+        store = after_others(store, &config, files, me)?;
+        // While nobody else can begin a step, so that two edits cannot both go first.
+        if let Ok(Some(text)) = Folder::load(&listener).hold(&store, &edits) {
+            return Ok(Some(listener.answer_held(&text)));
+        }
+    }
     match (&event[..], work) {
         ("pretooluse", Some(work)) => {
             if let Some(home) = home {
@@ -167,6 +200,7 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
         }
         (_, Some(work)) => {
             let command = command_in(input).unwrap_or_default().to_owned();
+            let began = steps::began_at(&store, &work);
             // Only whoever hears the note needs to have the results kept.
             let tests = is_told.then(|| tests_in(&command, &folder)).flatten();
             let mut run = tests.and_then(|tests| Run::of(agent, &event, &said, tests));
@@ -178,6 +212,7 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
                 run.begin(&mut store, &config, session, &before);
             }
             let saved = steps::end(&mut store, &config, &work)?;
+            note_did(&store, &config, me, saved.as_slice());
             let own = saved.as_ref().map(|saved| &saved.id[..]);
             let name = run.as_ref().map(|run| run.tests.name.clone());
             // The step is safe, whatever comes of this.
@@ -191,6 +226,22 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
             let name = name.unwrap_or_default();
             let news = |text: &String| listener.is_changed(&name, text);
             let repair = repair.map(|text| if news(&text) { text } else { SAME.to_owned() });
+            let is_edit = work.files.is_some();
+            let named = named_files(input).into_iter().filter(|_| is_edit);
+            let named =
+                named.filter_map(|typed| Some((place(&typed, &workspace, &folder)?, typed)));
+            let ended = Ended {
+                saved: saved.as_ref(),
+                tool: &tool,
+                input,
+                named: named.collect(),
+                command: if is_edit { "" } else { &command },
+                folder: &folder,
+                began,
+            };
+            let here = is_told.then(|| Folder::load(&listener).after_step(&store, &ended));
+            let here = here.and_then(|text| text.ok().flatten());
+            let repair = join_notes(here, repair);
             if event != "posttooluse" || !is_told {
                 drop(store);
                 return Ok(repair.map(|text| listener.answer_text(&text)));
@@ -207,7 +258,11 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
             return Ok(merge_notes(copy, repair, &listener));
         }
         ("stop" | "subagentstop" | "interrupt", None) => {
-            steps::end_all(&mut store, &config, session, worker)?;
+            let ended = steps::end_all(&mut store, &config, session, worker)?;
+            note_did(&store, &config, me, &ended);
+            if config.agent_alerts {
+                let _ = peers::stopped(&store, me);
+            }
             let answer = json::text(&said, "last_assistant_message");
             let store_of =
                 |folder: &str, config: &Config| join(&join(folder, &config.location), "store");
@@ -217,7 +272,11 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
             });
             for (folder, config) in copies {
                 let mut copy = Store::open(&folder, &config, Access::Write)?;
-                steps::end_all(&mut copy, &config, session, worker)?;
+                let ended = steps::end_all(&mut copy, &config, session, worker)?;
+                note_did(&copy, &config, me, &ended);
+                if config.agent_alerts {
+                    let _ = peers::stopped(&copy, me);
+                }
                 if config.save_requests && event == "stop" && !answer.trim().is_empty() {
                     steps::answered(&copy, session, turn, &to_keep(answer))?;
                 }
@@ -271,10 +330,54 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
             if config.save_requests && !request.trim().is_empty() {
                 asked.whole = Some((agent.name.into(), to_keep(request)));
             }
+            let (id, short) = (asked.id.clone(), asked.request.clone());
             steps::begin_turn(&mut store, &config, session, asked)?;
+            if config.agent_alerts {
+                let _ = peers::asked(&store, me, &id, &short);
+            }
+            drop(store);
+            // Copilot does not show its agent what this hook says.
+            if is_told && agent.name != "copilot" {
+                let text = Folder::load(&listener).after_request();
+                return Ok(text.ok().flatten().map(|text| listener.answer_text(&text)));
+            }
         }
     }
     Ok(None)
+}
+
+/// Another agent may be about to write one of these files. That takes a moment, and then it
+/// is known what it did. Whoever does not end soon waits for its user, or is gone, so it is
+/// not waited for.
+fn after_others(store: Store, config: &Config, files: &[String], me: Me) -> Result<Store> {
+    const LONGEST: Duration = Duration::from_millis(600);
+    const RECENT: i64 = 2000;
+    const PAUSE: Duration = Duration::from_millis(10);
+    let dir = store.path("");
+    let dir = dir.trim_end_matches('/');
+    let is_busy = || Here::others_edit(dir, files, me, now_ms() - RECENT);
+    if !is_busy() {
+        return Ok(store);
+    }
+    let workspace = store.workspace.clone();
+    drop(store);
+    let started = Instant::now();
+    while is_busy() && started.elapsed() < LONGEST {
+        std::thread::sleep(PAUSE);
+    }
+    Store::open(&workspace, config, Access::Write)
+}
+
+/// For other agents in this folder. The step is saved, whatever comes of this.
+fn note_did(store: &Store, config: &Config, me: Me, steps: &[Snapshot]) {
+    for step in steps.iter().filter(|_| config.agent_alerts) {
+        let _ = peers::did(store, me, step);
+    }
+}
+
+fn join_notes(first: Option<String>, second: Option<String>) -> Option<String> {
+    let notes: Vec<String> = first.into_iter().chain(second).collect();
+    (!notes.is_empty()).then(|| notes.join("\n\n"))
 }
 
 /// Told again and again, a long note would only fill the conversation.
