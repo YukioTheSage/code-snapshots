@@ -585,6 +585,151 @@ check('check --json and --silent follow the command line', (w) => {
   assert.equal(silent.out, '');
 });
 
+check('Claude Code records a pass without a result line', (w) => {
+  writeProject(w, ['src/cart.js']);
+  const a = new Agent(w, 'claude', 's1');
+  const fields = {
+    tool_name: 'Bash',
+    tool_input: { command: 'npm test' },
+    tool_use_id: 'plain',
+    tool_response: 'all good\n',
+  };
+  a.tell('PreToolUse', fields);
+  assert.equal(a.tell('PostToolUse', fields), '');
+  const kept = JSON.parse(fs.readFileSync(w.path('.snapshots/store/last-check'), 'utf8'));
+  assert.ok(kept.snapshot);
+  assert.equal(kept.full, true);
+});
+
+check('a completed background notice without output is not a pass', (w) => {
+  writeProject(w, ['src/cart.js']);
+  const a = new Agent(w, 'claude', 's1');
+  const start = {
+    tool_name: 'Bash',
+    tool_input: { command: 'npm test | tail -3', run_in_background: true },
+    tool_use_id: 'bg',
+    tool_response: 'Command running in background with ID: task99\n',
+  };
+  a.tell('PreToolUse', start);
+  a.tell('PostToolUse', start);
+  w.write('src/cart.js', 'bad\n');
+  const notice = `<task-notification>
+<task-id>task99</task-id>
+<output-file>/tmp/missing-codelapse-output</output-file>
+<status>completed</status>
+<summary>Background command "Run test suite" completed (exit code 0)</summary>
+</task-notification>`;
+  a.tell('UserPromptSubmit', { prompt: notice, prompt_id: 'n2' });
+  assert.equal(w.exists('.snapshots/store/last-check'), false);
+});
+
+check('a background pass saves a snapshot when none existed', (w) => {
+  writeProject(w, ['src/cart.js']);
+  const out = w.path('bg-out.txt');
+  fs.writeFileSync(out, 'Tests: 1 passed, 0 failed\n');
+  const a = new Agent(w, 'claude', 's1');
+  const start = {
+    tool_name: 'Bash',
+    tool_input: { command: 'npm test', run_in_background: true },
+    tool_use_id: 'bg2',
+    tool_response: 'Command running in background with ID: task88\n',
+  };
+  a.tell('PreToolUse', start);
+  a.tell('PostToolUse', start);
+  const notice = `<task-notification>
+<task-id>task88</task-id>
+<output-file>${out}</output-file>
+<status>completed</status>
+<summary>Background command "Run test suite" completed (exit code 0)</summary>
+</task-notification>`;
+  a.tell('UserPromptSubmit', { prompt: notice, prompt_id: 'n3' });
+  const kept = JSON.parse(fs.readFileSync(w.path('.snapshots/store/last-check'), 'utf8'));
+  assert.ok(kept.snapshot);
+  assert.notEqual(kept.snapshot, '');
+});
+
+check('edits during a background test are listed', (w) => {
+  writeProject(w, ['src/cart.js']);
+  assert.equal(runCheck(w).code, 0);
+  const a = new Agent(w, 'claude', 's1');
+  const start = {
+    tool_name: 'Bash',
+    tool_input: { command: 'npm test', run_in_background: true },
+    tool_use_id: 'bg3',
+    tool_response: 'Command running in background with ID: task77\n',
+  };
+  a.tell('PreToolUse', start);
+  a.tell('PostToolUse', start);
+  w.write('src/cart.js', 'bad\n');
+  const out = w.path('bg-fail.txt');
+  fs.writeFileSync(out, 'FAIL src/cart.js\nTests: 0 passed, 1 failed\n');
+  const notice = `<task-notification>
+<task-id>task77</task-id>
+<output-file>${out}</output-file>
+<status>failed</status>
+<summary>Background command "Run test suite" failed with exit code 1</summary>
+</task-notification>`;
+  const heard = a.tell('UserPromptSubmit', { prompt: notice, prompt_id: 'n4' });
+  const note = JSON.parse(heard).hookSpecificOutput.additionalContext;
+  assert.match(note, /while the tests ran/);
+  assert.match(note, /src\/cart\.js/);
+});
+
+check('a merge keeps the short request when whole requests are not saved', (w) => {
+  writeProject(w, ['src/cart.js']);
+  w.config({});
+  w.followAgents();
+  assert.equal(runCheck(w).code, 0);
+  const copy = w.ok('copy', 'add', 'login').path;
+  const at = Object.assign(Object.create(Object.getPrototypeOf(w)), w, { dir: copy });
+  at.followAgents();
+  const agent = new Agent(at, 'claude', 'copy-s');
+  agent.tell('UserPromptSubmit', { prompt: 'Free shipping from $75' });
+  agent.edit('src/cart.js', 'bad\n');
+  agent.tell('Stop', { last_assistant_message: 'done' });
+  at.ok('copy', 'merge');
+  const note = textOf(runCheck(w));
+  assert.match(note, /Free shipping from \$75/);
+  assert.doesNotMatch(note, /Not by an agent/);
+});
+
+check('two requests of one session are not called two sessions', (w) => {
+  writeProject(w, ['src/cart.js', 'src/gift.js']);
+  assert.equal(runCheck(w).code, 0);
+  const a = new Agent(w, 'claude', 's1');
+  a.tell('UserPromptSubmit', { prompt: 'Free shipping from $75' });
+  a.edit('src/cart.js', 'bad\n');
+  a.tell('Stop', { last_assistant_message: 'one' });
+  a.turn = 'turn 2';
+  a.tell('UserPromptSubmit', { prompt: 'Add a gift wrap price' });
+  a.edit('src/gift.js', 'bad\n');
+  a.tell('Stop', { last_assistant_message: 'two' });
+  const note = textOf(runCheck(w));
+  assert.match(note, /2 requests/);
+  assert.doesNotMatch(note, /2 agent sessions/);
+});
+
+check('a missing pass snapshot does not treat Node.js as a project file', (w) => {
+  writeProject(w, ['src/cart.js']);
+  assert.equal(runCheck(w).code, 0);
+  const kept = JSON.parse(fs.readFileSync(w.path('.snapshots/store/last-check'), 'utf8'));
+  kept.snapshot = 'snapshot-gone';
+  fs.writeFileSync(w.path('.snapshots/store/last-check'), JSON.stringify(kept));
+  w.write(
+    'tests.mjs',
+    `console.log('FAIL /tmp/claude/tasks/tests.mjs');
+console.log('Node.js');
+console.log('Tests: 0 passed, 1 failed');
+process.exit(1);
+`,
+  );
+  const note = textOf(runCheck(w));
+  const said = note.slice(note.indexOf('[CodeLapse]'));
+  assert.match(said, /no longer in the store/);
+  assert.doesNotMatch(said, /Node\.js/);
+  assert.doesNotMatch(said, /\/tmp\/claude/);
+});
+
 check('10,000 files: a step stays within 5 ms of the old cost', { timeout: 180_000 }, (w) => {
   for (let i = 0; i < 10_000; i++) {
     w.write(`f/${i}.txt`, 'x\n');

@@ -81,6 +81,25 @@ struct Ran {
     code: i32,
 }
 
+/// On Windows, `npm` is `npm.cmd`. The arguments stay separate, so quoting is kept.
+fn runnable(name: &str) -> String {
+    if !cfg!(windows) || name.contains(['/', '\\', '.']) {
+        return name.to_owned();
+    }
+    let Ok(path) = std::env::var("PATH") else {
+        return name.to_owned();
+    };
+    for dir in std::env::split_paths(&path) {
+        for ext in ["exe", "cmd", "bat", "com"] {
+            let candidate = dir.join(format!("{name}.{ext}"));
+            if candidate.is_file() {
+                return candidate.to_string_lossy().into_owned();
+            }
+        }
+    }
+    name.to_owned()
+}
+
 fn needs_shell(args: &[String]) -> bool {
     args.len() == 1 && repair::follows(&args[0]) || args.len() == 1 && args[0].contains(' ')
 }
@@ -104,7 +123,7 @@ fn run_command(folder: &str, args: &[String]) -> Result<Ran> {
                 .spawn()
         }
     } else {
-        Command::new(&args[0])
+        Command::new(runnable(&args[0]))
             .args(&args[1..])
             .current_dir(folder)
             .stdout(Stdio::piped())

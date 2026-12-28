@@ -20,7 +20,7 @@ use crate::diff::as_text;
 use crate::fs::{self, Mode, Prepared, Sync};
 use crate::secrets::hide;
 use crate::util::{hex, now_ms};
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -199,9 +199,6 @@ pub fn read_notice(prompt: &str) -> Option<Notice> {
         && let Some(at) = text.find("Last output:")
     {
         output = text[at + "Last output:".len()..].trim().to_owned();
-    }
-    if output.is_empty() {
-        output = text.to_owned();
     }
     Some(Notice {
         command,
@@ -437,10 +434,21 @@ pub fn remember(
     )?;
     let snapshot = match saved {
         Some(snapshot) => snapshot.id,
-        None => store
-            .last_full_snapshot()
-            .map(|last| last.id.clone())
-            .unwrap_or_default(),
+        None => match store.last_full_snapshot() {
+            Some(last) => last.id.clone(),
+            None => {
+                save::state(
+                    store,
+                    config,
+                    Details {
+                        description: "Tests passed".into(),
+                        tags: vec!["auto".into()],
+                        ..Details::default()
+                    },
+                )?
+                .id
+            }
+        },
     };
     remember_saved(store, command, output, snapshot)
 }
@@ -471,6 +479,9 @@ pub fn remember_saved(
     } else {
         snapshot
     };
+    if snapshot.is_empty() {
+        bail!("The workspace was not saved, so the pass was not noted");
+    }
     let full = failed.is_empty() && !output_failed(output);
     let pass = LastPass {
         snapshot,
@@ -548,7 +559,7 @@ pub fn note(store: &mut Store, config: &Config, seen: &Seen) -> Result<Option<St
         return Ok(Some(outside(&pass)));
     }
     Ok(Some(build(
-        store, &before, &now, &pass, seen, &changed, &named,
+        store, config, &before, &now, &pass, seen, &changed, &named,
     )?))
 }
 
@@ -606,6 +617,7 @@ fn outside(pass: &LastPass) -> String {
 
 fn build(
     store: &Store,
+    config: &Config,
     before: &Snapshot,
     now: &Snapshot,
     pass: &LastPass,
@@ -613,12 +625,24 @@ fn build(
     changed: &[String],
     named: &[String],
 ) -> Result<String> {
-    let groups = group(store, before, now, changed, seen.session)?;
-    let n = groups.len();
-    let sessions = if n == 1 {
+    let groups = group(store, config, before, now, changed, seen.session)?;
+    let sessions_n = {
+        let mut names: BTreeSet<&str> = BTreeSet::new();
+        for group in &groups {
+            if !group.session.is_empty() {
+                names.insert(&group.session);
+            }
+        }
+        names.len()
+    };
+    let sessions = if sessions_n <= 1 && groups.iter().filter(|g| !g.session.is_empty()).count() > 1
+    {
+        let n = groups.iter().filter(|g| !g.session.is_empty()).count();
+        format!("{n} requests")
+    } else if sessions_n <= 1 {
         "one agent session".to_owned()
     } else {
-        format!("{n} agent sessions")
+        format!("{sessions_n} agent sessions")
     };
     let mut text = format!(
         "[CodeLapse] These tests passed at {} and fail now.\n\
@@ -684,6 +708,7 @@ fn build(
 struct Group {
     title: String,
     request: String,
+    session: String,
     at_work: bool,
     files: Vec<String>,
     newest: i64,
@@ -691,6 +716,7 @@ struct Group {
 
 fn group(
     store: &Store,
+    config: &Config,
     before: &Snapshot,
     now: &Snapshot,
     changed: &[String],
@@ -708,7 +734,7 @@ fn group(
         let asked = 0..text.lines().count();
         let parts = why::explain(store, path, &text, asked).unwrap_or_default();
         for part in parts {
-            let Some(who) = writer(store, &part.origin) else {
+            let Some(who) = writer(store, config, path, &part.origin) else {
                 continue;
             };
             claimed.insert(path.clone());
@@ -732,6 +758,7 @@ fn group(
                 Group {
                     title: format!("{name}, {when}."),
                     request: who.request,
+                    session: who.session,
                     at_work,
                     files: Vec::new(),
                     newest: who.at,
@@ -754,6 +781,7 @@ fn group(
         groups.push(Group {
             title: "Not by an agent.".into(),
             request: String::new(),
+            session: String::new(),
             at_work: false,
             files: others,
             newest: now.timestamp,
@@ -770,7 +798,7 @@ struct Writer {
     at: i64,
 }
 
-fn writer(store: &Store, origin: &Origin) -> Option<Writer> {
+fn writer(store: &Store, config: &Config, path: &str, origin: &Origin) -> Option<Writer> {
     match origin {
         Origin::Gone(request, _) => {
             let request = requests::load(store, request)?;
@@ -786,7 +814,7 @@ fn writer(store: &Store, origin: &Origin) -> Option<Writer> {
             let snapshot = store.snapshot(id)?;
             let step = snapshot.step.as_ref()?;
             if step.agent == COPY {
-                return requests::all(store).into_iter().find_map(|request| {
+                if let Some(found) = requests::all(store).into_iter().find_map(|request| {
                     request
                         .gone
                         .iter()
@@ -798,7 +826,12 @@ fn writer(store: &Store, origin: &Origin) -> Option<Writer> {
                             request_id: request.id,
                             at: request.timestamp,
                         })
-                });
+                }) {
+                    return Some(found);
+                }
+                // With the default settings the whole request is not saved. The
+                // short form of the last request of each session still is, in the copy.
+                return from_copy(store, config, path);
             }
             let request_id = requests::id_of(step).unwrap_or_default();
             let request = requests::load(store, &request_id)
@@ -820,6 +853,111 @@ fn writer(store: &Store, origin: &Origin) -> Option<Writer> {
         }
         _ => None,
     }
+}
+
+/// The last request of a copy, in short, for a file that a merge brought.
+fn from_copy(store: &Store, config: &Config, path: &str) -> Option<Writer> {
+    let data = fs::read(&store.path("copies")).ok()?;
+    let list: serde_json::Value = serde_json::from_slice(&data).ok()?;
+    let copies = list.get("copies")?.as_array()?;
+    for copy in copies {
+        let folder = copy.get("path")?.as_str()?;
+        let Ok(copy_store) = Store::open(folder, config, super::Access::Read) else {
+            continue;
+        };
+        for (snapshot, step) in of_agents(&copy_store) {
+            let after = copy_store.flatten(&step.after).ok()?;
+            let before = copy_store.flatten(&step.before).ok()?;
+            if !after.contains_key(path) && !before.contains_key(path) {
+                continue;
+            }
+            let turn = steps::session_turns(&copy_store)
+                .into_iter()
+                .find(|turn| turn.session == step.session);
+            let request = requests::id_of(step)
+                .and_then(|id| requests::load(&copy_store, &id))
+                .map(|had| had.request)
+                .or_else(|| turn.map(|turn| turn.request))
+                .unwrap_or_default();
+            return Some(Writer {
+                agent: step.agent.clone(),
+                session: step.session.clone(),
+                request,
+                request_id: String::new(),
+                at: snapshot.timestamp,
+            });
+        }
+    }
+    None
+}
+
+/// A background test that has started and not yet reported.
+#[derive(Serialize, Deserialize, Clone, Default)]
+#[serde(default, rename_all = "camelCase")]
+struct Background {
+    session: String,
+    fingerprint: String,
+    follows: bool,
+    snapshot: String,
+    task: String,
+}
+
+fn background_path(store: &Store) -> String {
+    store.path("background")
+}
+
+/// Remembers a background test: a fingerprint of the command, whether something
+/// followed it, and the snapshot at the start. The command itself is not kept.
+pub fn note_background(
+    store: &mut Store,
+    config: &Config,
+    session: &str,
+    command: &str,
+    output: &str,
+) -> Result<()> {
+    let snapshot = state_id(store, config, "Before the background tests")?;
+    let task = output
+        .split("ID:")
+        .nth(1)
+        .map(|rest| {
+            rest.trim()
+                .split(|c: char| !c.is_ascii_alphanumeric())
+                .next()
+                .unwrap_or("")
+                .to_owned()
+        })
+        .unwrap_or_default();
+    let noted = Background {
+        session: session.to_owned(),
+        fingerprint: fingerprint(command),
+        follows: follows(command),
+        snapshot,
+        task,
+    };
+    let data = serde_json::to_vec(&noted)?;
+    let path = background_path(store);
+    Prepared::write(&path, &data, &store.tmp_dir(), Mode::File, Sync::None)
+        .and_then(Prepared::put_in_place)
+        .with_context(|| format!("Cannot write {path}"))
+}
+
+fn load_background(store: &Store) -> Option<Background> {
+    let path = background_path(store);
+    let is_file = fs::lstat(&path).is_ok_and(|stat| stat.is_file());
+    let data = is_file.then(|| fs::read(&path).ok())??;
+    serde_json::from_slice(&data).ok()
+}
+
+/// The background test this notice belongs to, if it is the one that started.
+pub fn background_of(store: &Store, session: &str, notice: &str) -> Option<(bool, String)> {
+    let noted = load_background(store)?;
+    if noted.session != session {
+        return None;
+    }
+    if !noted.task.is_empty() && !notice.contains(&noted.task) {
+        return None;
+    }
+    Some((noted.follows, noted.snapshot))
 }
 
 fn title_of(agent: &str) -> &'static str {
@@ -898,15 +1036,13 @@ fn files_in(output: &str) -> Vec<String> {
     for word in output.split(|c: char| c.is_whitespace() || "()[]{}<>\"'`,".contains(c)) {
         let word = word.trim_matches(|c: char| ":.".contains(c));
         let path = word.split(':').next().unwrap_or(word);
-        if path.contains('/')
-            || path.contains('\\')
-            || path.ends_with(".js")
-            || path.ends_with(".ts")
-        {
-            let path = path.replace('\\', "/");
-            if !found.contains(&path) {
-                found.push(path);
-            }
+        let path = path.replace('\\', "/");
+        // Absolute paths and names such as Node.js are not files of this project.
+        if crate::path::is_full(&path) || !path.contains('/') {
+            continue;
+        }
+        if !found.contains(&path) {
+            found.push(path);
         }
     }
     found
@@ -1036,7 +1172,7 @@ pub fn after_run(
         Outcome::Unclear => Ok(None),
         Outcome::Pass => {
             if seen.during.is_empty() && !output_failed(output) {
-                remember_saved(store, command, output, String::new())?;
+                note_pass(store, config, command, output)?;
             }
             Ok(None)
         }
@@ -1044,11 +1180,21 @@ pub fn after_run(
             let text = note(store, config, seen)?;
             let keep_pass = load(store).is_some_and(|pass| pass.full);
             if !keep_pass && !named_tests(output).is_empty() {
-                remember_saved(store, command, output, String::new())?;
+                note_pass(store, config, command, output)?;
             }
             Ok(text)
         }
     }
+}
+
+/// A step has usually just saved. Only when nothing is saved yet is the workspace read again.
+fn note_pass(store: &mut Store, config: &Config, command: &str, output: &str) -> Result<()> {
+    if store.last_full_snapshot().is_some() {
+        remember_saved(store, command, output, String::new())?;
+    } else {
+        remember(store, config, command, output)?;
+    }
+    Ok(())
 }
 
 /// Saves the workspace as it is now, so a later compare can see edits during a run.

@@ -243,34 +243,51 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
                 let notice = repair::read_notice(request);
                 let repair = if is_told {
                     notice.and_then(|notice| {
-                        let looks_like_test = repair::is_test(&notice.command)
+                        let started = repair::background_of(&store, session, request);
+                        let looks_like_test = started.is_some()
+                            || repair::is_test(&notice.command)
                             || notice.command.to_lowercase().contains("test")
                             || repair::output_failed(&notice.output)
                             || !repair::named_tests(&notice.output).is_empty();
                         if !looks_like_test {
                             return None;
                         }
-                        let command = if repair::is_test(&notice.command) {
-                            notice.command.clone()
+                        // The notice quotes the description, not the command. The
+                        // start of the background run knows whether something followed it.
+                        let follows = started.as_ref().is_some_and(|(follows, _)| *follows);
+                        let command = if follows {
+                            "npm test | cat"
+                        } else if repair::is_test(&notice.command) {
+                            notice.command.as_str()
                         } else {
-                            "npm test".into()
+                            "npm test"
                         };
+                        let output_missing = notice.output.trim().is_empty()
+                            || notice.output.contains("<task-notification");
                         let failed = notice.failed.unwrap_or(false);
-                        let outcome = repair::judge(
-                            &command,
-                            &notice.output,
-                            failed,
-                            notice.failed.map(|f| if f { 1 } else { 0 }),
-                        );
+                        let outcome = if output_missing && !failed {
+                            // Exit code 0 with no output is not a pass.
+                            repair::Outcome::Unclear
+                        } else if output_missing && failed {
+                            repair::Outcome::Fail
+                        } else {
+                            repair::judge(command, &notice.output, failed, None)
+                        };
+                        let during = started
+                            .as_ref()
+                            .and_then(|(_, snapshot)| {
+                                repair::changed_since(&mut store, &config, snapshot).ok()
+                            })
+                            .unwrap_or_default();
                         let seen = Seen {
                             output: &notice.output,
                             session,
-                            during: &[],
+                            during: &during,
                         };
                         repair::after_run(
                             &mut store,
                             &config,
-                            &command,
+                            command,
                             &notice.output,
                             outcome,
                             &seen,
@@ -322,16 +339,28 @@ fn repair_after_tool(
     let background = said["tool_input"]["run_in_background"] == true
         || said["tool_input"]["runInBackground"] == true;
     if repair::is_background_start(background, &output) {
+        repair::note_background(store, config, session, command, &output)?;
         return Ok(None);
     }
     let failed = event == "posttoolusefailure";
     // Copilot can report PostToolUse with resultType success after a nonzero
-    // exit. Codex does not say whether the command failed. The output decides
-    // whenever it shows a result; a failure event still counts as a failure.
+    // exit. Codex does not say whether the command failed. Claude Code's
+    // PostToolUse is a success: a direct test command with no failure in the
+    // output is a pass, even without a result line.
     let outcome = if failed && !repair::follows(command) {
         repair::Outcome::Fail
     } else {
         repair::judge(command, &output, failed, None)
+    };
+    let outcome = if agent.name == "claude"
+        && event == "posttooluse"
+        && !repair::follows(command)
+        && !repair::output_failed(&output)
+        && outcome == repair::Outcome::Unclear
+    {
+        repair::Outcome::Pass
+    } else {
+        outcome
     };
     let seen = Seen {
         output: &output,
