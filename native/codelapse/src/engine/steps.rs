@@ -33,7 +33,7 @@ const RUNNING: &str = "agents";
 /// A step that never ended, because the agent was closed, is forgotten.
 const LONGEST: i64 = 24 * 60 * 60 * 1000;
 /// Both let the limits delete these before what somebody saved on purpose.
-const TAGS: [&str; 2] = ["auto", "agent"];
+pub const TAGS: [&str; 2] = ["auto", "agent"];
 /// How the keys start of steps that the agent's program gave no ID.
 pub const NO_ID: &str = "#";
 
@@ -626,13 +626,19 @@ impl Sessions {
     }
 
     /// What a session does now that did its last known step then. A command can take long,
-    /// but an edit that did not end for minutes was cut off.
+    /// but an edit that did not end for minutes was cut off. No hook tells that an agent
+    /// was closed or crashed, so a command counts only for a while too: Claude Code stops
+    /// one after 10 minutes, unless the user allows more.
     pub fn state(&self, session: &str, last_step: i64) -> Activity {
         const IDLE: i64 = 10 * 60 * 1000;
+        const LONGEST_COMMAND: i64 = 30 * 60 * 1000;
         let is_new = |at: i64| now_ms() - at < IDLE;
         let steps = self.0.steps.iter();
         let mut steps = steps.filter(|step| step.work.session == session);
-        if steps.any(|step| step.work.files.is_none() || is_new(step.at)) {
+        let is_command = |step: &Started| step.work.files.is_none();
+        if steps
+            .any(|step| is_new(step.at) || is_command(step) && now_ms() - step.at < LONGEST_COMMAND)
+        {
             return Activity::AtWork;
         }
         let turn = self.0.turns.iter().find(|turn| turn.session == session);

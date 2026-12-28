@@ -117,7 +117,9 @@ pub struct Who {
 #[derive(Debug)]
 pub struct News {
     pub path: String,
-    /// The version that the agent knows, or the one before the others came.
+    /// The version that the agent knows, or the one before the others came. Unread if no
+    /// snapshot has it, such as for a file that the user has just made. Then it is only
+    /// known that the file is another one now.
     pub before: Content,
     /// As it is now.
     pub now: Content,
@@ -585,10 +587,6 @@ impl<'a> Here<'a> {
                 }
             }
         };
-        // Such as a file that is ignored. Nobody can tell what is new in it.
-        if entries.is_empty() && (before == Content::Unread || now.content == Content::Unread) {
-            return None;
-        }
         let mut who: Vec<Who> = Vec::new();
         entries.sort_by_key(|one| -one.file.last);
         for one in &entries {

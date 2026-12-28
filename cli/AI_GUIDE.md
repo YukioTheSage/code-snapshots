@@ -162,8 +162,9 @@ If `codelapse agent setup` was run, a note that begins with
 1. Build on their lines, also if something there is not ready yet. Do not take them back.
 2. If your edit was held, look at the file as it is now, and make an edit that keeps both works.
    Make the same edit again only if it is still right.
-3. If a command was held, name only your own files: `git add <file>`, `git restore <file>`. If
-   another agent changed the same file, take back your own steps with `codelapse agent undo <id>`,
+3. If a command was held, name only your own files, such as `git restore <file>`. Commit with
+   `git add <file>` and then `git commit -m <message> -- <file>`: a plain `git commit` also takes what
+   others have staged. If another agent changed the same file, take back your own steps with `codelapse agent undo <id>`,
    which keeps the rest.
 4. If the note says that your step took out what others did, put it back, or undo your step
    with the command in the note.

@@ -12,8 +12,10 @@ use crate::path::{from_system, is_full, join, parent};
 pub enum Kind {
     /// It takes back what is in no commit.
     Discards,
-    /// It puts everything in a commit.
+    /// It stages everything, or puts it in a commit.
     Commits,
+    /// It commits what is staged, by whomever: all in a folder share one index.
+    Staged,
     /// It moves the whole folder to another branch.
     Switches,
     /// It deletes or replaces files, whatever is in them.
@@ -225,16 +227,136 @@ fn of_git(ran: &Ran) -> Option<Sweep> {
         "add" | "stage" => {
             let is_trial = has_short(before, 'n') || has(&["--dry-run"]);
             let named = if after.is_empty() { &plain[..] } else { after };
-            let is_all = has(&["-A", "--all", "-u", "--update"]) && named.is_empty();
-            let added = sweep("add", Kind::Commits, (!is_all).then_some(named))?;
-            // Whoever names files knows what is in them.
-            (!is_trial && added.places.is_none()).then_some(added)
+            if is_trial {
+                return None;
+            }
+            if named.is_empty() {
+                let is_all = has(&["-A", "--all", "-u", "--update"]);
+                return is_all.then(|| sweep("add", Kind::Commits, None)).flatten();
+            }
+            // Whoever names files knows what is in them, but not all that is in a folder.
+            let is_wide = |word: &&String| {
+                let place = places(std::slice::from_ref(*word), &folder).remove(0);
+                place == folder
+                    || word.contains('*')
+                    || fs::stat(&place).is_ok_and(|stat| stat.is_dir())
+            };
+            let wide: Vec<String> = named.iter().filter(is_wide).cloned().collect();
+            (!wide.is_empty())
+                .then(|| sweep("add", Kind::Commits, Some(&wide)))
+                .flatten()
         }
-        "commit" if has_short(before, 'a') || has(&["--all"]) => {
-            // "--amend" is no "-a", and "-m" can stand before it.
-            sweep("commit -a", Kind::Commits, None)
+        "commit" => match Commit::read(rest) {
+            commit if commit.is_trial => None,
+            commit if commit.is_all => sweep("commit -a", Kind::Commits, None),
+            // It takes these files and nothing else that is staged.
+            commit if commit.has_files && !commit.is_added => None,
+            _ => sweep("commit", Kind::Staged, None),
+        },
+        "rm" if !has(&["--cached", "--dry-run", "-n"]) => {
+            let named = if after.is_empty() { &plain[..] } else { after };
+            (!named.is_empty())
+                .then(|| sweep("rm", Kind::Replaces, Some(named)))
+                .flatten()
+        }
+        "mv" if !has(&["--dry-run", "-n"]) => sweep("mv", Kind::Replaces, Some(&plain)),
+        // These two write files whatever is in them.
+        "checkout-index" => {
+            let is_forced = has_short(before, 'f') || has(&["--force"]);
+            let is_elsewhere = before.iter().any(|word| word.starts_with("--prefix"));
+            let is_all = has_short(before, 'a') || has(&["--all"]);
+            let named = if after.is_empty() { &plain[..] } else { after };
+            (is_forced && !is_elsewhere && (is_all || !named.is_empty()))
+                .then(|| sweep(verb, Kind::Discards, (!is_all).then_some(named)))
+                .flatten()
+        }
+        "read-tree" if has(&["--reset"]) && has_short(before, 'u') => {
+            sweep("read-tree --reset", Kind::Discards, None)
+        }
+        // Without this option, these stop if a file has changes that they would lose.
+        "rebase" | "pull" | "merge" if has(&["--autostash"]) => {
+            sweep(&format!("{verb} --autostash"), Kind::Discards, None)
+        }
+        "bisect" if has(&["start", "good", "bad", "old", "new", "skip", "reset", "run"]) => {
+            sweep(verb, Kind::Switches, None)
         }
         _ => None,
+    }
+}
+
+/// What `git commit` takes.
+#[derive(Default)]
+struct Commit {
+    is_all: bool,
+    /// It names files.
+    has_files: bool,
+    /// They come on top of what is staged.
+    is_added: bool,
+    is_trial: bool,
+}
+
+impl Commit {
+    /// The words after "commit". A message can look like an option, as in -m"add a".
+    fn read(words: &[String]) -> Commit {
+        const VALUED: [&str; 11] = [
+            "--message",
+            "--file",
+            "--reuse-message",
+            "--reedit-message",
+            "--template",
+            "--author",
+            "--date",
+            "--fixup",
+            "--squash",
+            "--cleanup",
+            "--trailer",
+        ];
+        let mut commit = Commit::default();
+        let mut words = words.iter();
+        while let Some(word) = words.next() {
+            if word == "--" {
+                commit.has_files |= words.next().is_some();
+                break;
+            }
+            if word.starts_with("--") {
+                match &word[..] {
+                    "--all" => commit.is_all = true,
+                    "--include" => commit.is_added = true,
+                    "--dry-run" => commit.is_trial = true,
+                    // The value is the next word, if there is no "=".
+                    name if VALUED.contains(&name) => _ = words.next(),
+                    name if name.starts_with("--pathspec-from-file") => {
+                        commit.has_files = true;
+                        if !name.contains('=') {
+                            words.next();
+                        }
+                    }
+                    _ => {}
+                }
+                continue;
+            }
+            if !is_option(word) {
+                commit.has_files = true;
+                continue;
+            }
+            for (at, letter) in word.char_indices().skip(1) {
+                match letter {
+                    'a' => commit.is_all = true,
+                    'i' => commit.is_added = true,
+                    // The rest of the word is the value, or else the next word.
+                    'm' | 'F' | 'C' | 'c' | 't' => {
+                        if at + 1 == word.len() {
+                            words.next();
+                        }
+                        break;
+                    }
+                    // Their value can only be in the same word.
+                    'S' | 'u' => break,
+                    _ => {}
+                }
+            }
+        }
+        commit
     }
 }
 
@@ -294,6 +416,35 @@ mod tests {
             ("git add -A", all("git add", Commits)),
             ("git add .", all("git add", Commits)),
             ("git commit -am 'x'", all("git commit -a", Commits)),
+            ("git commit -m x -a", all("git commit -a", Commits)),
+            ("git commit -m 'git stash'", all("git commit", Staged)),
+            ("git commit -m\"add a\"", all("git commit", Staged)),
+            ("git commit --amend --no-edit", all("git commit", Staged)),
+            ("git commit -F msg.txt", all("git commit", Staged)),
+            ("git commit -m x -i a", all("git commit", Staged)),
+            (
+                "git commit -Skey --author 'A <a@b>'",
+                all("git commit", Staged),
+            ),
+            ("git rm -r src", some("git rm", Replaces, &["/src"])),
+            ("git mv a b", some("git mv", Replaces, &["/a", "/b"])),
+            (
+                "git checkout-index -af",
+                all("git checkout-index", Discards),
+            ),
+            (
+                "git checkout-index -f a",
+                some("git checkout-index", Discards, &["/a"]),
+            ),
+            (
+                "git read-tree -u --reset HEAD",
+                all("git read-tree --reset", Discards),
+            ),
+            (
+                "git rebase --autostash main",
+                all("git rebase --autostash", Discards),
+            ),
+            ("git bisect start", all("git bisect", Switches)),
             ("bash -c 'git stash'", all("git stash", Discards)),
             ("sudo rm -rf src/old", some("rm", Replaces, &["/src/old"])),
             ("rm src/*.js", some("rm", Replaces, &["/src"])),
@@ -321,8 +472,16 @@ mod tests {
             "git restore --staged .",
             "git clean -n",
             "git add src/a.js",
-            "git commit -m 'git stash'",
-            "git commit --amend --no-edit",
+            "git commit -m 'git stash' -- a",
+            "git commit -qam x --dry-run",
+            "git commit -o a -m x",
+            "git commit a",
+            "git rm --cached a",
+            "git checkout-index -a",
+            "git checkout-index -af --prefix=/tmp/",
+            "git read-tree HEAD",
+            "git rebase main",
+            "git bisect log",
             "git log > /dev/null 2>&1 | head",
             "echo 'rm a'",
             "echo x >> a",

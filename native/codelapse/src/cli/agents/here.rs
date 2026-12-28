@@ -16,7 +16,8 @@ use crate::engine::copies::others::{Content, Theirs};
 use crate::engine::peers::seen::How;
 use crate::engine::peers::{GONE, Here, Me, News, Now, Who, hash_of};
 use crate::engine::repair::command::commands_in;
-use crate::engine::{Access, Config, Snapshot, Store};
+use crate::engine::save::{self, Details};
+use crate::engine::{Access, Config, Snapshot, Store, steps};
 use crate::fs;
 use crate::git::{STATUS_ARGS, Status, git, prefix};
 use crate::path::{inside, is_under, join};
@@ -86,7 +87,7 @@ impl<'a> Folder<'a> {
     // ---- Before a step ----
 
     /// Why an edit is held, if it is.
-    pub fn hold(&mut self, store: &Store, edits: &[Edited]) -> Result<Option<String>> {
+    pub fn hold(&mut self, store: &mut Store, edits: &[Edited]) -> Result<Option<String>> {
         for edit in edits {
             let now = Now::read(self.listener.workspace, &edit.path);
             if self.here.can_be_news(&edit.path, &now, false) {
@@ -113,7 +114,7 @@ impl<'a> Folder<'a> {
         self.finish(text)
     }
 
-    fn hold_lines(&mut self, store: &Store, edit: &Edited, now: &Now) {
+    fn hold_lines(&mut self, store: &mut Store, edit: &Edited, now: &Now) {
         let path = &edit.path;
         let is_often = self.here.seen.times_held(path) >= MOST_HELD;
         let Some(news) = self.here.news(store, path, now, false) else {
@@ -124,6 +125,13 @@ impl<'a> Folder<'a> {
         } else {
             "another agent"
         };
+        // Such as a log. Nobody can tell what is in it, and nobody has to.
+        let is_unclear = news.who.is_empty() && news.before == Content::Unread;
+        // An edit that names the text it replaces takes away nothing else.
+        let is_whole = edit.expected.is_empty() || edit.after.is_none();
+        if is_unclear && !(is_whole && self.is_saved(store, path, now)) {
+            return;
+        }
         let why = match &edit.after {
             None if now.hash == GONE => "the file is not there any more".to_owned(),
             None => format!("{by} changed the text that it replaces"),
@@ -159,6 +167,27 @@ impl<'a> Folder<'a> {
             "{path} is as it was: your edit was not made yet, because {why}{since}.\n{shown}"
         ));
         self.here.seen.set(path, &now.hash, How::Held);
+    }
+
+    /// Whether snapshots hold a file, so that it is not an ignored one. What is new is saved
+    /// for that, which the step would do next anyway.
+    fn is_saved(&self, store: &mut Store, path: &str, now: &Now) -> bool {
+        let details = Details {
+            description: "Before an edit that was held".into(),
+            tags: steps::TAGS.map(str::to_owned).to_vec(),
+            ..Details::default()
+        };
+        if save::create_if_changed(store, self.listener.config, details).is_err() {
+            return false;
+        }
+        if now.hash != GONE {
+            let last = store.last_full_snapshot();
+            return last.is_some_and(|last| store.find_file(&last.root, path).is_some());
+        }
+        // It is gone, so an older one has to have it.
+        const MOST: usize = 50;
+        let mut newest_first = store.snapshots().iter().rev().take(MOST);
+        newest_first.any(|one| store.find_file(&one.root, path).is_some())
     }
 
     /// An edit that begins to use what another agent has renamed, removed or defined in
@@ -251,9 +280,9 @@ impl<'a> Folder<'a> {
                 });
             }
         }
-        if matches!(sweep.kind, Kind::Discards | Kind::Commits) {
+        if matches!(sweep.kind, Kind::Discards | Kind::Commits | Kind::Staged) {
             let all: BTreeSet<&String> = others.iter().flat_map(|(_, files)| files).collect();
-            let open = not_committed(workspace, &all);
+            let open = not_committed(workspace, &all, sweep.kind == Kind::Staged);
             for (_, files) in &mut others {
                 files.retain(|path| open.contains(path));
             }
@@ -266,8 +295,12 @@ impl<'a> Folder<'a> {
             let who = [&who.session[..], &who.worker, &who.turn];
             who.into_iter().chain(files.iter().map(String::as_str))
         });
-        // Agents change more files all the time, so only a branch goes by who is there.
-        let mut about: Vec<&str> = vec!["sweep", &sweep.name];
+        // Whoever insisted to stage all of it is not asked again for the commit.
+        let what = match sweep.kind {
+            Kind::Commits | Kind::Staged => "commit",
+            _ => &sweep.name,
+        };
+        let mut about: Vec<&str> = vec!["sweep", what];
         about.extend(names);
         if others.is_empty() || !self.is_new(&about) {
             return None;
@@ -279,6 +312,7 @@ impl<'a> Folder<'a> {
                 Kind::Discards => "it would also take back what others changed and did not commit:",
                 Kind::Replaces => "it would delete or replace what others are working on:",
                 Kind::Commits => "it would also commit what others have not finished:",
+                Kind::Staged => "it would also commit what others have staged and not finished:",
                 Kind::Switches =>
                     "the folder has one branch for everybody, and others are at work in it:",
             }
@@ -308,7 +342,7 @@ impl<'a> Folder<'a> {
                 shared.map_or("", |path| path)
             ),
             Kind::Discards => "Name only your own files, such as `git restore <file>` or `git stash push -- <file>`.".into(),
-            Kind::Commits => "Name only your own files, such as `git add <file>` and then `git commit`.".into(),
+            Kind::Commits | Kind::Staged => "All share one list of staged files. To commit only your own, whatever else is staged: `git add <file>`, then `git commit -m <message> -- <file>`.".into(),
             Kind::Replaces => "Look at the files first. If your task needs this, keep what the others did.".into(),
             Kind::Switches => "What they do next would land on that branch too. Stay on this one if your task allows it. For a branch of your own, `codelapse copy add <name>` or `git worktree add` gives you a folder of your own.".into(),
         });
@@ -434,7 +468,7 @@ impl<'a> Folder<'a> {
         }
         if has_lost {
             self.parts.push(format!(
-                "Put back what is not yours to change. To take back all of your last step: codelapse agent undo {}",
+                "Put back what was not yours to change. To take back all of your last step: codelapse agent undo {}",
                 saved.id
             ));
         }
@@ -447,6 +481,14 @@ impl<'a> Folder<'a> {
         let expected = edits.first().map_or("", |edit| &edit.expected);
         let is_there =
             standing(&theirs_of(news), after) == Standing::Same || is_known(news, after, expected);
+        if news.who.is_empty() && news.before == Content::Unread && expected.is_empty() {
+            self.parts.push(format!(
+                "{} was changed after you last saw it, and no agent did it. It was probably the user. No snapshot has the version that you saw, so look whether your step kept what was new.",
+                news.path
+            ));
+            self.shown += 1;
+            return true;
+        }
         if is_there && news.who.is_empty() {
             return false;
         }
@@ -795,8 +837,12 @@ fn capital(text: &str) -> String {
     first.chain(chars).collect()
 }
 
-/// Which of these files have something that is in no commit.
-fn not_committed(workspace: &str, files: &BTreeSet<&String>) -> BTreeSet<String> {
+/// Which of these files have something that is in no commit, or is staged for the next one.
+fn not_committed(
+    workspace: &str,
+    files: &BTreeSet<&String>,
+    only_staged: bool,
+) -> BTreeSet<String> {
     if files.is_empty() {
         return BTreeSet::new();
     }
@@ -809,6 +855,7 @@ fn not_committed(workspace: &str, files: &BTreeSet<&String>) -> BTreeSet<String>
         return BTreeSet::new();
     };
     let changes = Status::parse(&answer).changes.into_iter();
+    let changes = changes.filter(|change| !only_staged || change.staged);
     let paths = changes.flat_map(|change| [Some(change.path), change.from]);
     let paths = paths.flatten().filter_map(|path| {
         let path = path.strip_prefix(prefix.trim_end_matches('/'))?;

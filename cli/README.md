@@ -136,8 +136,9 @@ matters to it. Nothing is locked, so an agent that crashed or thinks for long st
   removed. The answer shows what is new. If the agent makes the same edit again, it goes through.
 - **A command is held once** if it would take the work of others with it: `git stash`,
   `git reset --hard`, `git checkout -- <file>`, `git restore`, `git clean`, `git add -A`,
-  `git commit -a`, a change of the branch, or deleting and replacing files. If you ran it
-  yourself, nothing stops you.
+  `git commit -a`, a change of the branch, or deleting and replacing files. So is a plain
+  `git commit` while files are staged that another agent is working on, as a folder has one list of
+  staged files for everybody. If you run a command yourself, nothing stops you.
 - **After any other command** that took out what others did, such as a script with old text, the
   agent hears which lines are gone, and how to take back its step.
 
@@ -146,9 +147,12 @@ Good to know:
 - Only what is new to an agent is told, and once. Its own changes, and what it has read since, are not.
 - If two edits of one file begin at the same moment, the second one waits up to 0.6 seconds for
   the first. If one still writes over the other, the agent whose edit is lost hears it.
-- What you change in the editor counts too: an agent that would write over it is held.
-- An agent counts as at work until it gives its answer, or does nothing for 10 minutes. What it
-  did is remembered for two days.
+- What you change in the editor counts too: an agent that would write a whole file over it is
+  held. If no snapshot has the version that the agent had read, it hears that the file changed, but not
+  which lines.
+- An agent counts as at work until it gives its answer, or does nothing for 10 minutes. If a
+  command of it has not ended, it is 30 minutes, as nobody tells a long build from an agent that was
+  closed. What it did is remembered for two days.
 - Helpers of Claude Code are told apart. Codex does not say which of its helpers runs a tool, so
   they count as one agent.
 - It works in Claude Code, Codex and GitHub Copilot CLI. An agent in Cursor hears nothing, but

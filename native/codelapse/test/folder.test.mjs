@@ -347,6 +347,54 @@ check('what somebody changes without an agent is not written over', (w, agent) =
   assert.deepEqual(a.edit('a.txt', 'line 10\n', 'ten\n'), nothing);
 });
 
+check('what the user changed is kept also if no snapshot has the version that was read', (w, agent) => {
+  // In the first step of a session.
+  w.write('u.txt', 'mine 1\nmine 2\nmine 3\n');
+  const a = agent('a');
+  a.read('u.txt');
+  w.write('u.txt', 'mine 1\nby hand\nmine 3\n');
+  const { held } = a.create('u.txt', 'mine 1\nmine 2\nthree\n');
+  assert.match(held, /it would replace what somebody wrote there since you last saw the file/);
+  assert.match(held, /u\.txt was changed, and no agent did it/);
+  assert.equal(w.read('u.txt'), 'mine 1\nby hand\nmine 3\n');
+  think(w);
+  assert.equal(a.create('u.txt', 'mine 1\nby hand\nthree\n').held, undefined);
+  // One that is gone again, and that a snapshot had before.
+  w.write('v.txt', 'v 1\n');
+  a.edit('b.txt', 'line 1\n', 'one\n');
+  w.write('v.txt', 'v 1\nv 2\n');
+  a.read('v.txt');
+  w.remove('v.txt');
+  assert.match(a.create('v.txt', 'v 1\nv two\n').held, /v\.txt was deleted/);
+  // A script is told of it afterwards.
+  w.write('x.txt', 'x 1\nx 2\nx 3\n');
+  a.read('x.txt');
+  w.write('x.txt', 'x 1\nby hand\nx 3\n');
+  const { note } = a.run('node build.js', () => w.write('x.txt', 'x 1\nx 2\nx three\n'));
+  assert.match(note, /x\.txt was changed after you last saw it, and no agent did it/);
+  assert.match(note, /codelapse agent undo snapshot-/);
+  // An edit that names its text cannot take away more than that.
+  w.write('y.txt', 'y 1\ny 2\ny 3\n');
+  a.read('y.txt');
+  w.write('y.txt', 'y 1\nby hand\ny 3\n');
+  assert.equal(a.edit('y.txt', 'y 3\n', 'y three\n').held, undefined);
+});
+
+check('ignored files and formatters hold nobody, also without a snapshot', (w, agent) => {
+  w.write('.gitignore', 'log.txt\nout/\n');
+  const a = agent('a');
+  for (const file of ['log.txt', 'out/deep/x.txt']) {
+    w.write(file, 'one\n');
+    a.read(file);
+    w.write(file, 'two\n');
+    assert.deepEqual(a.create(file, 'three\n'), nothing, file);
+  }
+  // It runs right after the edit, before any other step.
+  a.create('f.js', 'const a = 1\n');
+  w.write('f.js', 'const a = 1;\n');
+  assert.deepEqual(a.create('f.js', 'const b = 1\n'), nothing);
+});
+
 check('a step that was taken back is told as that', (w, agent) => {
   const [a, b] = [agent('a'), agent('b')];
   b.edit('a.txt', 'line 5\n', 'five\n');
@@ -385,6 +433,21 @@ check('an agent that crashed stops nobody and is not at work for long', (w, agen
   wait(w, 11 * 60_000);
   assert.deepEqual(agent('c').read('a.txt'), nothing);
   assert.equal(agent('d').ask('Hello')?.includes('Crash') ?? false, false);
+});
+
+check('a command that never ends keeps an agent at work only for a while', (w, agent) => {
+  repository(w);
+  const b = agent('b');
+  b.asked('Long build').edit('a.txt', 'line 5\n', 'five\n');
+  b.tell('PreToolUse', { tool_name: 'Bash', tool_use_id: 'lost', tool_input: { command: 'make' } });
+  // A long build is no crash.
+  wait(w, 25 * 60_000);
+  assert.match(agent('a').ask('Hello'), /Long build/);
+  assert.match(agent('a').run('git stash').held, /a\.txt: another agent/);
+  wait(w, 10 * 60_000);
+  assert.equal(agent('c').ask('Hello'), undefined);
+  assert.equal(agent('c').run('git stash').held, undefined);
+  assert.deepEqual(agent('c').read('a.txt'), nothing);
 });
 
 // ---- Commands that reach further ----
@@ -452,6 +515,59 @@ check('git commands that take the work of others with them are held once', (w, a
   b.stop();
   agent('a').stop();
   assert.equal(c.run('git switch -c mine').held, undefined);
+});
+
+check('a commit that would take what another agent has staged is held', (w, agent) => {
+  const git = repository(w);
+  const [a, b] = [agent('a'), agent('b')];
+  b.asked('Say five').edit('a.txt', 'line 5\n', 'five\n');
+  a.edit('b.txt', 'line 1\n', 'one\n');
+  git('add', 'b.txt');
+  // Nothing of the other one is staged.
+  assert.equal(a.run("git commit --dry-run -m 'a'").held, undefined);
+  assert.equal(a.run('git commit -m mine').held, undefined);
+  git('add', 'a.txt');
+  for (const [i, command] of [
+    'git commit -m mine',
+    'git add b.txt && git commit -m mine',
+    'git commit -m"all of it"',
+    'git commit --amend --no-edit',
+    'git commit -qm mine -i b.txt',
+  ].entries()) {
+    const one = agent(`c${i}`);
+    const { held } = one.run(command, () => assert.fail(command));
+    assert.match(held, /`git commit` was not run yet, because it would also commit what others have staged and not finished:/, command);
+    assert.match(held, /\n- a\.txt: another agent/, command);
+    assert.match(held, /git commit -m <message> -- <file>/);
+    assert.equal(one.run(command).held, undefined, command);
+  }
+  for (const command of ['git commit -m mine -- b.txt', 'git commit -m mine b.txt', 'git commit --only b.txt -m mine', 'git commit --dry-run']) {
+    assert.equal(agent(`d ${command}`).run(command).held, undefined, command);
+  }
+  // What the answer advises takes only the own file, and leaves the rest staged.
+  git('commit', '-qm', 'mine', '--', 'b.txt');
+  assert.equal(git('show', '--name-only', '--format=').trim(), 'b.txt');
+  assert.equal(git('diff', '--cached', '--name-only').trim(), 'a.txt');
+  // Whoever insisted to stage it all is not asked again for the commit.
+  const e = agent('e');
+  assert.ok(e.run('git add -A').held);
+  assert.equal(e.run('git add -A', () => git('add', '-A')).held, undefined);
+  assert.equal(e.run('git commit -m all').held, undefined);
+  // The author itself, or anybody once the author is done.
+  assert.equal(b.run('git commit -m five').held, undefined);
+  b.stop();
+  assert.equal(agent('f').run('git commit -m rest').held, undefined);
+});
+
+check('a folder that is staged or read back holds the files of others too', (w, agent) => {
+  repository(w);
+  agent('b').asked('Numbers').edit('src/users.js', 'user.id === id', 'user.id === Number(id)');
+  assert.match(agent('a').run('git add src').held, /src\/users\.js: another agent/);
+  assert.equal(agent('a').run('git add src/users.js').held, undefined);
+  for (const command of ['git checkout-index -af', 'git read-tree -u --reset HEAD', 'git rm -f src/users.js', 'git bisect start', 'git pull --rebase --autostash']) {
+    assert.ok(agent(`c ${command}`).run(command).held, command);
+  }
+  assert.equal(agent('a').run('git checkout-index --prefix=/tmp/x/ -a').held, undefined);
 });
 
 // ---- At the same moment ----

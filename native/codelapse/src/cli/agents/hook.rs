@@ -186,7 +186,7 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
     {
         store = after_others(store, &config, files, me)?;
         // While nobody else can begin a step, so that two edits cannot both go first.
-        if let Ok(Some(text)) = Folder::load(&listener).hold(&store, &edits) {
+        if let Ok(Some(text)) = Folder::load(&listener).hold(&mut store, &edits) {
             return Ok(Some(listener.answer_held(&text)));
         }
     }

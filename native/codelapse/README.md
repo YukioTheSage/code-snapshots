@@ -248,6 +248,10 @@ together. This happens under the lock of the store. The step that begins then is
 `store/agents`, and the hook for another edit of that file waits for its end, at most 0.6 seconds, without the
 lock. The hook after a step merges again, with what the step really did, and so finds what a command took out.
 
+If no snapshot has the version that an agent had read, only the hashes tell that the file changed. Then a
+write of the whole file is held, but not for an ignored file: a snapshot is taken first to see whether
+the file is in it.
+
 `sweep.rs` reads command lines with the parser for tests (`engine/repair/command.rs`). What it misses is
 still found after the command. A read only opens the store if there is news. Times in the future are not believed, as
 a project can come with a store that somebody else made.
