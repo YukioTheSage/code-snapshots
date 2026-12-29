@@ -271,10 +271,12 @@ test('git tells what both had if they differ from the start', async (t) => {
   const git = (dir, ...args) =>
     execFileSync('git', ['-c', 'user.name=x', '-c', 'user.email=x@x', '-c', 'commit.gpgsign=false', ...args], { cwd: dir, encoding: 'utf8', stdio: 'pipe' });
   git(ann.dir, 'init', '-b', 'main');
+  git(ann.dir, 'config', 'core.autocrlf', 'false');
   git(ann.dir, 'add', '.');
   git(ann.dir, 'commit', '-m', 'one');
   fs.rmSync(bob.dir, { recursive: true });
-  git(outer.dir, 'clone', ann.dir, bob.dir);
+  git(outer.dir, 'clone', '-c', 'core.autocrlf=false', ann.dir, bob.dir);
+  git(bob.dir, 'config', 'core.autocrlf', 'false');
   ann.write('a.txt', LINES.replace('line 1', 'ann 1'));
   git(ann.dir, 'commit', '-am', 'two');
   bob.write('a.txt', LINES.replace('line 7', 'bob 7'));
@@ -427,10 +429,15 @@ test('a server that is gone, or lost everything, costs nothing', async (t) => {
 test('a server behind a proxy with a certificate of its own', async (t) => {
   const { outer, server, all } = await computers(t, two);
   const [ann, bob] = all;
+  // A config file, because LibreSSL adds basicConstraints itself and then
+  // writes the extension twice when -addext names it as well.
+  fs.writeFileSync(
+    outer.path('openssl.cnf'),
+    '[req]\ndistinguished_name=dn\nx509_extensions=ext\nprompt=no\n[dn]\nCN=test\n[ext]\nsubjectAltName=IP:127.0.0.1\nbasicConstraints=CA:FALSE\n',
+  );
   const made = spawnSync('openssl', [
-    ...['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2', '-subj', '/CN=test'],
-    ...['-addext', 'subjectAltName=IP:127.0.0.1', '-addext', 'basicConstraints=CA:FALSE'],
-    ...['-keyout', 'key.pem', '-out', 'cert.pem'],
+    ...['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '2'],
+    ...['-config', 'openssl.cnf', '-keyout', 'key.pem', '-out', 'cert.pem'],
   ], { cwd: outer.dir });
   if (made.status !== 0) {
     t.skip('There is no openssl here');

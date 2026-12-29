@@ -2,6 +2,7 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import path from 'node:path';
 import { test } from 'node:test';
 import { windows } from './engine.mjs';
 import { put, repository } from './repository.mjs';
@@ -109,7 +110,9 @@ check('worktrees that are odd still have a line', (w) => {
   w.git('worktree', 'add', '-q', w.at('gone'));
   fs.renameSync(w.at('gone'), w.at('moved'));
   w.git('worktree', 'add', '-q', w.at('broken'));
-  fs.writeFileSync(w.at('broken', '.git'), 'gitdir: /nowhere\n');
+  const broken = w.at('broken', '.git');
+  fs.chmodSync(broken, 0o666);
+  fs.writeFileSync(broken, 'gitdir: /nowhere\n');
   assert.equal(closer(w, 'detached').merged, false);
   // The same files, but no commit in common.
   assert.equal(typeof closer(w, 'alone').merged, 'boolean');
@@ -125,7 +128,10 @@ check('a branch with no common commit and other files is not merged', (w) => {
   inMain(w, 'other');
   w.git('checkout', '-q', 'main');
   w.git('worktree', 'add', '-q', w.at('alone'), 'alone');
-  assert.equal(closer(w, 'alone').merged, false);
+  const alone = detailed(w).worktrees.find(
+    (one) => path.basename(one.path) === 'alone',
+  );
+  assert.equal(alone.merged, false);
 });
 
 check('size, and which ignored files are only there', (w) => {
@@ -139,8 +145,9 @@ check('size, and which ignored files are only there', (w) => {
   assert.deepEqual([ignored.files, ignored.onlyHereCount], [1, 0]);
 
   put(w, 'new', '.env', 'a=2\n');
-  put(w, 'new', 'node_modules/.package-lock.json', '{}');
+  // npm writes its mark after the files of the packages.
   put(w, 'new', 'node_modules/a/index.js', 'x'.repeat(1000));
+  put(w, 'new', 'node_modules/.package-lock.json', '{}');
   put(w, 'new', 'a.log', 'log\n');
   put(w, 'new', 'untracked');
   put(w, 'new', 'a.txt', 'changed\n');

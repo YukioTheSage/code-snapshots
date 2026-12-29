@@ -251,8 +251,14 @@ check('what was there before the last installation, but is not of it', (w) => {
   w.git('commit', '-qam', 'two');
   w.wt('add', '../new');
   const site = '.venv/lib/python3.12/site-packages';
-  put(w, 'new', '.venv/pyvenv.cfg', 'home = /usr/bin\n');
-  put(w, 'new', '.venv/bin/activate', 'hash -r\n');
+  // Python writes these within a few milliseconds of each other.
+  for (let i = 0; i < 50; i++) {
+    fs.rmSync(w.at('new', '.venv'), { recursive: true, force: true });
+    const start = process.hrtime.bigint();
+    put(w, 'new', '.venv/pyvenv.cfg', 'home = /usr/bin\n');
+    put(w, 'new', '.venv/bin/activate', 'hash -r\n');
+    if (process.hrtime.bigint() - start < 8_000_000n) break;
+  }
   install(w, {
     'node_modules/a/index.js': 'a\n',
     'node_modules/a/other.js': 'a\n',

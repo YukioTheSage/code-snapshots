@@ -410,6 +410,10 @@ mod tests {
         }
         finish_batch(&dir.0).unwrap();
 
+        // A path with .. still names the same file.
+        let through_dots = format!("{}/../{}/file", dir.0, crate::path::base_name(&dir.0));
+        assert_eq!(read(&through_dots).unwrap(), b"");
+
         // A second name must keep the old content.
         std::fs::hard_link(&path, format!("{}/second", dir.0)).unwrap();
         let seen = lstat(&path).unwrap();

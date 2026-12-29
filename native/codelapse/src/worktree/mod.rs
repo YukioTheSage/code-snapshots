@@ -192,9 +192,10 @@ pub fn real_path(path: &str) -> Result<String> {
 
 /// The same for a path whose last parts may not exist.
 pub fn real_or_gone(path: &str) -> Result<String> {
-    match real_path(path) {
-        Err(_) if !parent(path).is_empty() && !matches!(base_name(path), "." | "..") => {
-            Ok(join(&real_or_gone(parent(path))?, base_name(path)))
+    let path = crate::path::without_dots(path);
+    match real_path(&path) {
+        Err(_) if !parent(&path).is_empty() && !matches!(base_name(&path), "." | "..") => {
+            Ok(join(&real_or_gone(parent(&path))?, base_name(&path)))
         }
         other => other,
     }

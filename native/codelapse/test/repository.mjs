@@ -76,7 +76,7 @@ export function tree(top, dir = '') {
     .readdirSync(path.join(top, dir), { withFileTypes: true })
     .filter((entry) => entry.name !== '.git')
     .flatMap((entry) => {
-      const rel = path.join(dir, entry.name);
+      const rel = [dir, entry.name].filter(Boolean).join('/');
       const full = path.join(top, rel);
       if (entry.isDirectory()) {
         return [`${rel}/`, ...tree(top, rel)];

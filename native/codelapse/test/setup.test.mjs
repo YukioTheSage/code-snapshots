@@ -1,6 +1,7 @@
 // Ports, and the command that runs in each new worktree and copy.
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -217,8 +218,11 @@ test('while it runs, and when it is killed', { skip: windows }, async (t) => {
   w.wt('remove', '../other');
   const { out } = w.run(['worktree', 'remove', '../new', '--force']);
   assert.match(out.error, /setup command is still running/);
-  const command = fs.readFileSync(`/proc/${read(w, 'new', 'pid').trim()}/stat`, 'utf8');
-  const parent = Number(command.split(') ')[1].split(' ')[1]);
+  const setupPid = read(w, 'new', 'pid').trim();
+  const parent = Number(
+    spawnSync('ps', ['-o', 'ppid=', '-p', setupPid], { encoding: 'utf8' })
+      .stdout,
+  );
   process.kill(parent, 'SIGKILL');
   await running;
   assert.equal(listed(w, 'new').setup, 'unfinished');

@@ -41,9 +41,11 @@ fn last_error() -> Error {
 }
 
 /// The \\?\ prefix lifts the 260 character limit and keeps names such as "aux"
-/// or "file." exactly as they are. It needs backslashes and full paths.
+/// or "file." exactly as they are. It needs backslashes and full paths, and
+/// those paths must not keep `.` or `..`: Windows then looks for folders of
+/// those names.
 fn system_path(path: &str) -> PathBuf {
-    let path = path.replace('/', "\\");
+    let path = crate::path::without_dots(path).replace('/', "\\");
     match path.strip_prefix(r"\\") {
         Some(share) => format!(r"\\?\UNC\{share}").into(),
         None => format!(r"\\?\{path}").into(),
@@ -671,7 +673,10 @@ pub fn set_mode(_path: &str, _mode: u32) -> Result<()> {
 
 /// What a program that goes on after this one needs: no window, and none of
 /// the pipes of this one. Whoever reads those would else wait for it too.
+/// Windows hands every inheritable handle to a child, not only the three
+/// standard ones, so those must stop being inheritable before it starts.
 pub fn detach(command: &mut std::process::Command) {
+    use std::os::windows::io::AsRawHandle;
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
@@ -681,6 +686,9 @@ pub fn detach(command: &mut std::process::Command) {
         std::io::stderr().as_raw_handle(),
     ];
     for pipe in pipes {
+        if pipe.is_null() {
+            continue;
+        }
         // SAFETY: this only changes a flag of the handle, and one that is not
         // valid is refused.
         unsafe { win::SetHandleInformation(pipe, win::HANDLE_FLAG_INHERIT, 0) };

@@ -72,7 +72,7 @@ const cleanEnv = Object.fromEntries(
 );
 
 export function workspace(t, engine = program) {
-  const dir = fs.realpathSync(
+  const dir = fs.realpathSync.native(
     fs.mkdtempSync(path.join(os.tmpdir(), 'codelapse-test-')),
   );
   const w = new Workspace(dir, engine);

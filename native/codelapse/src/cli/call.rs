@@ -55,11 +55,12 @@ impl Session {
     /// A path as seen from where the command was run.
     pub fn typed_path(&self, typed: &str) -> String {
         let path = from_system(typed);
-        if path::is_full(&path) {
+        let path = if path::is_full(&path) {
             path
         } else {
             join(&self.folder, &path)
-        }
+        };
+        path::without_dots(&path)
     }
 }
 

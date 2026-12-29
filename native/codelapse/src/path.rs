@@ -31,6 +31,57 @@ pub fn is_full(path: &str) -> bool {
     path.starts_with('/') || path.as_bytes().get(1) == Some(&b':')
 }
 
+/// A path with `.` and `..` taken out, without looking at the drive. Windows
+/// treats those names as ordinary ones after `\\?\`, so they must be gone
+/// before a path is opened that way.
+pub fn without_dots(path: &str) -> String {
+    let path = if cfg!(windows) {
+        path.replace('\\', "/")
+    } else {
+        path.to_owned()
+    };
+    let (root, rest) = split_root(&path);
+    let mut parts: Vec<&str> = Vec::new();
+    for part in rest.split('/') {
+        match part {
+            "" | "." => {}
+            ".." if parts.last() == Some(&"..") || (parts.is_empty() && root.is_empty()) => {
+                parts.push("..");
+            }
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
+    let joined = parts.join("/");
+    match (root.as_str(), joined.as_str()) {
+        ("", "") => ".".into(),
+        ("", joined) => joined.into(),
+        (root, "") => root.trim_end_matches('/').to_owned(),
+        (root, joined) if root.ends_with('/') => format!("{root}{joined}"),
+        (root, joined) => format!("{root}/{joined}"),
+    }
+}
+
+fn split_root(path: &str) -> (String, &str) {
+    if let Some(rest) = path.strip_prefix("//") {
+        let mut bits = rest.splitn(3, '/');
+        let server = bits.next().unwrap_or("");
+        let share = bits.next().unwrap_or("");
+        let rest = bits.next().unwrap_or("");
+        (format!("//{server}/{share}"), rest)
+    } else if let Some(rest) = path.strip_prefix('/') {
+        ("/".into(), rest)
+    } else if path.as_bytes().get(1) == Some(&b':') {
+        let drive = &path[..2];
+        let rest = path.get(2..).unwrap_or("").trim_start_matches('/');
+        (format!("{drive}/"), rest)
+    } else {
+        (String::new(), path)
+    }
+}
+
 /// How a path ends, read one byte after the other. The rules are proved, and so is what
 /// this loop makes of them: change it only together with proofs/paths.
 fn read(path: &str, windows: bool) -> Name {
@@ -170,5 +221,19 @@ mod tests {
     fn a_folder_does_not_hold_its_neighbour() {
         assert!(is_under("a/b", "a") && is_under("a", "a") && is_under("a", ""));
         assert!(!is_under("ab", "a") && !is_under("a", "a/b"));
+    }
+
+    #[test]
+    fn dots_are_taken_out_of_a_path() {
+        assert_eq!(without_dots("/w/main/../new"), "/w/new");
+        assert_eq!(without_dots("/w/./main/."), "/w/main");
+        assert_eq!(without_dots("/w/main/../../x"), "/x");
+        assert_eq!(without_dots("a/b/../c"), "a/c");
+        assert_eq!(without_dots("../a"), "../a");
+        if cfg!(windows) {
+            assert_eq!(without_dots(r"C:\w\main\..\new"), "C:/w/new");
+            assert_eq!(without_dots("C:/w/main/../new"), "C:/w/new");
+            assert_eq!(without_dots("//server/share/a/../b"), "//server/share/b");
+        }
     }
 }
