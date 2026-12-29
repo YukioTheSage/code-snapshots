@@ -374,7 +374,16 @@ check('a rebase that is not finished is not lost', (w) => {
   put(w, 'new', 'one', '1');
   w.gitIn(at, 'add', '-A');
   w.gitIn(at, 'commit', '-qm', 'one');
-  const editor = `${process.execPath} -e "const f=process.argv[1],s=require('fs');s.writeFileSync(f,'break\\n'+s.readFileSync(f))"`;
+  const editor = windows
+    ? (() => {
+        const file = w.at('editor.cjs');
+        fs.writeFileSync(
+          file,
+          "const f=process.argv[2],s=require('fs');s.writeFileSync(f,'break\\n'+s.readFileSync(f))\n",
+        );
+        return `"${process.execPath}" "${file}"`;
+      })()
+    : `${process.execPath} -e "const f=process.argv[1],s=require('fs');s.writeFileSync(f,'break\\n'+s.readFileSync(f))"`;
   spawnSync('git', ['rebase', '-i', 'HEAD~1'], {
     cwd: at,
     env: { ...process.env, ...env, GIT_SEQUENCE_EDITOR: editor },

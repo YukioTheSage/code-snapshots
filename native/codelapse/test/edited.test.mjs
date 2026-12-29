@@ -340,6 +340,7 @@ check('edits are found by the files that pnpm downloaded', (w) => {
   edit(w, `${at('a')}/index.js`);
   // In place, so the one in the store is another one now too.
   fs.appendFileSync(w.at('new', 'node_modules', at('b'), 'index.js'), 'mine\n');
+  later(150);
   putAll();
   // pnpm writes this one later, and another project uses the same files.
   put(w, 'new', 'node_modules/.pnpm-workspace-state-v1.json', '{}');

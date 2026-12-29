@@ -671,15 +671,11 @@ pub fn set_mode(_path: &str, _mode: u32) -> Result<()> {
     Ok(())
 }
 
-/// What a program that goes on after this one needs: no window, and none of
-/// the pipes of this one. Whoever reads those would else wait for it too.
-/// Windows hands every inheritable handle to a child, not only the three
-/// standard ones, so those must stop being inheritable before it starts.
-pub fn detach(command: &mut std::process::Command) {
+/// Makes the standard pipes of this program stay here. Windows gives every
+/// inheritable handle to a child, so a program started in the background would
+/// otherwise keep the pipes of a command that has already ended.
+pub fn keep_own_pipes() {
     use std::os::windows::io::AsRawHandle;
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     let pipes = [
         std::io::stdin().as_raw_handle(),
         std::io::stdout().as_raw_handle(),
@@ -693,5 +689,14 @@ pub fn detach(command: &mut std::process::Command) {
         // valid is refused.
         unsafe { win::SetHandleInformation(pipe, win::HANDLE_FLAG_INHERIT, 0) };
     }
+}
+
+/// What a program that goes on after this one needs: no window, and none of
+/// the pipes of this one. Whoever reads those would else wait for it too.
+pub fn detach(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    keep_own_pipes();
     command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
 }

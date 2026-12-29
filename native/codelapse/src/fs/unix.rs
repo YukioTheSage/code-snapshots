@@ -558,6 +558,9 @@ pub fn set_mode(path: &str, mode: u32) -> Result<()> {
     )?)
 }
 
+/// On Unix a child does not keep the pipes of this program unless it is given them.
+pub fn keep_own_pipes() {}
+
 /// What a program that goes on after this one needs: a key that stops this one
 /// must not stop it.
 pub fn detach(command: &mut std::process::Command) {

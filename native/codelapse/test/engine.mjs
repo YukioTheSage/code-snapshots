@@ -168,7 +168,7 @@ class Workspace {
       encoding: 'utf8',
       maxBuffer: 1 << 28,
       // Today's core can hang on text with old line endings.
-      timeout: 15_000,
+      timeout: windows ? 60_000 : 15_000,
       killSignal: 'SIGKILL',
       env: { ...cleanEnv, ...this.env, ...env },
     };

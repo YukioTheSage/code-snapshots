@@ -111,7 +111,7 @@ check('worktrees that are odd still have a line', (w) => {
   fs.renameSync(w.at('gone'), w.at('moved'));
   w.git('worktree', 'add', '-q', w.at('broken'));
   const broken = w.at('broken', '.git');
-  fs.chmodSync(broken, 0o666);
+  fs.rmSync(broken, { force: true });
   fs.writeFileSync(broken, 'gitdir: /nowhere\n');
   assert.equal(closer(w, 'detached').merged, false);
   // The same files, but no commit in common.

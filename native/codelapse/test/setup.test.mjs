@@ -70,7 +70,7 @@ test('ports that are in use are passed over', async (t) => {
     // Not every computer has these addresses.
     if (!opened) continue;
     const other = w.wt('add', '../new', `b${number}`).port;
-    assert.notEqual(other, port, host);
+    assert.notEqual(other, number, host);
     w.wt('remove', '../new');
     await new Promise((resolve) => server.close(resolve));
   }
@@ -138,7 +138,7 @@ check('it is saved for the user, and never read from the project', (w) => {
   w.ok('setup', 'echo ok');
   const file = path.join(w.env.CODELAPSE_HOME, 'setup.json');
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).commands, {
-    [w.dir]: 'echo ok',
+    [w.dir.replaceAll('\\', '/')]: 'echo ok',
   });
   if (!windows) assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   // A clone at another place has no command.

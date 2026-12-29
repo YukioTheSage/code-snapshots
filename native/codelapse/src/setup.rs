@@ -82,6 +82,7 @@ pub fn is_free(port: u16) -> bool {
     };
     (port..port + PORTS).all(|port| {
         !is_used(TcpListener::bind((Ipv4Addr::LOCALHOST, port)))
+            && !is_used(TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)))
             && !is_used(TcpListener::bind((Ipv6Addr::LOCALHOST, port)))
             && !is_answered(port)
     })

@@ -195,6 +195,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   looked for a folder named `..`.
 - A program started in the background on Windows no longer keeps the pipes of the command
   that started it, so that command can end.
+- On Windows a junction is deleted as a link, not as a file, so a folder that holds one
+  can be tidied.
 - Command line versions before 3 let a running VS Code answer. There, a Git commit from a
   snapshot kept files that the snapshot had deleted, added new files without being asked to,
   and first restored your files to the snapshot. Now the program makes the commit and says
