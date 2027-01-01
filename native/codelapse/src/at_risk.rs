@@ -932,7 +932,12 @@ impl Walk<'_> {
             return false;
         };
         if stat.ctime <= filled {
-            return true;
+            // Windows can keep the old time of a file that was written in place.
+            // The store of pnpm still has the name of what was downloaded.
+            let edited = package == Some(true)
+                && by == Installer::Other
+                && self.original(path, by) == Original::Differs;
+            return !edited;
         }
         let full = join(self.look.top, path);
         let is_in_time = stat.ctime <= done;

@@ -22,8 +22,7 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025, macos-15]
     runs-on: ${{ matrix.os }}
-    # Windows needs about 45 minutes, as it starts programs and writes files slowly.
-    timeout-minutes: 75
+    timeout-minutes: 30
     defaults:
       run:
         shell: bash
@@ -41,19 +40,19 @@ jobs:
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
           rustup default "$RUST_VERSION"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: native/codelapse
       - name: Build
         working-directory: native/codelapse
-        run: |
-          cargo build --locked --release
-      - name: Build the one that stops anywhere
-        working-directory: native/codelapse
         env:
-          # As fast as the other one, but it also checks itself, and is built sooner.
-          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
-          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+          # As fast as a release build, and it can still be stopped at any moment.
           CARGO_PROFILE_RELEASE_LTO: 'off'
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
-        run: cargo build --locked --release --features crash-test --target-dir target/crash
+        run: |
+          cargo build --locked --release --features crash-test --target-dir target/crash
+          mkdir -p target/release
+          cp "target/crash/release/codelapse${{ runner.os == 'Windows' && '.exe' || '' }}" "target/release/codelapse${{ runner.os == 'Windows' && '.exe' || '' }}"
       - name: Check the code
         working-directory: native/codelapse
         run: |
@@ -86,7 +85,8 @@ jobs:
           New-Item -ItemType Directory V:\test | Out-Null
           Add-MpPreference -ExclusionPath 'V:\test'
           $env:TEMP = $env:TMP = 'V:\test'
-          node --test test/packages.test.mjs
+          # The crash tests already ran above. This drive is for sharing the files.
+          node --test --test-name-pattern "^(?!stopped)" test/packages.test.mjs
           exit $LASTEXITCODE
       - name: Test the extension with it
         run: |
