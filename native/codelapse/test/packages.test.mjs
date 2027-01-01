@@ -9,7 +9,7 @@ import { execFileSync, spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { describe, test } from 'node:test';
+import { test } from 'node:test';
 import { root, whileBlocked, windows } from './engine.mjs';
 import { put, repository, tree } from './repository.mjs';
 
@@ -860,7 +860,6 @@ function* moments() {
   for (let at = 1; at < 5000; at = at < 25 ? at + 1 : Math.ceil(at * 1.3)) yield at;
 }
 
-describe('stopped anywhere', { concurrency: 2 }, () => {
 test('stopped at any moment, no folder has half of them', STOP, (t) => {
   const w = project(t, { command: [path.resolve(testBin)] });
   workspaces(w);
@@ -937,7 +936,6 @@ test('stopped while they are brought back, they are whole the next time', STOP, 
     }
     assert.ok(stopped > 5, `${kind} ${stopped}`);
   }
-});
 });
 
 // ---- By chance ----

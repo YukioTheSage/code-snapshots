@@ -3,7 +3,7 @@
 
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { describe, test } from 'node:test';
+import { test } from 'node:test';
 import { Agent } from './agent.mjs';
 import { windows, workspace } from './engine.mjs';
 
@@ -353,15 +353,13 @@ function random(seed) {
 
 const HISTORIES = Number(process.env.CODELAPSE_HISTORIES ?? 6);
 
-describe('any history', { concurrency: 2 }, () => {
-  for (const maxSnapshots of [1000, 8]) {
-    for (let seed = 1; seed <= HISTORIES; seed++) {
-      check(`any history, ${maxSnapshots} snapshots, seed ${seed}`, (a, w) => {
-        history(a, w, maxSnapshots, random(seed * 7919 + maxSnapshots));
-      });
-    }
+for (const maxSnapshots of [1000, 8]) {
+  for (let seed = 1; seed <= HISTORIES; seed++) {
+    check(`any history, ${maxSnapshots} snapshots, seed ${seed}`, (a, w) => {
+      history(a, w, maxSnapshots, random(seed * 7919 + maxSnapshots));
+    });
   }
-});
+}
 
 const writer = (line) =>
   line.startsWith('user') ? 'user' : line.split(' ')[0].replace('-', ' ');

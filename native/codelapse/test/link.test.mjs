@@ -644,7 +644,7 @@ test('the program in the background brings news by itself', async (t) => {
   const until = async (what, check) => {
     const started = Date.now();
     while (!check()) {
-      assert.ok(Date.now() - started < 30_000, what);
+      assert.ok(Date.now() - started < 10_000, what);
       await sleep(20);
     }
   };
