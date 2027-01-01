@@ -31,55 +31,57 @@ pub fn is_full(path: &str) -> bool {
     path.starts_with('/') || path.as_bytes().get(1) == Some(&b':')
 }
 
-/// A path with `.` and `..` taken out, without looking at the drive. Windows
-/// treats those names as ordinary ones after `\\?\`, so they must be gone
-/// before a path is opened that way.
+/// A path as Windows understands it, without "." and "..": it goes by the text alone, so
+/// "link/../new" is next to the link. A path that begins with "\\\\?\\" may not have any.
+/// Other systems go to where the link leads first, so there the path stays as it is.
 pub fn without_dots(path: &str) -> String {
-    let path = if cfg!(windows) {
-        path.replace('\\', "/")
-    } else {
-        path.to_owned()
-    };
-    let (root, rest) = split_root(&path);
+    match cfg!(windows) {
+        true => take_out_dots(&from_system(path)),
+        false => path.to_owned(),
+    }
+}
+
+/// Nothing is above the top of a drive, or of a folder that another computer shares.
+fn take_out_dots(path: &str) -> String {
+    if !path.split('/').any(|part| matches!(part, "." | "..")) {
+        return path.to_owned();
+    }
+    let end = top_of(path);
+    let (top, rest) = path.split_at(end);
     let mut parts: Vec<&str> = Vec::new();
     for part in rest.split('/') {
         match part {
             "" | "." => {}
-            ".." if parts.last() == Some(&"..") || (parts.is_empty() && root.is_empty()) => {
+            ".." if top.is_empty() && parts.last().is_none_or(|last| *last == "..") => {
                 parts.push("..");
             }
-            ".." => {
-                parts.pop();
-            }
+            ".." => drop(parts.pop()),
             part => parts.push(part),
         }
     }
-    let joined = parts.join("/");
-    match (root.as_str(), joined.as_str()) {
-        ("", "") => ".".into(),
-        ("", joined) => joined.into(),
-        (root, "") => root.trim_end_matches('/').to_owned(),
-        (root, joined) if root.ends_with('/') => format!("{root}{joined}"),
-        (root, joined) => format!("{root}/{joined}"),
+    match (top, parts.join("/")) {
+        ("", rest) if rest.is_empty() => ".".into(),
+        // The top of a drive is "C:/". Without its slash it is something else.
+        (top, rest) if top.is_empty() || top.ends_with('/') || rest.is_empty() => {
+            format!("{top}{rest}")
+        }
+        (top, rest) => format!("{top}/{rest}"),
     }
 }
 
-fn split_root(path: &str) -> (String, &str) {
-    if let Some(rest) = path.strip_prefix("//") {
-        let mut bits = rest.splitn(3, '/');
-        let server = bits.next().unwrap_or("");
-        let share = bits.next().unwrap_or("");
-        let rest = bits.next().unwrap_or("");
-        (format!("//{server}/{share}"), rest)
-    } else if let Some(rest) = path.strip_prefix('/') {
-        ("/".into(), rest)
-    } else if path.as_bytes().get(1) == Some(&b':') {
-        let drive = &path[..2];
-        let rest = path.get(2..).unwrap_or("").trim_start_matches('/');
-        (format!("{drive}/"), rest)
-    } else {
-        (String::new(), path)
+/// How much of a path is the top: "C:/", "//server/share" or "/". Nothing if the path
+/// begins at some folder.
+fn top_of(path: &str) -> usize {
+    if let Some(share) = path.strip_prefix("//") {
+        let mut slashes = share.match_indices('/').map(|(at, _)| at + 2);
+        return slashes.nth(1).unwrap_or(path.len());
     }
+    let drive = if path.as_bytes().get(1) == Some(&b':') {
+        2
+    } else {
+        0
+    };
+    drive + usize::from(path[drive..].starts_with('/'))
 }
 
 /// How a path ends, read one byte after the other. The rules are proved, and so is what
@@ -225,15 +227,31 @@ mod tests {
 
     #[test]
     fn dots_are_taken_out_of_a_path() {
-        assert_eq!(without_dots("/w/main/../new"), "/w/new");
-        assert_eq!(without_dots("/w/./main/."), "/w/main");
-        assert_eq!(without_dots("/w/main/../../x"), "/x");
-        assert_eq!(without_dots("a/b/../c"), "a/c");
-        assert_eq!(without_dots("../a"), "../a");
-        if cfg!(windows) {
-            assert_eq!(without_dots(r"C:\w\main\..\new"), "C:/w/new");
-            assert_eq!(without_dots("C:/w/main/../new"), "C:/w/new");
-            assert_eq!(without_dots("//server/share/a/../b"), "//server/share/b");
+        for (path, wanted) in [
+            ("C:/w/main/../new", "C:/w/new"),
+            ("C:/w/./main/.", "C:/w/main"),
+            ("C:/w/main/../../x", "C:/x"),
+            ("C:/w//a..b/.c/..d", "C:/w//a..b/.c/..d"),
+            // What is at the top of a drive keeps its slash.
+            ("C:/", "C:/"),
+            ("C:/w/..", "C:/"),
+            ("C:/..", "C:/"),
+            ("C:/../../x", "C:/x"),
+            ("/", "/"),
+            ("/w/..", "/"),
+            ("//server/share/a/../b", "//server/share/b"),
+            ("//server/share/../..", "//server/share"),
+            ("a/b/../c", "a/c"),
+            ("a/../..", ".."),
+            ("../../a", "../../a"),
+            ("a/..", "."),
+            (".", "."),
+            ("", ""),
+        ] {
+            assert_eq!(take_out_dots(path), wanted, "{path}");
         }
+        // Only Windows goes by the text. Elsewhere a link on the way counts.
+        let typed = without_dots("/w/link/../new");
+        assert_eq!(typed == "/w/new", cfg!(windows), "{typed}");
     }
 }

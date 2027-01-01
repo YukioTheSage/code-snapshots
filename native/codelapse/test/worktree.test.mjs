@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { test } from 'node:test';
 import { root, windows } from './engine.mjs';
-import { env, repository, settle, tree } from './repository.mjs';
+import { env, put, repository, settle, tree } from './repository.mjs';
 
 const testBin = process.env.CODELAPSE_TEST_BIN;
 
@@ -779,6 +779,27 @@ check('another folder in the place of a worktree is never deleted', (w) => {
   fs.rmSync(w.at('new'), { recursive: true });
   w.wt('remove', '../new');
   assert.equal(w.wt('list').worktrees.length, 1);
+});
+
+test('a path through a link leads to where git goes', { skip: windows }, (t) => {
+  const w = repository(t);
+  fs.mkdirSync(w.at('real/deep'), { recursive: true });
+  fs.symlinkSync(w.at('real/deep'), w.path('way'));
+  const args = ['worktree', 'add', '-q', '--detach'];
+  w.git(...args, 'way/../theirs');
+  assert.ok(fs.existsSync(w.at('real/theirs/a.txt')));
+  assert.equal(w.wt('add', 'way/../ours').path, w.at('real/ours'));
+  // Another one is where the text alone would lead.
+  w.git(...args, 'theirs');
+  w.wt('remove', 'way/../theirs');
+  assert.ok(!fs.existsSync(w.at('real/theirs')));
+  assert.ok(w.exists('theirs/a.txt'));
+  // The same for the folder of hooks.
+  w.write('tools/deep/x', 'x');
+  fs.symlinkSync('tools/deep', w.path('inner'));
+  w.git('config', 'core.hooksPath', 'inner/../hooks');
+  w.ok('git', 'install-hooks');
+  assert.ok(w.exists('tools/hooks') && !w.exists('hooks'));
 });
 
 test('hooks are not told a git folder', { skip: windows }, (t) => {

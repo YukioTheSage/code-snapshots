@@ -527,6 +527,12 @@ fn put_in_place(from: &str, to: &str, own: &HashSet<String>) -> Result<()> {
             fs::rename(&from, &to, fs::Sync::None)?;
         } else if is_folder(&from) && is_folder(&to) && !own.contains(&to) {
             put_in_place(&from, &to, own)?;
+        } else if own.contains(&to) {
+            // Only the packages inside it were not kept, if it had any.
+            let (from, to) = (join(&from, FOLDER), join(&to, FOLDER));
+            if fs::exists(&from) && !own.contains(&to) {
+                put_in_place(&from, &to, own)?;
+            }
         }
         crash_point();
     }

@@ -14,6 +14,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use windows_sys::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
 use windows_sys::Win32::Foundation as win;
+use windows_sys::Win32::Networking::WinSock as net;
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows_sys::Win32::System::Ioctl::{FSCTL_SET_COMPRESSION, FSCTL_SET_REPARSE_POINT};
@@ -708,4 +709,62 @@ pub fn detach(command: &mut std::process::Command) {
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
     keep_own_pipes();
     command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+}
+
+/// Whether no other program has this port, for this computer or for all addresses. Nothing
+/// listens there meanwhile, so the firewall has nothing to ask. The standard library must
+/// have used the network before, as that starts it.
+pub fn is_port_all_ours(port: u16) -> bool {
+    let v4 = net::SOCKADDR_IN {
+        sin_family: net::AF_INET,
+        sin_port: port.to_be(),
+        sin_addr: net::IN_ADDR {
+            S_un: net::IN_ADDR_0 {
+                S_addr: u32::from(std::net::Ipv4Addr::LOCALHOST).to_be(),
+            },
+        },
+        sin_zero: [0; 8],
+    };
+    let v6 = net::SOCKADDR_IN6 {
+        sin6_family: net::AF_INET6,
+        sin6_port: port.to_be(),
+        sin6_flowinfo: 0,
+        sin6_addr: net::IN6_ADDR {
+            u: net::IN6_ADDR_0 {
+                Byte: std::net::Ipv6Addr::LOCALHOST.octets(),
+            },
+        },
+        Anonymous: net::SOCKADDR_IN6_0 { sin6_scope_id: 0 },
+    };
+    !is_refused(net::AF_INET, &v4) && !is_refused(net::AF_INET6, &v6)
+}
+
+/// Asks for an address for this program alone, which is refused if anybody has the port.
+fn is_refused<T>(family: net::ADDRESS_FAMILY, address: &T) -> bool {
+    let yes = 1i32;
+    let size = |bytes: usize| bytes as i32;
+    // SAFETY: both pointers are to values that live longer than the calls, with their
+    // sizes, and the socket is closed once.
+    unsafe {
+        let socket = net::socket(i32::from(family), net::SOCK_STREAM, net::IPPROTO_TCP);
+        if socket == net::INVALID_SOCKET {
+            // Not every computer has both kinds of addresses.
+            return false;
+        }
+        let is_set = net::setsockopt(
+            socket,
+            net::SOL_SOCKET,
+            net::SO_EXCLUSIVEADDRUSE,
+            (&raw const yes).cast(),
+            size(size_of::<i32>()),
+        ) == 0;
+        let is_bound = net::bind(
+            socket,
+            std::ptr::from_ref(address).cast(),
+            size(size_of::<T>()),
+        ) == 0;
+        let why = net::WSAGetLastError();
+        net::closesocket(socket);
+        is_set && !is_bound && matches!(why, net::WSAEADDRINUSE | net::WSAEACCES)
+    }
 }

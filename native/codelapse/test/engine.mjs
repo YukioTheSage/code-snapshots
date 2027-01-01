@@ -82,7 +82,13 @@ export function workspace(t, engine = program) {
     if (!windows) {
       spawnSync('chmod', ['-R', 'u+rwX', dir]);
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    // One in the background may take a moment to end by itself.
+    fs.rmSync(dir, {
+      recursive: true,
+      force: true,
+      maxRetries: windows ? 20 : 0,
+      retryDelay: 50,
+    });
   });
   fs.writeFileSync(path.join(dir, 'package.json'), '{}\n');
   return w;

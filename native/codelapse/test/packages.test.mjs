@@ -863,6 +863,8 @@ function* moments() {
 test('stopped at any moment, no folder has half of them', STOP, (t) => {
   const w = project(t, { command: [path.resolve(testBin)] });
   workspaces(w);
+  // A link with a full path, as all of them have on Windows, never leads to another folder.
+  fs.symlinkSync(w.path('apps/x'), w.path('node_modules/full'), 'junction');
   const before = packages(w.dir);
   const isWhole = (dir) => {
     assert.deepEqual(packages(dir), before);

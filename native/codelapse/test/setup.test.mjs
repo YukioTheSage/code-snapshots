@@ -61,6 +61,8 @@ test('ports that are in use are passed over', async (t) => {
     ['127.0.0.1', port],
     ['0.0.0.0', port + 9],
     ['::1', port + 5],
+    // All addresses of both kinds, as most servers for development do it.
+    ['::', port + 7],
   ]) {
     const server = net.createServer();
     const opened = await new Promise((resolve) => {
@@ -70,7 +72,7 @@ test('ports that are in use are passed over', async (t) => {
     // Not every computer has these addresses.
     if (!opened) continue;
     const other = w.wt('add', '../new', `b${number}`).port;
-    assert.notEqual(other, number, host);
+    assert.notEqual(other, port, host);
     w.wt('remove', '../new');
     await new Promise((resolve) => server.close(resolve));
   }

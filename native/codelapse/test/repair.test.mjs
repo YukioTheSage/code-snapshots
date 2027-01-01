@@ -735,24 +735,25 @@ check('10,000 files: a step stays within 5 ms of the old cost', { timeout: 180_0
     a.tell('PostToolUse', fields);
     return Number(process.hrtime.bigint() - start) / 1e6;
   };
-  // Warm the manifest. Scanning 10,000 files varies by more than 5 ms, so the
-  // two kinds of step take turns and the median of many runs is used.
+  // Warm the manifest. Scanning 10,000 files varies by more than 5 ms, so the two kinds of
+  // step take turns, and the median of the differences counts. What else this computer does
+  // can only add to that, so a step that costs more does so in each of three rounds.
   for (let i = 0; i < 5; i++) {
     time('echo warm');
     time('npm test');
   }
-  const plain = [];
-  const tests = [];
-  for (let i = 0; i < 21; i++) {
-    plain.push(time(`echo ${i}`));
-    tests.push(time('npm test'));
+  const median = (xs) => xs.sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+  const rounds = [];
+  while (rounds.length < 3 && !(Math.min(...rounds) <= 5)) {
+    const more = Array.from({ length: 21 }, (_, i) => {
+      const plain = time(`echo ${i}`);
+      return time('npm test') - plain;
+    });
+    rounds.push(median(more));
   }
-  const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
-  const extra = median(tests) - median(plain);
-  // Windows CI varies by more than 5 ms even with the median of many runs.
-  const limit = windows ? 25 : 5;
+  const extra = rounds.map((ms) => ms.toFixed(1)).join(', ');
   assert.ok(
-    extra <= limit,
-    `a test step took ${extra.toFixed(1)} ms more than another step (limit ${limit} ms); plain ${median(plain).toFixed(1)}, test ${median(tests).toFixed(1)}`,
+    Math.min(...rounds) <= 5,
+    `a test step took ${extra} ms more than another step (limit 5 ms)`,
   );
 });

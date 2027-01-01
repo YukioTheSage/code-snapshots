@@ -20,7 +20,7 @@ use crate::git::find_repository;
 use crate::packages::{self, Given, Packages};
 use crate::path::{base_name, is_full, is_safe, is_under, join, parent, shown};
 use crate::setup::{self, Note};
-use crate::util::{run_later, start_threads};
+use crate::util::{crash_point, run_later, start_threads};
 use crate::worktree;
 use crate::worktree::files::Extra;
 use anyhow::{Context, Result, bail};
@@ -464,7 +464,15 @@ fn add_included(
         ready.as_ref().is_some_and(|ready| {
             let mut included = ready.included.iter();
             let is_same = included.any(|one| one.path == extra.path && one.print == extra.print);
-            is_same && move_into(&ready.folder, to, &extra.path)
+            // Its links still lead into the project. In the copy they may never do that,
+            // also not if this is stopped.
+            is_same
+                && worktree::files::move_links(top, &ready.folder, to, &extra.links).is_ok()
+                && move_into(&ready.folder, to, &extra.path)
+                && {
+                    crash_point();
+                    true
+                }
         })
     };
     let all: Vec<&Extra> = extras.iter().filter(|extra| !is_moved(extra)).collect();
@@ -472,13 +480,6 @@ fn add_included(
     // The one at the top comes last. Without it, tools see that something is missing.
     let has = packed.into_iter().rev().filter(is_moved);
     let has: Vec<String> = has.map(|extra| extra.path.clone()).collect();
-    // A spare still has the links of the folder it was made of. They have to lead
-    // into this copy before anybody can use the packages.
-    for extra in packages.extras() {
-        if has.iter().any(|path| path == &extra.path) {
-            worktree::files::move_links(top, to, to, &extra.links)?;
-        }
-    }
     if let Some(ready) = ready {
         // It is in no snapshot, and only takes up room.
         let _ = fs::remove_tree(&ready.folder);

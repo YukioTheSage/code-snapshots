@@ -82,15 +82,22 @@ pub fn is_free(port: u16) -> bool {
     };
     (port..port + PORTS).all(|port| {
         !is_used(TcpListener::bind((Ipv4Addr::LOCALHOST, port)))
-            && !is_used(TcpListener::bind((Ipv4Addr::UNSPECIFIED, port)))
             && !is_used(TcpListener::bind((Ipv6Addr::LOCALHOST, port)))
-            && !is_answered(port)
+            && !is_taken_for_all(port)
     })
 }
 
-/// macOS lets a program listen at a port of this computer that another one has for all
-/// addresses. There, asking takes no time, but Windows waits for seconds.
-fn is_answered(port: u16) -> bool {
+/// Windows and macOS let a program listen at a port of this computer that another one has
+/// for all addresses. Trying to get it for all addresses too would show that, but then the
+/// firewall asks the user about CodeLapse.
+#[cfg(windows)]
+fn is_taken_for_all(port: u16) -> bool {
+    !crate::fs::is_port_all_ours(port)
+}
+
+/// On macOS asking takes no time. Windows would wait for seconds.
+#[cfg(not(windows))]
+fn is_taken_for_all(port: u16) -> bool {
     cfg!(target_os = "macos")
         && std::net::TcpStream::connect_timeout(
             &(Ipv4Addr::LOCALHOST, port).into(),
