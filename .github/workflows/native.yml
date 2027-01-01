@@ -22,7 +22,8 @@ jobs:
       matrix:
         os: [ubuntu-24.04, windows-2025, macos-15]
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 30
+    # Windows needs about 45 minutes, as it starts programs and writes files slowly.
+    timeout-minutes: 75
     defaults:
       run:
         shell: bash
@@ -44,7 +45,15 @@ jobs:
         working-directory: native/codelapse
         run: |
           cargo build --locked --release
-          cargo build --locked --release --features crash-test --target-dir target/crash
+      - name: Build the one that stops anywhere
+        working-directory: native/codelapse
+        env:
+          # As fast as the other one, but it also checks itself, and is built sooner.
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+        run: cargo build --locked --release --features crash-test --target-dir target/crash
       - name: Check the code
         working-directory: native/codelapse
         run: |
