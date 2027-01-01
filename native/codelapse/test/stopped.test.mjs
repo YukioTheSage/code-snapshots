@@ -5,6 +5,7 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { windows } from './engine.mjs';
 import { looks, put, repository } from './repository.mjs';
 
 const testBin = process.env.CODELAPSE_TEST_BIN;
@@ -124,7 +125,9 @@ function stopWorktree(t, isOther) {
 
 test('a copy', options, (t) => {
   const w = repository(t, { command: [path.resolve(testBin)] });
-  w.git('rm', '-rq', 'many', 'src', 'big.bin', 'link');
+  w.git('rm', '-rq', 'many', 'src', 'big.bin');
+  // Windows does not make that link: a link to a file needs a right the runner lacks.
+  if (!windows) w.git('rm', '-q', 'link');
   const at = 'main-copies/one';
   w.ok('copy', 'add', 'one');
   install(w, at);

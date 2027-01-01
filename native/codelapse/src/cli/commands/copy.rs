@@ -472,6 +472,13 @@ fn add_included(
     // The one at the top comes last. Without it, tools see that something is missing.
     let has = packed.into_iter().rev().filter(is_moved);
     let has: Vec<String> = has.map(|extra| extra.path.clone()).collect();
+    // A spare still has the links of the folder it was made of. They have to lead
+    // into this copy before anybody can use the packages.
+    for extra in packages.extras() {
+        if has.iter().any(|path| path == &extra.path) {
+            worktree::files::move_links(top, to, to, &extra.links)?;
+        }
+    }
     if let Some(ready) = ready {
         // It is in no snapshot, and only takes up room.
         let _ = fs::remove_tree(&ready.folder);

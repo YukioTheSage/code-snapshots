@@ -529,7 +529,16 @@ pub fn remove(path: &str) -> Result<()> {
 }
 
 pub fn remove_dir(path: &str) -> Result<()> {
-    Ok(std::fs::remove_dir(system_path(path))?)
+    let path = system_path(path);
+    retry(|| {
+        std::fs::remove_dir(&path).map_err(|err| {
+            let err = Error::from(err);
+            if matches!(err, Error::Denied | Error::Busy) {
+                clear_read_only(&path);
+            }
+            err
+        })
+    })
 }
 
 pub fn mkdir(path: &str) -> Result<()> {

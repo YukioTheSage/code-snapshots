@@ -339,6 +339,12 @@ fn add_with(
             files::move_links(&repo.top, &path, &path, &extra.links)?;
         }
         warnings.extend(python_warning(&extras));
+        // A spare still has the links of the folder it was made of.
+        for extra in packages.extras() {
+            if has.contains(&extra.path) {
+                files::move_links(&repo.top, &path, &path, &extra.links)?;
+            }
+        }
         let target = packages::Target {
             to: &path,
             stage: None,

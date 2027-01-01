@@ -573,12 +573,8 @@ pub fn shrink(repo: &Repo) -> Result<()> {
                                 .with_context(|| format!("Cannot delete {full}"))?;
                         }
                     } else {
-                        match fs::remove(&full) {
-                            Ok(()) | Err(fs::Error::NotFound) => {}
-                            Err(err) => {
-                                return Err(err).with_context(|| format!("Cannot delete {full}"));
-                            }
-                        }
+                        // A junction is not a folder. Deleting it as a file is refused.
+                        fs::remove_tree(&full).with_context(|| format!("Cannot delete {full}"))?;
                     }
                     crash_point();
                 }

@@ -28,6 +28,11 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+      - name: Let Windows scan less during the tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -39,7 +44,7 @@ jobs:
         working-directory: native/codelapse
         run: |
           cargo build --locked --release
-          cargo build --locked --features crash-test --target-dir target/crash
+          cargo build --locked --release --features crash-test --target-dir target/crash
       - name: Check the code
         working-directory: native/codelapse
         run: |
@@ -49,14 +54,14 @@ jobs:
       - name: Test
         working-directory: native/codelapse
         env:
-          CODELAPSE_TEST_BIN: target/crash/debug/codelapse${{ runner.os == 'Windows' && '.exe' || '' }}
+          CODELAPSE_TEST_BIN: target/crash/release/codelapse${{ runner.os == 'Windows' && '.exe' || '' }}
         run: node --test test/*.test.mjs
       - name: Test packages on a Dev Drive
         if: runner.os == 'Windows'
         working-directory: native/codelapse
         shell: pwsh
         env:
-          CODELAPSE_TEST_BIN: target/crash/debug/codelapse.exe
+          CODELAPSE_TEST_BIN: target/crash/release/codelapse.exe
           CODELAPSE_TEST_SHARING: '1'
         run: |
           $ErrorActionPreference = 'Stop'
@@ -70,6 +75,7 @@ jobs:
           "@ | diskpart
           Format-Volume -DriveLetter V -DevDrive -Confirm:$false
           New-Item -ItemType Directory V:\test | Out-Null
+          Add-MpPreference -ExclusionPath 'V:\test'
           $env:TEMP = $env:TMP = 'V:\test'
           node --test test/packages.test.mjs
           exit $LASTEXITCODE
