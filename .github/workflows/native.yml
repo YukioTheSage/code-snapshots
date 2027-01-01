@@ -42,7 +42,9 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          Add-MpPreference -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP
+          # Only for the speed. On some computers the scanner does not run at all.
+          Add-MpPreference -ErrorAction Continue -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP
+          exit 0
       - uses: actions/setup-node@v4
         with:
           node-version: '22'
@@ -97,22 +99,22 @@ jobs:
           "@ | diskpart
           Format-Volume -DriveLetter V -DevDrive -Confirm:$false
           New-Item -ItemType Directory V:\test | Out-Null
-          Add-MpPreference -ExclusionPath 'V:\test'
+          Add-MpPreference -ErrorAction Continue -ExclusionPath 'V:\test'
           $env:TEMP = $env:TMP = 'V:\test'
           node --test test/packages.test.mjs
           exit $LASTEXITCODE
       - name: Test the extension with it
-        if: matrix.part == 'all' || matrix.part == 'packages'
+        if: ${{ !cancelled() && (matrix.part == 'all' || matrix.part == 'packages') }}
         run: |
           npm ci
           npx jest --ci --forceExit src/__tests__/engine.test.ts
       - name: Compare plain and compressed packages
-        if: matrix.part == 'packages'
+        if: ${{ !cancelled() && matrix.part == 'packages' }}
         run: >
           node native/codelapse/bench/packages.mjs --project .
           --dir "$RUNNER_TEMP/packages" --run typescript/bin/tsc
       - name: Test compressed packages by chance
-        if: matrix.part == 'packages'
+        if: ${{ !cancelled() && matrix.part == 'packages' }}
         working-directory: native/codelapse
         env:
           CODELAPSE_COMPRESS_PACKAGES: '1'

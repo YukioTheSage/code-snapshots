@@ -689,11 +689,8 @@ pub fn can_move_linked_files(file: &File) -> bool {
             name.len() as u32,
         )
     };
-    ok == 0
-        || !name
-            .iter()
-            .copied()
-            .eq("ReFS\0".encode_utf16().chain([0; 11]))
+    let refs: Vec<u16> = "ReFS\0".encode_utf16().collect();
+    ok == 0 || !name.starts_with(&refs)
 }
 
 /// Makes the file look as if it was written now.
