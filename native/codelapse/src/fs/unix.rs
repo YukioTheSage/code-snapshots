@@ -494,6 +494,12 @@ fn copy_bytes(mut from: &File, to: &File, buffer: &mut Vec<u8>) -> Result<()> {
     }
 }
 
+/// Whether a folder can get another name while a file in it is open by a name that is
+/// elsewhere.
+pub fn can_move_linked_files(_file: &File) -> bool {
+    true
+}
+
 /// Makes the file look as if it was written now.
 pub fn touch(path: &str) -> Result<()> {
     let file = open(path, OFlags::WRONLY | OFlags::NOFOLLOW, sys::Mode::empty())?;

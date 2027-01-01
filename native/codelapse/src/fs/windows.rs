@@ -670,6 +670,32 @@ fn exists_here(path: &str) -> bool {
     std::fs::symlink_metadata(system_path(path)).is_ok()
 }
 
+/// Whether a folder can get another name while a file in it is open by a name that is
+/// elsewhere. ReFS, which Dev Drives have, refuses that. There, a copy takes no more room
+/// either, in new versions of Windows.
+pub fn can_move_linked_files(file: &File) -> bool {
+    let mut name = [0u16; 16];
+    // SAFETY: the handle is open, and the system writes at most as many characters into
+    // the name as it has. The other parts are not asked for.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    ok == 0
+        || !name
+            .iter()
+            .copied()
+            .eq("ReFS\0".encode_utf16().chain([0; 11]))
+}
+
 /// Makes the file look as if it was written now.
 pub fn touch(path: &str) -> Result<()> {
     let file = OpenOptions::new().write(true).open(system_path(path))?;
