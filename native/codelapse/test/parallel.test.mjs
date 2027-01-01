@@ -56,7 +56,11 @@ test('restores at once end in one of the two states', async (t) => {
   const second = w.files();
   for (let round = 0; round < 8; round++) {
     const results = await Promise.all(
-      [one, two, one, two].map((id) => w.start(['snapshot', 'restore', id])),
+      // Each waits for the ones before it. On a slow drive, such as the one of Windows at
+      // GitHub, that comes close to the 10 seconds after which a command gives up.
+      [one, two, one, two].map((id) =>
+        w.start(['snapshot', 'restore', id, '--timeout', '50000']),
+      ),
     );
     for (const { code, out } of results) {
       assert.equal(code, 0, JSON.stringify(out));
