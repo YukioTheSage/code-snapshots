@@ -5,6 +5,7 @@ use super::{
     DirEntry, Error, Expected, GitStat, Mode, Overwrite, Result, Stat, StatKind, Sync, write_all,
 };
 use compact_str::CompactString;
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
@@ -14,7 +15,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use windows_sys::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
 use windows_sys::Win32::Foundation as win;
-use windows_sys::Win32::Networking::WinSock as net;
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+};
+use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows_sys::Win32::System::Ioctl::{FSCTL_SET_COMPRESSION, FSCTL_SET_REPARSE_POINT};
@@ -711,57 +715,66 @@ pub fn detach(command: &mut std::process::Command) {
     command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
 }
 
-/// Whether no other program has this port, for one address or for all of them. Only who asks
-/// for all addresses, and for itself alone, hears of both. Nothing listens there meanwhile,
-/// so the firewall has nothing to ask. The standard library must have used the network
-/// before, as that starts it.
-pub fn is_port_all_ours(port: u16) -> bool {
-    let v4 = net::SOCKADDR_IN {
-        sin_family: net::AF_INET,
-        sin_port: port.to_be(),
-        sin_addr: net::IN_ADDR {
-            S_un: net::IN_ADDR_0 { S_addr: 0 },
-        },
-        sin_zero: [0; 8],
-    };
-    let v6 = net::SOCKADDR_IN6 {
-        sin6_family: net::AF_INET6,
-        sin6_port: port.to_be(),
-        sin6_flowinfo: 0,
-        sin6_addr: net::IN6_ADDR {
-            u: net::IN6_ADDR_0 { Byte: [0; 16] },
-        },
-        Anonymous: net::SOCKADDR_IN6_0 { sin6_scope_id: 0 },
-    };
-    !is_refused(net::AF_INET, &v4) && !is_refused(net::AF_INET6, &v6)
+/// The ports at which any program listens, for one address or for all of them. Trying to get
+/// a port does not show that here: Windows gives it also to who wants it for this computer
+/// only, and asks the user about the firewall if it is for all addresses.
+pub fn ports_in_use() -> HashSet<u16> {
+    // The words in a row before the one with the port, and all of them.
+    let v4 = (AF_INET, 2, size_of::<MIB_TCPROW_OWNER_PID>() / 4);
+    let v6 = (AF_INET6, 5, size_of::<MIB_TCP6ROW_OWNER_PID>() / 4);
+    let ports = [v4, v6].map(|(family, at, width)| {
+        let table = listeners(u32::from(family));
+        let count = table.first().map_or(0, |count| *count as usize);
+        let rows = table.get(1..).unwrap_or_default().chunks_exact(width);
+        // The first two bytes of the word hold the port, the higher one first.
+        let ports = rows.take(count).map(|row| u16::from_be(row[at] as u16));
+        ports.collect::<Vec<_>>()
+    });
+    ports.into_iter().flatten().collect()
 }
 
-/// Asks for an address for this program alone, which is refused if anybody has the port.
-fn is_refused<T>(family: net::ADDRESS_FAMILY, address: &T) -> bool {
-    let yes = 1i32;
-    let size = |bytes: usize| bytes as i32;
-    // SAFETY: both pointers are to values that live longer than the calls, with their
-    // sizes, and the socket is closed once.
-    unsafe {
-        let socket = net::socket(i32::from(family), net::SOCK_STREAM, net::IPPROTO_TCP);
-        if socket == net::INVALID_SOCKET {
-            // Not every computer has both kinds of addresses.
-            return false;
+/// A number of rows, and the rows. Nothing if the system does not tell.
+fn listeners(family: u32) -> Vec<u32> {
+    let mut table: Vec<u32> = vec![0; 1024];
+    // Others can start to listen between two calls.
+    for _ in 0..8 {
+        let mut size = size_of_val(&table[..]) as u32;
+        // SAFETY: the system writes at most size bytes into the table, or says how many
+        // it needs.
+        let answer = unsafe {
+            GetExtendedTcpTable(
+                table.as_mut_ptr().cast(),
+                &raw mut size,
+                0,
+                family,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            )
+        };
+        match answer {
+            win::NO_ERROR => return table,
+            win::ERROR_INSUFFICIENT_BUFFER => table = vec![0; size as usize / 4 + 1024],
+            _ => break,
         }
-        let is_set = net::setsockopt(
-            socket,
-            net::SOL_SOCKET,
-            net::SO_EXCLUSIVEADDRUSE,
-            (&raw const yes).cast(),
-            size(size_of::<i32>()),
-        ) == 0;
-        let is_bound = net::bind(
-            socket,
-            std::ptr::from_ref(address).cast(),
-            size(size_of::<T>()),
-        ) == 0;
-        let why = net::WSAGetLastError();
-        net::closesocket(socket);
-        is_set && !is_bound && matches!(why, net::WSAEADDRINUSE | net::WSAEACCES)
+    }
+    Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn a_port_is_in_use_as_long_as_somebody_listens() {
+        for address in ["127.0.0.1:0", "[::1]:0"] {
+            let Ok(listener) = TcpListener::bind(address) else {
+                continue;
+            };
+            let port = listener.local_addr().unwrap().port();
+            assert!(ports_in_use().contains(&port), "{address} {port}");
+            drop(listener);
+            assert!(!ports_in_use().contains(&port), "{address} {port}");
+        }
     }
 }

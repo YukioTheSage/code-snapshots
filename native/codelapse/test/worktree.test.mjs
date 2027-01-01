@@ -924,7 +924,8 @@ test(
       assert.equal(w.wt('list').worktrees.length, 1);
       w.git('branch', '-D', 'c');
     }
-    assert.ok(stops > 40, `only ${stops} stops`);
+    // Windows copies a file in one go. There, these are all the moments that there are.
+    assert.ok(stops > (windows ? 20 : 40), `only ${stops} stops`);
   },
 );
 

@@ -65,8 +65,6 @@ test('ports that are in use are passed over', async (t) => {
     ['::', port + 7],
   ]) {
     const server = net.createServer();
-    // If this fails, the file still has to come to its end.
-    server.unref();
     const opened = await new Promise((resolve) => {
       server.once('error', () => resolve(false));
       server.listen(number, host, () => resolve(true));
@@ -75,7 +73,8 @@ test('ports that are in use are passed over', async (t) => {
     if (!opened) continue;
     try {
       const other = w.wt('add', '../new', `b${number}`).port;
-      assert.notEqual(other, number, host);
+      // Not number: that is never the first port of a folder, so this could not fail.
+      assert.notEqual(other, port, host);
       w.wt('remove', '../new');
     } finally {
       await new Promise((resolve) => server.close(resolve));

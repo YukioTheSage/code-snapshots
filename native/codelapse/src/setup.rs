@@ -15,8 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashSet};
 use std::fs::{File, OpenOptions, TryLockError};
-use std::io::{ErrorKind, IsTerminal};
-use std::net::{Ipv4Addr, Ipv6Addr, TcpListener};
+use std::io::IsTerminal;
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 use xxhash_rust::xxh3::xxh3_64;
@@ -76,34 +75,30 @@ pub fn pick_port(folder: &str, taken: &HashSet<u16>) -> Option<u16> {
 }
 
 /// Whether nothing on this computer listens at any of them. Nothing is sent anywhere.
+#[cfg(windows)]
 pub fn is_free(port: u16) -> bool {
+    let used = fs::ports_in_use();
+    !(port..port + PORTS).any(|port| used.contains(&port))
+}
+
+#[cfg(not(windows))]
+pub fn is_free(port: u16) -> bool {
+    use std::net::{Ipv4Addr, Ipv6Addr, TcpListener, TcpStream};
     let is_used = |result: std::io::Result<TcpListener>| {
-        result.is_err_and(|err| err.kind() == ErrorKind::AddrInUse)
+        result.is_err_and(|err| err.kind() == std::io::ErrorKind::AddrInUse)
+    };
+    // macOS lets a program listen at a port of this computer that another one has for all
+    // addresses. There, asking takes no time.
+    let is_answered = |port| {
+        let address = (Ipv4Addr::LOCALHOST, port).into();
+        cfg!(target_os = "macos")
+            && TcpStream::connect_timeout(&address, Duration::from_millis(50)).is_ok()
     };
     (port..port + PORTS).all(|port| {
         !is_used(TcpListener::bind((Ipv4Addr::LOCALHOST, port)))
             && !is_used(TcpListener::bind((Ipv6Addr::LOCALHOST, port)))
-            && !is_taken_for_all(port)
+            && !is_answered(port)
     })
-}
-
-/// Windows and macOS let a program listen at a port of this computer that another one has
-/// for all addresses. Listening for all addresses too would show that, but then the
-/// firewall asks the user about CodeLapse.
-#[cfg(windows)]
-fn is_taken_for_all(port: u16) -> bool {
-    !crate::fs::is_port_all_ours(port)
-}
-
-/// On macOS asking takes no time. Windows would wait for seconds.
-#[cfg(not(windows))]
-fn is_taken_for_all(port: u16) -> bool {
-    cfg!(target_os = "macos")
-        && std::net::TcpStream::connect_timeout(
-            &(Ipv4Addr::LOCALHOST, port).into(),
-            Duration::from_millis(50),
-        )
-        .is_ok()
 }
 
 // ---- The command ----

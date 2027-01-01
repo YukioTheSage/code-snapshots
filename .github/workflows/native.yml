@@ -20,7 +20,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        os: [ubuntu-24.04, macos-15]
+        part: [all]
+        include:
+          # Windows starts programs slowly, so its tests are shared by two computers. A
+          # third one does what only Windows has.
+          - os: windows-2025
+            part: tests-1
+          - os: windows-2025
+            part: tests-2
+          - os: windows-2025
+            part: packages
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     defaults:
@@ -40,9 +50,6 @@ jobs:
         run: |
           rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
           rustup default "$RUST_VERSION"
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: native/codelapse
       - name: Build
         working-directory: native/codelapse
         run: |
@@ -57,19 +64,22 @@ jobs:
           CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
         run: cargo build --locked --release --features crash-test --target-dir target/crash
       - name: Check the code
+        if: matrix.part == 'all' || matrix.part == 'packages'
         working-directory: native/codelapse
         run: |
           cargo fmt --check
           cargo clippy --locked --all-targets -- -D warnings
           cargo test --locked
       - name: Test
+        if: matrix.part != 'packages'
         working-directory: native/codelapse
         env:
           CODELAPSE_TEST_BIN: target/crash/release/codelapse${{ runner.os == 'Windows' && '.exe' || '' }}
+          SHARD: ${{ matrix.part == 'tests-1' && '1/2' || matrix.part == 'tests-2' && '2/2' || '1/1' }}
         # One that never ends is named then, and the others still run.
-        run: node --test --test-concurrency=8 --test-timeout=1200000 test/*.test.mjs
+        run: node --test --test-shard="$SHARD" --test-timeout=1200000 test/*.test.mjs
       - name: Test packages on a Dev Drive
-        if: runner.os == 'Windows'
+        if: matrix.part == 'packages'
         working-directory: native/codelapse
         shell: pwsh
         env:
@@ -89,20 +99,20 @@ jobs:
           New-Item -ItemType Directory V:\test | Out-Null
           Add-MpPreference -ExclusionPath 'V:\test'
           $env:TEMP = $env:TMP = 'V:\test'
-          # The crash tests already ran above. This drive is for sharing the files.
-          node --test --test-name-pattern "^(?!stopped)" test/packages.test.mjs
+          node --test test/packages.test.mjs
           exit $LASTEXITCODE
       - name: Test the extension with it
+        if: matrix.part == 'all' || matrix.part == 'packages'
         run: |
           npm ci
           npx jest --ci --forceExit src/__tests__/engine.test.ts
       - name: Compare plain and compressed packages
-        if: runner.os == 'Windows'
+        if: matrix.part == 'packages'
         run: >
           node native/codelapse/bench/packages.mjs --project .
           --dir "$RUNNER_TEMP/packages" --run typescript/bin/tsc
       - name: Test compressed packages by chance
-        if: runner.os == 'Windows'
+        if: matrix.part == 'packages'
         working-directory: native/codelapse
         env:
           CODELAPSE_COMPRESS_PACKAGES: '1'
