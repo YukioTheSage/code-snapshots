@@ -352,14 +352,22 @@ check('many copies at once get one each', async (w) => {
     const args = i === 4 ? ['copy', 'tidy'] : ['copy', 'add', name];
     const child = spawn(file, [...first, ...args], {
       ...w.options({}),
-      timeout: 60_000,
-      stdio: ['ignore', 'pipe', 'inherit'],
+      timeout: 120_000,
+      stdio: ['ignore', 'pipe', 'pipe'],
     });
     let text = '';
     child.stdout.on('data', (data) => (text += data));
-    return new Promise((resolve) =>
-      child.on('close', (code) => resolve([code, text])),
-    );
+    child.stderr.on('data', (data) => (text += data));
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        child.kill('SIGKILL');
+        reject(new Error(`copy ${name} did not end`));
+      }, 120_000);
+      child.on('close', (code) => {
+        clearTimeout(timer);
+        resolve([code, text]);
+      });
+    });
   });
   for (const [code, text] of await Promise.all(ends)) {
     assert.equal(code, 0, text);

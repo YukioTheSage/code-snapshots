@@ -12,7 +12,7 @@ use crate::cli::call::{Call, Reply};
 use crate::engine::Access;
 use crate::fs::{self, Mode, Sync};
 use crate::git::{common_dir, find_repository, git, prefix};
-use crate::path::{from_system, is_full, join};
+use crate::path::{from_system, is_full, join, without_dots};
 use anyhow::{Context, Result, bail};
 use serde_json::{Value, json};
 
@@ -160,15 +160,16 @@ fn check_is_own_folder(workspace: &str, folder: &str) -> Result<()> {
 fn hooks_folder(call: &Call) -> Result<String> {
     prefix(call.workspace())?;
     let answer = git(call.workspace(), &["rev-parse", "--git-path", "hooks"]).run()?;
-    let folder = answer.trim();
+    let folder = from_system(answer.trim());
     if folder.is_empty() || folder.starts_with('~') {
         bail!("Cannot tell where git keeps its hooks: {folder:?}");
     }
-    Ok(if is_full(folder) {
-        folder.to_owned()
+    let folder = if is_full(&folder) {
+        folder
     } else {
-        join(call.workspace(), folder)
-    })
+        join(call.workspace(), &folder)
+    };
+    Ok(without_dots(&folder))
 }
 
 fn describe(hook: &Hook, action: &str) -> Value {

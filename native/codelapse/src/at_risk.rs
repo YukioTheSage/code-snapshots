@@ -80,11 +80,34 @@ pub struct Found {
     pub spare: Vec<String>,
     /// Whether only the times say of something that it came with an installation.
     pub is_unsure: bool,
-    /// Files that are not as in their package, though the times did not show it, with
-    /// their sizes.
-    pub edited: Vec<(String, u64)>,
+    /// Files that are not as in their package. Only looked for with main.
+    pub edited: Vec<Edited>,
     /// Packages of which nothing is spare, so that they are complete without their tool.
     pub own: Vec<String>,
+}
+
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Edited {
+    pub path: String,
+    pub bytes: u64,
+    /// The times show it too, so that it mostly was in at_risk before.
+    pub is_seen: bool,
+}
+
+impl Edited {
+    /// Adds these to the files that were named when the folder was removed. On Windows, the
+    /// time of a file with several names can have been an old one then.
+    pub fn add_to(all: Vec<Edited>, names: &mut Vec<String>, count: &mut usize, size: &mut u64) {
+        let is_cut = *count > names.len();
+        for one in all {
+            if one.is_seen && (is_cut || names.contains(&one.path)) {
+                continue;
+            }
+            *count += 1;
+            *size += one.bytes;
+            names.push(one.path);
+        }
+    }
 }
 
 impl Found {
@@ -999,6 +1022,10 @@ impl Walk<'_> {
             let is_inside = |spare: &String| spare[path.len()..].contains("/node_modules");
             if all.spare.iter().all(is_inside) {
                 all.own.push(path.to_owned());
+                if all.spare.is_empty() {
+                    // There were none, or those are somebody's own too.
+                    all.own.push(join(path, "node_modules"));
+                }
             }
         }
         // Not if all of it is in the commit.
@@ -1033,6 +1060,11 @@ impl Walk<'_> {
         };
         let is_changed = self.look.changed.contains(path);
         let name = base_name(path);
+        let edited = |is_seen| Edited {
+            path: path.to_owned(),
+            bytes,
+            is_seen,
+        };
         let is_made = match maker {
             Maker::Cache => true,
             // The package manager makes links again.
@@ -1056,7 +1088,7 @@ impl Walk<'_> {
                         Some(Proof::Yes) => true,
                         Some(Proof::No) => return (found, false),
                         Some(Proof::Edited) => {
-                            found.edited.push((path.to_owned(), bytes));
+                            found.edited.push(edited(false));
                             false
                         }
                     }
@@ -1070,6 +1102,14 @@ impl Walk<'_> {
                         {
                             found.is_unsure = true;
                             return (found, false);
+                        }
+                        Original::Differs
+                            if self.look.main.is_some()
+                                && !is_changed
+                                && !self.is_elsewhere(path, &stat) =>
+                        {
+                            found.edited.push(edited(true));
+                            false
                         }
                         original => original == Original::Same,
                     }

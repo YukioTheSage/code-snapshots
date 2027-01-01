@@ -1,6 +1,7 @@
 // Ports, and the command that runs in each new worktree and copy.
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import net from 'node:net';
 import path from 'node:path';
@@ -60,6 +61,8 @@ test('ports that are in use are passed over', async (t) => {
     ['127.0.0.1', port],
     ['0.0.0.0', port + 9],
     ['::1', port + 5],
+    // All addresses of both kinds, as most servers for development do it.
+    ['::', port + 7],
   ]) {
     const server = net.createServer();
     const opened = await new Promise((resolve) => {
@@ -68,10 +71,14 @@ test('ports that are in use are passed over', async (t) => {
     });
     // Not every computer has these addresses.
     if (!opened) continue;
-    const other = w.wt('add', '../new', `b${number}`).port;
-    assert.notEqual(other, port, host);
-    w.wt('remove', '../new');
-    await new Promise((resolve) => server.close(resolve));
+    try {
+      const other = w.wt('add', '../new', `b${number}`).port;
+      // Not number: that is never the first port of a folder, so this could not fail.
+      assert.notEqual(other, port, host);
+      w.wt('remove', '../new');
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   }
 });
 
@@ -137,7 +144,7 @@ check('it is saved for the user, and never read from the project', (w) => {
   w.ok('setup', 'echo ok');
   const file = path.join(w.env.CODELAPSE_HOME, 'setup.json');
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).commands, {
-    [w.dir]: 'echo ok',
+    [w.dir.replaceAll('\\', '/')]: 'echo ok',
   });
   if (!windows) assert.equal(fs.statSync(file).mode & 0o777, 0o600);
   // A clone at another place has no command.
@@ -217,8 +224,11 @@ test('while it runs, and when it is killed', { skip: windows }, async (t) => {
   w.wt('remove', '../other');
   const { out } = w.run(['worktree', 'remove', '../new', '--force']);
   assert.match(out.error, /setup command is still running/);
-  const command = fs.readFileSync(`/proc/${read(w, 'new', 'pid').trim()}/stat`, 'utf8');
-  const parent = Number(command.split(') ')[1].split(' ')[1]);
+  const setupPid = read(w, 'new', 'pid').trim();
+  const parent = Number(
+    spawnSync('ps', ['-o', 'ppid=', '-p', setupPid], { encoding: 'utf8' })
+      .stdout,
+  );
   process.kill(parent, 'SIGKILL');
   await running;
   assert.equal(listed(w, 'new').setup, 'unfinished');

@@ -378,7 +378,11 @@ impl Objects {
         for pack in &other.packs {
             let to = join(&self.dir, base_name(&pack.path));
             // Not every drive can give a file two names.
-            std::fs::hard_link(&pack.path, &to)
+            let linked = match fs::can_move_linked_files(&pack.file) {
+                true => std::fs::hard_link(&pack.path, &to),
+                false => Err(std::io::ErrorKind::Unsupported.into()),
+            };
+            linked
                 .or_else(|_| std::fs::copy(&pack.path, &to).map(drop))
                 .with_context(|| format!("Cannot copy {}", pack.path))?;
         }

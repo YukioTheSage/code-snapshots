@@ -72,7 +72,7 @@ const cleanEnv = Object.fromEntries(
 );
 
 export function workspace(t, engine = program) {
-  const dir = fs.realpathSync(
+  const dir = fs.realpathSync.native(
     fs.mkdtempSync(path.join(os.tmpdir(), 'codelapse-test-')),
   );
   const w = new Workspace(dir, engine);
@@ -82,7 +82,13 @@ export function workspace(t, engine = program) {
     if (!windows) {
       spawnSync('chmod', ['-R', 'u+rwX', dir]);
     }
-    fs.rmSync(dir, { recursive: true, force: true });
+    // One in the background may take a moment to end by itself.
+    fs.rmSync(dir, {
+      recursive: true,
+      force: true,
+      maxRetries: windows ? 20 : 0,
+      retryDelay: 50,
+    });
   });
   fs.writeFileSync(path.join(dir, 'package.json'), '{}\n');
   return w;
@@ -168,7 +174,7 @@ class Workspace {
       encoding: 'utf8',
       maxBuffer: 1 << 28,
       // Today's core can hang on text with old line endings.
-      timeout: 15_000,
+      timeout: windows ? 60_000 : 15_000,
       killSignal: 'SIGKILL',
       env: { ...cleanEnv, ...this.env, ...env },
     };

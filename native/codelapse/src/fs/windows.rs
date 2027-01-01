@@ -5,6 +5,7 @@ use super::{
     DirEntry, Error, Expected, GitStat, Mode, Overwrite, Result, Stat, StatKind, Sync, write_all,
 };
 use compact_str::CompactString;
+use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
 use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
@@ -14,6 +15,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 use windows_sys::Wdk::Storage::FileSystem::NtFlushBuffersFileEx;
 use windows_sys::Win32::Foundation as win;
+use windows_sys::Win32::NetworkManagement::IpHelper::{
+    GetExtendedTcpTable, MIB_TCP6ROW_OWNER_PID, MIB_TCPROW_OWNER_PID, TCP_TABLE_OWNER_PID_LISTENER,
+};
+use windows_sys::Win32::Networking::WinSock::{AF_INET, AF_INET6};
 use windows_sys::Win32::Storage::FileSystem::*;
 use windows_sys::Win32::System::IO::{DeviceIoControl, IO_STATUS_BLOCK};
 use windows_sys::Win32::System::Ioctl::{FSCTL_SET_COMPRESSION, FSCTL_SET_REPARSE_POINT};
@@ -41,9 +46,11 @@ fn last_error() -> Error {
 }
 
 /// The \\?\ prefix lifts the 260 character limit and keeps names such as "aux"
-/// or "file." exactly as they are. It needs backslashes and full paths.
+/// or "file." exactly as they are. It needs backslashes and full paths, and
+/// those paths must not keep `.` or `..`: Windows then looks for folders of
+/// those names.
 fn system_path(path: &str) -> PathBuf {
-    let path = path.replace('/', "\\");
+    let path = crate::path::without_dots(path).replace('/', "\\");
     match path.strip_prefix(r"\\") {
         Some(share) => format!(r"\\?\UNC\{share}").into(),
         None => format!(r"\\?\{path}").into(),
@@ -527,7 +534,16 @@ pub fn remove(path: &str) -> Result<()> {
 }
 
 pub fn remove_dir(path: &str) -> Result<()> {
-    Ok(std::fs::remove_dir(system_path(path))?)
+    let path = system_path(path);
+    retry(|| {
+        std::fs::remove_dir(&path).map_err(|err| {
+            let err = Error::from(err);
+            if matches!(err, Error::Denied | Error::Busy) {
+                clear_read_only(&path);
+            }
+            err
+        })
+    })
 }
 
 pub fn mkdir(path: &str) -> Result<()> {
@@ -654,6 +670,29 @@ fn exists_here(path: &str) -> bool {
     std::fs::symlink_metadata(system_path(path)).is_ok()
 }
 
+/// Whether a folder can get another name while a file in it is open by a name that is
+/// elsewhere. ReFS, which Dev Drives have, refuses that. There, a copy takes no more room
+/// either, in new versions of Windows.
+pub fn can_move_linked_files(file: &File) -> bool {
+    let mut name = [0u16; 16];
+    // SAFETY: the handle is open, and the system writes at most as many characters into
+    // the name as it has. The other parts are not asked for.
+    let ok = unsafe {
+        GetVolumeInformationByHandleW(
+            file.as_raw_handle(),
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+            name.as_mut_ptr(),
+            name.len() as u32,
+        )
+    };
+    let refs: Vec<u16> = "ReFS\0".encode_utf16().collect();
+    ok == 0 || !name.starts_with(&refs)
+}
+
 /// Makes the file look as if it was written now.
 pub fn touch(path: &str) -> Result<()> {
     let file = OpenOptions::new().write(true).open(system_path(path))?;
@@ -669,21 +708,96 @@ pub fn set_mode(_path: &str, _mode: u32) -> Result<()> {
     Ok(())
 }
 
-/// What a program that goes on after this one needs: no window, and none of
-/// the pipes of this one. Whoever reads those would else wait for it too.
-pub fn detach(command: &mut std::process::Command) {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+/// Makes the standard pipes of this program stay here. Windows gives every
+/// inheritable handle to a child, so a program started in the background would
+/// otherwise keep the pipes of a command that has already ended.
+pub fn keep_own_pipes() {
+    use std::os::windows::io::AsRawHandle;
     let pipes = [
         std::io::stdin().as_raw_handle(),
         std::io::stdout().as_raw_handle(),
         std::io::stderr().as_raw_handle(),
     ];
     for pipe in pipes {
+        if pipe.is_null() {
+            continue;
+        }
         // SAFETY: this only changes a flag of the handle, and one that is not
         // valid is refused.
         unsafe { win::SetHandleInformation(pipe, win::HANDLE_FLAG_INHERIT, 0) };
     }
+}
+
+/// What a program that goes on after this one needs: no window, and none of
+/// the pipes of this one. Whoever reads those would else wait for it too.
+pub fn detach(command: &mut std::process::Command) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    keep_own_pipes();
     command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
+}
+
+/// The ports at which any program listens, for one address or for all of them. Trying to get
+/// a port does not show that here: Windows gives it also to who wants it for this computer
+/// only, and asks the user about the firewall if it is for all addresses.
+pub fn ports_in_use() -> HashSet<u16> {
+    // The words in a row before the one with the port, and all of them.
+    let v4 = (AF_INET, 2, size_of::<MIB_TCPROW_OWNER_PID>() / 4);
+    let v6 = (AF_INET6, 5, size_of::<MIB_TCP6ROW_OWNER_PID>() / 4);
+    let ports = [v4, v6].map(|(family, at, width)| {
+        let table = listeners(u32::from(family));
+        let count = table.first().map_or(0, |count| *count as usize);
+        let rows = table.get(1..).unwrap_or_default().chunks_exact(width);
+        // The first two bytes of the word hold the port, the higher one first.
+        let ports = rows.take(count).map(|row| u16::from_be(row[at] as u16));
+        ports.collect::<Vec<_>>()
+    });
+    ports.into_iter().flatten().collect()
+}
+
+/// A number of rows, and the rows. Nothing if the system does not tell.
+fn listeners(family: u32) -> Vec<u32> {
+    let mut table: Vec<u32> = vec![0; 1024];
+    // Others can start to listen between two calls.
+    for _ in 0..8 {
+        let mut size = size_of_val(&table[..]) as u32;
+        // SAFETY: the system writes at most size bytes into the table, or says how many
+        // it needs.
+        let answer = unsafe {
+            GetExtendedTcpTable(
+                table.as_mut_ptr().cast(),
+                &raw mut size,
+                0,
+                family,
+                TCP_TABLE_OWNER_PID_LISTENER,
+                0,
+            )
+        };
+        match answer {
+            win::NO_ERROR => return table,
+            win::ERROR_INSUFFICIENT_BUFFER => table = vec![0; size as usize / 4 + 1024],
+            _ => break,
+        }
+    }
+    Vec::new()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn a_port_is_in_use_as_long_as_somebody_listens() {
+        for address in ["127.0.0.1:0", "[::1]:0"] {
+            let Ok(listener) = TcpListener::bind(address) else {
+                continue;
+            };
+            let port = listener.local_addr().unwrap().port();
+            assert!(ports_in_use().contains(&port), "{address} {port}");
+            drop(listener);
+            assert!(!ports_in_use().contains(&port), "{address} {port}");
+        }
+    }
 }

@@ -227,6 +227,29 @@ check(
   },
 );
 
+check('what is inside a package that somebody put there comes back', (w) => {
+  w.write('package.json', '{}');
+  w.git('add', '-A');
+  w.git('commit', '-qm', 'two');
+  const inner = { 'node_modules/inner/index.js': 'inner\n' };
+  const a = { ...some('a'), ...inner };
+  install(w, 'main', { ...packages, a, d: { ...some('d'), ...inner } });
+  w.wt('add', '../new');
+  // One keeps what is inside it, and the other has nothing there any more.
+  for (const name of fs.readdirSync(w.at('new', 'node_modules/a'))) {
+    if (name !== 'node_modules')
+      fs.rmSync(w.at('new', 'node_modules/a', name), { recursive: true });
+  }
+  fs.rmSync(w.at('new', 'node_modules/d'), { recursive: true });
+  for (const name of ['a', 'd'])
+    put(w, 'new', `node_modules/${name}/own.js`, 'mine\n');
+  const before = tree(w.at('new', 'node_modules'));
+  w.wt('remove', '../new');
+  assert.deepEqual(left(w), ['a/own.js', 'd/own.js']);
+  assert.deepEqual(w.wt('restore').missing, []);
+  assert.deepEqual(tree(w.at('new', 'node_modules')), before);
+});
+
 check('nothing is left if nobody edited anything', (w) => {
   const program = "#!/usr/bin/env node\r\nconsole.log('one');\r\n";
   const inside = 'node_modules/inner/index.js';

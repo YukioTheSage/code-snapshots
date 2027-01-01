@@ -145,7 +145,10 @@ function said(w) {
   fs.rmSync(file, { force: true });
   return text.split('\n').filter(Boolean);
 }
-const packages = (dir) => tree(path.join(dir, 'node_modules'));
+const packages = (dir) =>
+  tree(path.join(dir, 'node_modules')).map((line) =>
+    line.replaceAll(dir, '').replaceAll(dir.replaceAll('\\', '/'), ''),
+  );
 const versionIn = (dir, name) =>
   JSON.parse(fs.readFileSync(path.join(dir, 'node_modules', name, 'package.json'))).version;
 
@@ -601,7 +604,10 @@ test('an installation that goes on meanwhile is never mixed with the old one', a
        const all = JSON.parse(fs.readFileSync(list));
        for (const [at, one] of Object.entries(all.packages)) {
          const old = at.replace(/([^/]+)$/, '.$1-Ab12Cd34');
-         fs.renameSync(at, old);
+         for (let i = 0; ; i++) {
+           try { fs.renameSync(at, old); break; }
+           catch (err) { if (i === 20) throw err; Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20); }
+         }
          one.version = n + '.0.0';
          fs.mkdirSync(at + '/lib', { recursive: true });
          fs.writeFileSync(at + '/package.json', JSON.stringify({ version: one.version }));
@@ -857,6 +863,8 @@ function* moments() {
 test('stopped at any moment, no folder has half of them', STOP, (t) => {
   const w = project(t, { command: [path.resolve(testBin)] });
   workspaces(w);
+  // A link with a full path, as all of them have on Windows, never leads to another folder.
+  fs.symlinkSync(w.path('apps/x'), w.path('node_modules/full'), 'junction');
   const before = packages(w.dir);
   const isWhole = (dir) => {
     assert.deepEqual(packages(dir), before);

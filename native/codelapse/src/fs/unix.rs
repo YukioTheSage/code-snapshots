@@ -494,6 +494,12 @@ fn copy_bytes(mut from: &File, to: &File, buffer: &mut Vec<u8>) -> Result<()> {
     }
 }
 
+/// Whether a folder can get another name while a file in it is open by a name that is
+/// elsewhere.
+pub fn can_move_linked_files(_file: &File) -> bool {
+    true
+}
+
 /// Makes the file look as if it was written now.
 pub fn touch(path: &str) -> Result<()> {
     let file = open(path, OFlags::WRONLY | OFlags::NOFOLLOW, sys::Mode::empty())?;
@@ -557,6 +563,9 @@ pub fn set_mode(path: &str, mode: u32) -> Result<()> {
         sys::Mode::from_raw_mode(mode as sys::RawMode),
     )?)
 }
+
+/// On Unix a child does not keep the pipes of this program unless it is given them.
+pub fn keep_own_pipes() {}
 
 /// What a program that goes on after this one needs: a key that stops this one
 /// must not stop it.

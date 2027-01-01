@@ -488,7 +488,15 @@ pub fn move_links(from: &str, at: &str, to: &str, links: &[String]) -> Result<()
         let Ok(target) = fs::read_folder_link(&link).map(String::from_utf8) else {
             continue;
         };
-        let Some(rest) = target.ok().and_then(|target| inside(&target, from)) else {
+        let Ok(target) = target else {
+            continue;
+        };
+        // Already led to the new folder. A worktree inside the old one would else
+        // be taken for a place in the old one, and the link would be led astray.
+        if inside(&target, to).is_some() {
+            continue;
+        }
+        let Some(rest) = inside(&target, from) else {
             continue;
         };
         fs::remove_folder_link(&link)

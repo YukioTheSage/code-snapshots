@@ -231,12 +231,20 @@ impl Link {
     /// Nothing if one runs already. It counts as running until this is dropped.
     pub fn start_running(&self) -> Result<Option<Held>> {
         let file = open_lock(&self.path(RUNNING))?;
-        Ok(file.try_lock().is_ok().then_some(Held { _file: file }))
+        // Whoever only asks whether one runs has the lock for a moment too.
+        for _ in 0..20 {
+            if file.try_lock().is_ok() {
+                return Ok(Some(Held { _file: file }));
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        Ok(None)
     }
 
     pub fn is_running(&self) -> bool {
         let file = File::open(self.path(RUNNING));
-        file.is_ok_and(|file| matches!(file.try_lock(), Err(TryLockError::WouldBlock)))
+        // Shared, so that two who ask at once do not take each other for it.
+        file.is_ok_and(|file| matches!(file.try_lock_shared(), Err(TryLockError::WouldBlock)))
     }
 
     /// Makes sure that one runs.
@@ -343,5 +351,35 @@ pub fn patient(config: &Config, patience: Duration) -> Config {
     Config {
         timeout: patience,
         ..config.clone()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn it_starts_while_somebody_asks_whether_it_runs() {
+        let dir = std::env::temp_dir().join(format!("codelapse-runs-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let link = Link {
+            dir: crate::path::from_system(&dir.to_string_lossy()),
+            settings: Settings::default(),
+        };
+        let asks = open_lock(&link.path(RUNNING)).unwrap();
+        asks.try_lock_shared().unwrap();
+        // Another one who asks gets the right answer.
+        assert!(!link.is_running());
+        let held = std::thread::scope(|scope| {
+            let starts = scope.spawn(|| link.start_running().unwrap());
+            std::thread::sleep(Duration::from_millis(20));
+            drop(asks);
+            starts.join().unwrap()
+        });
+        assert!(held.is_some() && link.is_running());
+        assert!(link.start_running().unwrap().is_none());
+        drop(held);
+        assert!(!link.is_running());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

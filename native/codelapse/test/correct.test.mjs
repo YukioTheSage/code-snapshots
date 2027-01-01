@@ -25,11 +25,13 @@ import {
 const BINARY = Buffer.from([1, 0, 2, 3, 0xff, 0xfe, 0]);
 
 function correct(number, name, body, { skip = false, onlyNew = false } = {}) {
-  test(`new: ${number}. ${name}`, { skip }, (t) => body(workspace(t, program)));
+  test(`new: ${number}. ${name}`, { skip }, (t) =>
+    body(workspace(t, program), t),
+  );
   if (today && !onlyNew) {
     test(`today still fails: ${number}. ${name}`, { skip }, (t) =>
       assert.rejects(
-        async () => body(workspace(t, today)),
+        async () => body(workspace(t, today), t),
         (err) => {
           t.diagnostic(err.message.slice(0, 200).replaceAll('\n', ' '));
           return true;
@@ -85,14 +87,23 @@ correct(2, 'a binary file that a restore deletes is in the backup', (w) => {
 correct(
   3,
   'a folder that cannot be read is not recorded as deleted',
-  (w) => {
+  (w, t) => {
     w.write('a.txt', 'a');
     w.write('src/b.txt', 'b');
     w.create();
     w.write('a.txt', 'a2');
-    const { snapshot, skipped } = whileBlocked(w.path('src'), 'read', () =>
-      w.ok('snapshot', 'create', 'locked'),
-    );
+    const created = whileBlocked(w.path('src'), 'read', () => {
+      try {
+        fs.readdirSync(w.path('src'));
+        // Administrators keep the right to list a folder after a deny.
+        t.skip('this user can still read a folder that was denied');
+        return null;
+      } catch {
+        return w.ok('snapshot', 'create', 'locked');
+      }
+    });
+    if (!created) return;
+    const { snapshot, skipped } = created;
     w.restore(snapshot.id);
     assert.equal(w.read('src/b.txt'), 'b');
     w.remove('src');

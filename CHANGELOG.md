@@ -190,6 +190,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- On Windows, a path with `.` or `..` is opened as that place. Before, `worktree add ../name`
+  and `git install-hooks` in a folder of the repository could fail, because Windows then
+  looked for a folder named `..`.
+- A program started in the background on Windows no longer keeps the pipes of the command
+  that started it, so that command can end.
+- On Windows a junction is deleted as a link, not as a file, so a folder that holds one
+  can be tidied. Tidying a removed worktree no longer stops at a junction in `node_modules`.
+- A copy made of one that was kept ready points its package links at its own folders
+  before those packages can be used.
+- An edit written in place into a package of pnpm is named in the list of removed worktrees,
+  also if Windows still showed the old time of the file when the worktree was removed.
+- `copy add` works on a Dev Drive. Windows refused to give the new folder its name there.
+- On Windows, a worktree or copy no longer gets a port that another program has for all
+  addresses.
 - Command line versions before 3 let a running VS Code answer. There, a Git commit from a
   snapshot kept files that the snapshot had deleted, added new files without being asked to,
   and first restored your files to the snapshot. Now the program makes the commit and says

@@ -548,11 +548,12 @@ pub fn shrink(repo: &Repo) -> Result<()> {
             Ok((incomplete, found)) => {
                 now.again = found.again;
                 now.own = found.own;
-                for (path, bytes) in found.edited {
-                    now.at_risk_count += 1;
-                    now.at_risk_bytes += bytes;
-                    now.at_risk.push(path);
-                }
+                at_risk::Edited::add_to(
+                    found.edited,
+                    &mut now.at_risk,
+                    &mut now.at_risk_count,
+                    &mut now.at_risk_bytes,
+                );
                 now.at_risk.truncate(NAMED);
                 // Said before the first one goes, as this can be stopped.
                 now.incomplete = incomplete;
@@ -573,12 +574,8 @@ pub fn shrink(repo: &Repo) -> Result<()> {
                                 .with_context(|| format!("Cannot delete {full}"))?;
                         }
                     } else {
-                        match fs::remove(&full) {
-                            Ok(()) | Err(fs::Error::NotFound) => {}
-                            Err(err) => {
-                                return Err(err).with_context(|| format!("Cannot delete {full}"));
-                            }
-                        }
+                        // A junction is not a folder. Deleting it as a file is refused.
+                        fs::remove_tree(&full).with_context(|| format!("Cannot delete {full}"))?;
                     }
                     crash_point();
                 }

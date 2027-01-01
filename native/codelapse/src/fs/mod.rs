@@ -310,6 +310,11 @@ pub fn remove_tree(path: &str) -> Result<()> {
     };
     match lstat(path) {
         Err(Error::NotFound) => return Ok(()),
+        // A junction is a folder that only leads somewhere else. Deleting it as a
+        // file is refused, and following it would delete what it leads to.
+        Ok(stat) if stat.kind == StatKind::Link => {
+            return is_gone(remove_folder_link(path).or_else(|_| remove(path)));
+        }
         Ok(stat) if !stat.is_dir() => return remove(path),
         _ => {}
     }
@@ -318,7 +323,9 @@ pub fn remove_tree(path: &str) -> Result<()> {
         let names = entries.iter().filter_map(|entry| entry.name.as_ref().ok());
         for name in names.take(entries.len().div_ceil(2)) {
             let path = format!("{path}/{name}");
-            let _ = remove(&path).or_else(|_| remove_all(&path));
+            let _ = remove_folder_link(&path)
+                .or_else(|_| remove(&path))
+                .or_else(|_| remove_all(&path));
         }
     });
     match is_gone(remove_all(path)) {
@@ -409,6 +416,10 @@ mod tests {
             assert_eq!(read(&path).unwrap(), content.as_bytes());
         }
         finish_batch(&dir.0).unwrap();
+
+        // A path with .. still names the same file.
+        let through_dots = format!("{}/../{}/file", dir.0, crate::path::base_name(&dir.0));
+        assert_eq!(read(&through_dots).unwrap(), b"");
 
         // A second name must keep the old content.
         std::fs::hard_link(&path, format!("{}/second", dir.0)).unwrap();

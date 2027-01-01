@@ -30,6 +30,7 @@ use std::process::ExitCode;
 
 fn main() -> ExitCode {
     fs::allow_many_open_files();
+    fs::keep_own_pipes();
     let args = std::env::args_os().skip(1);
     // Every name a snapshot can hold is text, so nothing is lost here.
     let args = args.map(|arg| arg.to_string_lossy().into_owned()).collect();
