@@ -860,7 +860,7 @@ function* moments() {
   for (let at = 1; at < 5000; at = at < 25 ? at + 1 : Math.ceil(at * 1.3)) yield at;
 }
 
-describe('stopped anywhere', { concurrency: true }, () => {
+describe('stopped anywhere', { concurrency: 2 }, () => {
 test('stopped at any moment, no folder has half of them', STOP, (t) => {
   const w = project(t, { command: [path.resolve(testBin)] });
   workspaces(w);

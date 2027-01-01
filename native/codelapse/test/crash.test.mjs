@@ -23,7 +23,7 @@ const rounds = Number(process.env.CODELAPSE_CRASH_ROUNDS ?? 60);
 
 // These stop the program hundreds of times. On Windows that is most of the job,
 // so they run beside each other. Each has a folder of its own.
-describe('stopped anywhere', { concurrency: true }, () => {
+describe('stopped anywhere', { concurrency: 2 }, () => {
 const check = (name, body) =>
   test(name, { skip: !bin && 'CODELAPSE_TEST_BIN is not set' }, (t) =>
     body(workspace(t, engine), t),
