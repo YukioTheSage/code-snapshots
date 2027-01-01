@@ -7,7 +7,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { windows, workspace } from './engine.mjs';
 
@@ -406,6 +406,7 @@ function* moments() {
   for (let n = 1; ; n += n < 60 ? 1 : 7) yield n;
 }
 
+describe('stopped anywhere', { concurrency: true }, () => {
 check(
   'making a spare can be stopped at any moment',
   (w) => {
@@ -507,6 +508,7 @@ check(
   },
   STOP,
 );
+});
 
 /** Numbers that are the same in every run. */
 function randomizer(state) {

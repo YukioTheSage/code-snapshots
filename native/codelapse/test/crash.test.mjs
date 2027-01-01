@@ -10,7 +10,7 @@ import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import { isDeepStrictEqual } from 'node:util';
 import { Agent } from './agent.mjs';
 import { windows, workspace } from './engine.mjs';
@@ -21,6 +21,9 @@ const bin =
 const engine = { name: 'new', command: [bin] };
 const rounds = Number(process.env.CODELAPSE_CRASH_ROUNDS ?? 60);
 
+// These stop the program hundreds of times. On Windows that is most of the job,
+// so they run beside each other. Each has a folder of its own.
+describe('stopped anywhere', { concurrency: true }, () => {
 const check = (name, body) =>
   test(name, { skip: !bin && 'CODELAPSE_TEST_BIN is not set' }, (t) =>
     body(workspace(t, engine), t),
@@ -686,4 +689,5 @@ check('a step that is stopped leaves no half of a request', (w) => {
     const saved = fs.readdirSync(w.path('.snapshots/store/requests'));
     assert.equal(saved.length, requests.length);
   }
+});
 });

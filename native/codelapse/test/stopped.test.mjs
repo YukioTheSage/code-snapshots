@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { test } from 'node:test';
+import { describe, test } from 'node:test';
 import { windows } from './engine.mjs';
 import { looks, put, repository } from './repository.mjs';
 
@@ -50,6 +50,7 @@ function stopAtMoments(attempt) {
   }
 }
 
+describe('stopped anywhere', { concurrency: true }, () => {
 const memory = '/dev/shm';
 const hasOther =
   fs.existsSync(memory) && fs.statSync(memory).dev !== fs.statSync(os.tmpdir()).dev;
@@ -165,4 +166,5 @@ test('a copy', options, (t) => {
     });
   }
   assert.deepEqual(fs.readdirSync(w.at('main-copies')), ['one']);
+});
 });
