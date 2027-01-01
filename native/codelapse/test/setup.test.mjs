@@ -73,10 +73,13 @@ test('ports that are in use are passed over', async (t) => {
     });
     // Not every computer has these addresses.
     if (!opened) continue;
-    const other = w.wt('add', '../new', `b${number}`).port;
-    assert.notEqual(other, port, host);
-    w.wt('remove', '../new');
-    await new Promise((resolve) => server.close(resolve));
+    try {
+      const other = w.wt('add', '../new', `b${number}`).port;
+      assert.notEqual(other, number, host);
+      w.wt('remove', '../new');
+    } finally {
+      await new Promise((resolve) => server.close(resolve));
+    }
   }
 });
 

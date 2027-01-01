@@ -67,7 +67,7 @@ jobs:
         env:
           CODELAPSE_TEST_BIN: target/crash/release/codelapse${{ runner.os == 'Windows' && '.exe' || '' }}
         # One that never ends is named then, and the others still run.
-        run: node --test --test-timeout=1200000 test/*.test.mjs
+        run: node --test --test-concurrency=8 --test-timeout=1200000 test/*.test.mjs
       - name: Test packages on a Dev Drive
         if: runner.os == 'Windows'
         working-directory: native/codelapse
