@@ -711,17 +711,16 @@ pub fn detach(command: &mut std::process::Command) {
     command.creation_flags(CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP);
 }
 
-/// Whether no other program has this port, for this computer or for all addresses. Nothing
-/// listens there meanwhile, so the firewall has nothing to ask. The standard library must
-/// have used the network before, as that starts it.
+/// Whether no other program has this port, for one address or for all of them. Only who asks
+/// for all addresses, and for itself alone, hears of both. Nothing listens there meanwhile,
+/// so the firewall has nothing to ask. The standard library must have used the network
+/// before, as that starts it.
 pub fn is_port_all_ours(port: u16) -> bool {
     let v4 = net::SOCKADDR_IN {
         sin_family: net::AF_INET,
         sin_port: port.to_be(),
         sin_addr: net::IN_ADDR {
-            S_un: net::IN_ADDR_0 {
-                S_addr: u32::from(std::net::Ipv4Addr::LOCALHOST).to_be(),
-            },
+            S_un: net::IN_ADDR_0 { S_addr: 0 },
         },
         sin_zero: [0; 8],
     };
@@ -730,9 +729,7 @@ pub fn is_port_all_ours(port: u16) -> bool {
         sin6_port: port.to_be(),
         sin6_flowinfo: 0,
         sin6_addr: net::IN6_ADDR {
-            u: net::IN6_ADDR_0 {
-                Byte: std::net::Ipv6Addr::LOCALHOST.octets(),
-            },
+            u: net::IN6_ADDR_0 { Byte: [0; 16] },
         },
         Anonymous: net::SOCKADDR_IN6_0 { sin6_scope_id: 0 },
     };

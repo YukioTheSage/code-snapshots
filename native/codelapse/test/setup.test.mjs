@@ -65,6 +65,8 @@ test('ports that are in use are passed over', async (t) => {
     ['::', port + 7],
   ]) {
     const server = net.createServer();
+    // If this fails, the file still has to come to its end.
+    server.unref();
     const opened = await new Promise((resolve) => {
       server.once('error', () => resolve(false));
       server.listen(number, host, () => resolve(true));

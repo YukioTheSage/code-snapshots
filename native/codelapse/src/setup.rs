@@ -88,7 +88,7 @@ pub fn is_free(port: u16) -> bool {
 }
 
 /// Windows and macOS let a program listen at a port of this computer that another one has
-/// for all addresses. Trying to get it for all addresses too would show that, but then the
+/// for all addresses. Listening for all addresses too would show that, but then the
 /// firewall asks the user about CodeLapse.
 #[cfg(windows)]
 fn is_taken_for_all(port: u16) -> bool {
