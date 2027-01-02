@@ -102,11 +102,15 @@ pub fn bring_requests(
         let old = request.gone.iter().find(|gone| gone.id == step);
         let timestamp = old.map(|gone| gone.timestamp);
         let timestamp = timestamp.or_else(|| Some(from.snapshot(&step)?.timestamp));
+        let there = from.snapshot(&step).and_then(|one| one.step.as_ref());
+        let overlaps =
+            old.is_some_and(|gone| gone.overlaps) || there.is_some_and(|one| one.overlaps);
         steps.push(GoneStep {
             sequence: merge.sequence,
             timestamp: timestamp.unwrap_or(merge.timestamp),
             files,
             merge: merge.id.clone(),
+            overlaps,
             id: step,
         });
     }

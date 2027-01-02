@@ -146,8 +146,8 @@ Another command is still running. Wait and try again, or give it more time with
 ### The steps of an agent are not saved
 
 - Start the agent again after `codelapse agent setup`.
-- Codex runs hooks only after you trust them: type `/hooks` in it. Copilot and Cursor run
-  them only in a folder that you trust.
+- Codex runs hooks only after you trust them: type `/hooks` in it. Copilot and Grok Build run
+  them only in a folder that you trust. In the terminal app of Grok Build, type `/hooks-trust`.
 - The hooks have to be in the folder where you start the agent. `workspace` in the answer
   of `codelapse agent setup` shows where they are.
 - Steps that change no file, or only files that snapshots leave out, are not listed.

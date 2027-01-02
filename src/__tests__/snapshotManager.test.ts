@@ -196,7 +196,11 @@ describe('restoring', () => {
       },
     });
     const manager = await managerFor(engine);
-    (vscode.window as any).visibleTextEditors = [editor('src/m.ts', true)];
+    // Its tab can be behind another one.
+    Object.assign(vscode.window, { visibleTextEditors: [] });
+    Object.assign(vscode.workspace, {
+      textDocuments: [editor('src/m.ts', true).document],
+    });
     const changes = await manager.calculateRestoreChanges(
       snapshot('a', 1),
       ROOT,
@@ -209,6 +213,7 @@ describe('restoring', () => {
       ['~ src/m.ts *', 'M', true],
       ['- d', 'D', false],
     ]);
+    Object.assign(vscode.workspace, { textDocuments: [] });
   });
 
   it('reports what the program did and which editors differ', async () => {
@@ -273,7 +278,7 @@ describe('restoring', () => {
     await manager.restoreSingleFile('a', 'a.txt');
     expect(asked(engine, 'restoreSnapshot')[0][1]).toEqual({
       id: 'a',
-      options: { selectedFiles: ['a.txt'] },
+      options: { backup: true, selectedFiles: ['a.txt'] },
     });
     for (const file of ['gone.txt', 'other.txt']) {
       await expect(manager.restoreSingleFile('a', file)).rejects.toThrow(

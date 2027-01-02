@@ -163,6 +163,26 @@ console.log('Tests: 1 passed, 0 failed');
   assert.match(textOf(failed), /Do not change good code/);
 });
 
+check('a server that the tests leave behind does not hold up the answer', (w) => {
+  writeProject(w, ['src/cart.js']);
+  w.write(
+    'leaves.mjs',
+    `import { spawn } from 'node:child_process';
+const server = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 6000)'], { stdio: 'inherit' });
+server.unref();
+console.log('Tests: 1 passed, 0 failed');
+process.exitCode = 3;
+`,
+  );
+  const start = Date.now();
+  const ran = w.run(['check', 'node', 'leaves.mjs']);
+  const took = Date.now() - start;
+  assert.equal(ran.code, 3);
+  assert.match(textOf(ran), /1 passed/);
+  // It was 4 s on top of the rest. The server itself runs for 6.
+  assert.ok(took < 3500, `${took} ms`);
+});
+
 check('edits while the tests run do not count as a pass', (w) => {
   writeProject(w, ['src/cart.js']);
   w.write(

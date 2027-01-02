@@ -410,17 +410,14 @@ describe('SemanticChunkingStrategy', () => {
         'snapshot1',
       );
 
-      expect(chunks).toHaveLength(1);
-
-      // Dependencies should be extracted (may be in the function chunk or overall chunk)
-      const allDependencies = chunks.flatMap(
-        (chunk) => chunk.enhancedMetadata.dependencies,
+      // The imports are a part of their own.
+      expect(chunks).toHaveLength(2);
+      const [imports, body] = chunks;
+      expect(imports.enhancedMetadata.dependencies).toEqual(
+        expect.arrayContaining(['some-module', 'utils']),
       );
-      expect(allDependencies.length).toBeGreaterThanOrEqual(0); // Dependencies extraction is working
-
-      // The function should be properly identified
-      expect(chunks[0].enhancedMetadata.semanticType).toBe('function');
-      expect(chunks[0].enhancedMetadata.symbols).toContain('myFunction');
+      expect(body.enhancedMetadata.semanticType).toBe('function');
+      expect(body.enhancedMetadata.symbols).toContain('myFunction');
     });
   });
 
@@ -444,13 +441,11 @@ describe('SemanticChunkingStrategy', () => {
         'snapshot1',
       );
 
-      expect(chunks).toHaveLength(1);
-      expect(chunks[0].contextInfo.surroundingContext).toContain(
-        'context before',
-      );
-      expect(chunks[0].contextInfo.surroundingContext).toContain(
-        'context after',
-      );
+      expect(chunks).toHaveLength(3);
+      const { surroundingContext } = chunks[1].contextInfo;
+      expect(chunks[1].enhancedMetadata.symbols).toEqual(['targetFunction']);
+      expect(surroundingContext).toContain('context before');
+      expect(surroundingContext).toContain('context after');
     });
   });
 

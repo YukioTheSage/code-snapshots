@@ -7,6 +7,7 @@ use super::objects::sha256;
 use super::restore::{Found, Journal, Planner, carry_out, keep_unsaved_work, look_at};
 use super::save::{self, Details};
 use super::snapshot::Step;
+use super::steps;
 use super::tree::FileMap;
 use super::{Config, Hash, Kind, Snapshot, Store, TreeEntry};
 use crate::fs;
@@ -281,12 +282,14 @@ pub fn write(
     crash_point();
     Journal::remove(store)?;
 
-    let saved = save::create_for_step(store, config, wish.after, |store, _| {
-        Ok(Some(Step {
+    let during_command = steps::is_command_under_way(store);
+    let saved = save::create_for_step(store, config, wish.after, |store: &Store, _| {
+        let step = Step {
             before: store.put_files(&old),
             after: store.put_files(&new),
             ..wish.step
-        }))
+        };
+        Ok((Some(step), during_command))
     });
     let snapshot = saved.unwrap_or_else(|err| {
         // The files are as they should be, so this can only warn.

@@ -231,7 +231,9 @@ linked('files with other ends of lines are the same', two, undefined, ([ann, bob
   assert.deepEqual([changed(ann), changed(bob)], [[], []]);
 });
 
-linked('secrets are not sent, and nothing can be read on the server', two, undefined, ([ann, bob], { outer }) => {
+// Three letters such as "bob" are now and then in what is encrypted, by chance.
+const longNames = ['ann-at-home', 'bob-at-work'];
+linked('secrets are not sent, and nothing can be read on the server', longNames, undefined, ([ann, bob], { outer }) => {
   ann.write('.env', 'KEY=hunter2hunter2\n');
   ann.write('server.pem', 'hunter2hunter2\n');
   ann.write('src/plainly-named.txt', 'some very plain text\n');
@@ -253,12 +255,12 @@ linked('secrets are not sent, and nothing can be read on the server', two, undef
   const text = all.join('\n');
   const { code } = ann.ok('link', 'code');
   const secret = JSON.parse(Buffer.from(code.split('-').slice(1).join('-'), 'base64url').subarray(0, -4)).s;
-  for (const word of ['plain', 'hunter2', 'a.txt', 'ann', 'bob', secret]) {
+  for (const word of ['plain', 'hunter2', 'a.txt', ...longNames, secret]) {
     assert.ok(!text.includes(word), word);
   }
   // Only this user can look into the folder with the secret.
   if (!windows) {
-    assert.equal(fs.statSync(outer.path('home-ann')).mode & 0o777, 0o700);
+    assert.equal(fs.statSync(outer.path(`home-${ann.name}`)).mode & 0o777, 0o700);
   }
   // A project that somebody passes on brings no link with it.
   const found = Object.keys(ann.files());

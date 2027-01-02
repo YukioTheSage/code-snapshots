@@ -1,5 +1,6 @@
 //! What the user asked agents for, and which request a line is there for.
 
+use super::who::in_words;
 use crate::cli::call::{Call, Reply};
 use crate::engine::copies::has_link_above;
 use crate::engine::requests::{self, Request};
@@ -19,10 +20,14 @@ use std::ops::Range;
 pub const NAMED: usize = 20;
 
 pub fn run_why(call: &Call) -> Result<Reply> {
-    let (file, asked) = split_place(call.workspace(), call.arg(0));
+    let (file, asked) = split_place(call.arg(0), |file| {
+        let path = call.inside(file);
+        path.is_ok_and(|path| fs::exists(&join(call.workspace(), &path)))
+    });
     let file = call.inside(file)?;
     let text = read_text(call.workspace(), &file)?;
     let count = text.lines().count();
+    let asked_for_some = asked.is_some();
     let asked = asked.unwrap_or(0..count);
     if asked.end > count {
         let lines = if count == 1 { "line" } else { "lines" };
@@ -64,14 +69,19 @@ pub fn run_why(call: &Call) -> Result<Reply> {
             ),
         );
     }
+    if !call.has("json") {
+        let asked = text.lines().skip(asked.start).take(asked.len());
+        let asked: Vec<&str> = asked.filter(|_| asked_for_some).collect();
+        reply.words = Some(in_words(&reply.fields, &asked));
+    }
     Ok(reply)
 }
 
 /// Takes "src/a.rs:12" and "src/a.rs:12-20" apart, and also "src/a.rs:12:5", as many
 /// programs write a line and a column.
-fn split_place<'a>(workspace: &str, typed: &'a str) -> (&'a str, Option<Range<usize>>) {
+fn split_place(typed: &str, exists: impl Fn(&str) -> bool) -> (&str, Option<Range<usize>>) {
     let (mut file, mut lines) = (typed, None);
-    while !fs::exists(&join(workspace, file))
+    while !exists(file)
         && let Some((name, place)) = file.rsplit_once(':')
         && let Some(place) = parse_lines(place)
     {
@@ -123,6 +133,10 @@ fn describe(store: &Store, origin: &Origin, shown: &mut Object) -> Option<String
                 }
             }
             add("timestamp", gone.timestamp.into());
+            add("session", request.session.as_str().into());
+            if gone.overlaps {
+                add("isCertain", false.into());
+            }
             return Some(request.id);
         }
         Origin::Step(id) => ("agent", id),
@@ -143,6 +157,12 @@ fn describe(store: &Store, origin: &Origin, shown: &mut Object) -> Option<String
     add("snapshot", id.as_str().into());
     add("description", snapshot.description.as_str().into());
     add("timestamp", snapshot.timestamp.into());
+    if let Some(step) = step.filter(|_| !is_copy) {
+        add("session", step.session.as_str().into());
+        if step.overlaps {
+            add("isCertain", false.into());
+        }
+    }
     if let Origin::Other { is_certain, .. } = origin {
         add("isCertain", (*is_certain).into());
     }
@@ -276,7 +296,7 @@ mod tests {
 
     #[test]
     fn a_place_is_a_file_with_or_without_lines() {
-        let split = |typed| split_place("/no/such/folder", typed);
+        let split = |typed| split_place(typed, |_| false);
         assert_eq!(split("a.rs"), ("a.rs", None));
         assert_eq!(split("a.rs:3"), ("a.rs", Some(2..3)));
         assert_eq!(split("a.rs:3-5"), ("a.rs", Some(2..5)));

@@ -2,7 +2,7 @@
 
 use super::scan::{Options, Scan, scan};
 use super::snapshot::Step;
-use super::{Config, Hash, Snapshot, Store};
+use super::{Config, Hash, Snapshot, Store, steps};
 use crate::git;
 use crate::util::{drop_later, now_ms, random_hex, warn};
 use anyhow::{Result, bail};
@@ -41,19 +41,20 @@ pub fn create_if_changed(
 
 /// Saves the workspace after a step. look_at gets the snapshot as it would be and
 /// tells what the step did. If that is nothing, a snapshot is only made when the
-/// newest ones do not hold all of this.
+/// newest ones do not hold all of this. It also tells whether what is new and in no
+/// step can be from a command, as this step is still noted as one that goes on.
 pub fn create_for_step(
     store: &mut Store,
     config: &Config,
     details: Details,
-    look_at: impl FnOnce(&Store, &Snapshot) -> Result<Option<Step>>,
+    look_at: impl FnOnce(&Store, &Snapshot) -> Result<(Option<Step>, bool)>,
 ) -> Result<Option<Snapshot>> {
     let (mut snapshot, scan) = prepare(store, config, details, &[])?;
-    let step = look_at(store, &snapshot);
-    if step.is_err() {
+    let looked = look_at(store, &snapshot);
+    if looked.is_err() {
         store.objects.discard();
     }
-    snapshot.step = step?;
+    (snapshot.step, snapshot.during_command) = looked?;
     if snapshot.step.is_none() && is_saved_already(store, &snapshot) {
         make_none(store, scan);
         return Ok(None);
@@ -203,6 +204,7 @@ fn describe(store: &Store, config: &Config, details: Details, scan: &Scan) -> Sn
         file_count: scan.file_count,
         total_bytes: scan.total_bytes,
         skipped: scan.skipped.clone(),
+        during_command: steps::is_command_under_way(store),
         ..Snapshot::default()
     }
 }

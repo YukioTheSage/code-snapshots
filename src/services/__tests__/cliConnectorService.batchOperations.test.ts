@@ -208,6 +208,10 @@ describe('CliConnectorService - Batch Operations', () => {
 
     // Mock vscode workspace
     (vscode.workspace as any) = {
+      createFileSystemWatcher: () => ({
+        onDidDelete: () => ({ dispose: jest.fn() }),
+        dispose: jest.fn(),
+      }),
       workspaceFolders: [
         {
           uri: { fsPath: '/test/workspace' },

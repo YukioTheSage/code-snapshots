@@ -21,30 +21,37 @@ import {
 
 const FILES_LISTED = 8;
 
+/** The snapshot with the files as they were before the last restore. */
+let lastBackup: { id: string; file?: string } | undefined;
+
+/** Every restore calls this, or the undo would take back an older one. */
+function setBackup(id: string | undefined, file?: string): void {
+  lastBackup = id === undefined ? undefined : { id, file };
+  void vscode.commands.executeCommand(
+    'setContext',
+    'vscode-snapshots.canUndoRestore',
+    lastBackup !== undefined,
+  );
+}
+
 export function registerRestoreCommands(deps: CommandDependencies): void {
   const { snapshotManager } = deps;
-  /** The snapshot with the files as they were before the last restore. */
-  let backupId: string | undefined;
-  const setBackup = (id: string | undefined) => {
-    backupId = id;
-    void vscode.commands.executeCommand(
-      'setContext',
-      'vscode-snapshots.canUndoRestore',
-      id !== undefined,
-    );
-  };
+  lastBackup = undefined;
 
   const undo = async () => {
-    const backup = backupId && snapshotManager.getSnapshotById(backupId);
-    if (!backup) {
+    const backup = lastBackup && snapshotManager.getSnapshotById(lastBackup.id);
+    if (!lastBackup || !backup) {
       void vscode.window.showInformationMessage('There is no restore to undo.');
       return;
     }
-    const changes = await changesOf(deps, backup);
+    const { file } = lastBackup;
+    const changes = (await changesOf(deps, backup)).filter(
+      ({ relativePath }) => file === undefined || relativePath === file,
+    );
     if (await saveOpenFiles(deps, changes, 'Undo the restore')) {
-      const result = await apply(deps, backup);
+      const result = await apply(deps, backup, file);
       // Undoing twice brings the restored files back.
-      setBackup(result.backupId);
+      setBackup(result.backupId, file);
       tellWhatWasLeft(result);
       showDone('Restore undone');
     }
@@ -56,18 +63,18 @@ export function registerRestoreCommands(deps: CommandDependencies): void {
       async (argument?: SnapshotArgument | string) => {
         const snapshot = await snapshotFor(deps, argument, 'Restore Snapshot');
         if (snapshot) {
-          await restoreSnapshot(deps, snapshot, setBackup);
+          await restoreSnapshot(deps, snapshot);
         }
       },
     ],
     undoRestore: ['Could not undo the restore', undo],
     previousSnapshot: [
       'Could not go to the previous snapshot',
-      () => navigate(deps, 'previous', setBackup),
+      () => navigate(deps, 'previous'),
     ],
     nextSnapshot: [
       'Could not go to the next snapshot',
-      () => navigate(deps, 'next', setBackup),
+      () => navigate(deps, 'next'),
     ],
     restoreFileFromSnapshot: [
       'Could not restore the file',
@@ -84,7 +91,6 @@ export function registerRestoreCommands(deps: CommandDependencies): void {
 export async function restoreSnapshot(
   deps: CommandDependencies,
   snapshot: Snapshot,
-  setBackup: (id: string | undefined) => void = () => undefined,
 ): Promise<boolean> {
   const name = nameOf(snapshot);
   const changes = await changesOf(deps, snapshot);
@@ -141,10 +147,15 @@ async function changesOf(
 async function apply(
   { snapshotManager }: CommandDependencies,
   snapshot: Snapshot,
+  file?: string,
 ): Promise<RestoreResult> {
   return await vscode.window.withProgress(
     { location: vscode.ProgressLocation.Window, title: 'Restoring files' },
-    () => snapshotManager.applySnapshotRestore(snapshot.id, { backup: true }),
+    () =>
+      snapshotManager.applySnapshotRestore(snapshot.id, {
+        backup: true,
+        ...(file !== undefined && { selectedFiles: [file] }),
+      }),
   );
 }
 
@@ -233,7 +244,6 @@ function tellWhatWasLeft({ skipped, divergentBuffers }: RestoreResult): void {
 async function navigate(
   deps: CommandDependencies,
   direction: 'previous' | 'next',
-  setBackup: (id: string | undefined) => void,
 ): Promise<void> {
   const { snapshotManager } = deps;
   const index = snapshotManager.getNavigationTargetIndex(direction);
@@ -278,7 +288,7 @@ async function restoreFile(
       {
         modal: true,
         detail:
-          'If the file as it is now is in no snapshot, one is taken first.',
+          'Your files as they are now are saved as a snapshot first, so you can undo this.',
       },
       'Restore',
     );
@@ -296,7 +306,11 @@ async function restoreFile(
     return;
   }
   const { snapshotManager } = deps;
-  await snapshotManager.restoreSingleFile(snapshot.id, file);
+  const { backupId } = await snapshotManager.restoreSingleFile(
+    snapshot.id,
+    file,
+  );
+  setBackup(backupId, file);
   showDone(`Restored ${file}`);
   const root = snapshotManager.getWorkspaceRoot();
   if (root) {

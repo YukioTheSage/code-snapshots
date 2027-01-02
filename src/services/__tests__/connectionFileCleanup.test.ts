@@ -1,4 +1,5 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
+import { execFileSync } from 'child_process';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
@@ -54,6 +55,43 @@ describe('closing the window', () => {
     fs.writeFileSync(file, JSON.stringify({ authToken: 'theirs' }));
     service.dispose();
     expect(fs.existsSync(file)).toBe(true);
+  });
+
+  it('writes the file again when the other window has closed', () => {
+    fs.writeFileSync(file, JSON.stringify({ authToken: 'theirs' }));
+    (service as any).restoreConnectionFile(false);
+    const token = () => JSON.parse(fs.readFileSync(file, 'utf8')).authToken;
+    expect(token()).toBe('theirs');
+    fs.unlinkSync(file);
+    (service as any).restoreConnectionFile(false);
+    expect(token()).toBe('mine');
+  });
+
+  it('takes the file over when this window is the one in use', () => {
+    fs.writeFileSync(file, JSON.stringify({ authToken: 'theirs' }));
+    (service as any).restoreConnectionFile(true);
+    expect(JSON.parse(fs.readFileSync(file, 'utf8')).authToken).toBe('mine');
+  });
+
+  it('does not bring back a folder that was deleted', () => {
+    fs.rmSync(root, { recursive: true });
+    (service as any).restoreConnectionFile(false);
+    expect(fs.existsSync(root)).toBe(false);
+  });
+
+  it('is not shown by Git, also in a folder of the repository', async () => {
+    const git = (...args: string[]) =>
+      execFileSync('git', args, { cwd: root, encoding: 'utf8' });
+    git('init', '-q');
+    const inner = path.join(root, 'a folder', '.vscode', path.basename(file));
+    fs.mkdirSync(path.dirname(inner), { recursive: true });
+    fs.writeFileSync(inner, '{}');
+    await (service as any).hideFromGit(inner);
+    await (service as any).hideFromGit(file);
+    expect(git('status', '--porcelain')).toBe('');
+    const list = path.join(root, '.git', 'info', 'exclude');
+    const lines = fs.readFileSync(list, 'utf8').split('\n');
+    expect(lines.filter((line) => /codelapse/.test(line))).toHaveLength(1);
   });
 
   it('can log after the output channel is closed', () => {

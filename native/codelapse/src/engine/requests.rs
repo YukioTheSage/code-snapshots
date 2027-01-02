@@ -52,6 +52,9 @@ pub struct GoneStep {
     /// that of the merge.
     #[serde(skip_serializing_if = "String::is_empty")]
     pub merge: String,
+    /// Something else ran at the same time and may have written some of this.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub overlaps: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
@@ -195,6 +198,7 @@ pub fn note_lines(store: &Store, snapshot: &Snapshot) {
             timestamp: snapshot.timestamp,
             files,
             merge: String::new(),
+            overlaps: step.overlaps,
         });
         request.gone.sort_by_key(|gone| gone.sequence);
         save(store, &request)

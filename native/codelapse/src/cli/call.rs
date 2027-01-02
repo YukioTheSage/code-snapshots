@@ -80,9 +80,7 @@ fn find_workspace<'a>(start: &'a str, homes: &[String]) -> &'a str {
         "tsconfig.json",
         ".vscode/codelapse.json",
     ];
-    const LEVELS: usize = 10;
     std::iter::successors(Some(start), |folder| Some(parent(folder)))
-        .take(LEVELS)
         .take_while(|folder| !folder.is_empty() && !homes.iter().any(|home| is_same(home, folder)))
         .find(|folder| {
             SIGNS
@@ -196,10 +194,21 @@ impl<'a> Call<'a> {
         })
     }
 
-    /// A path the user typed, as snapshots name it.
+    /// A path the user typed, as snapshots name it. It starts where the command was run,
+    /// as for every other program. Through the API, paths start at the workspace.
     pub fn inside(&self, typed: &str) -> Result<String> {
-        path::inside(self.workspace(), typed)
-            .with_context(|| format!("{typed} is not inside the workspace"))
+        let workspace = self.workspace();
+        let inside = if self.from_api {
+            path::inside(workspace, typed)
+        } else {
+            path::inside_from(workspace, &self.session.folder, typed)
+        };
+        inside.with_context(|| format!("{typed} is not inside the workspace"))
+    }
+
+    /// The same as text for the answer. A wrong one is shown as it was typed.
+    pub fn named(&self, typed: &str) -> String {
+        self.inside(typed).unwrap_or_else(|_| typed.to_owned())
     }
 
     /// The paths given with --files.
@@ -251,6 +260,8 @@ pub struct Reply {
     pub printed: bool,
     /// What the program ends with, if that says more than whether it worked.
     pub code: Option<i32>,
+    /// The same for people, which is printed instead at a terminal.
+    pub words: Option<String>,
 }
 
 impl Reply {
@@ -262,6 +273,7 @@ impl Reply {
             failed: false,
             printed: false,
             code: None,
+            words: None,
         }
     }
 

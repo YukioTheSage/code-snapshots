@@ -121,7 +121,8 @@ without a question. These too save your work in a snapshot first, and can be
 undone.
 
 **One file:** choose **Restore File...** on the file in the list,
-or under **CodeLapse** in the right-click menu of its tab.
+or under **CodeLapse** in the right-click menu of its tab. **CodeLapse: Undo Last
+Restore** then takes back only that file.
 
 ## Finding a snapshot
 
@@ -249,7 +250,7 @@ snapshot you can look at all it did, and take it back.
   file with its instructions, such as `AGENTS.md` or `CLAUDE.md`. It then takes the
   snapshots itself.
 - **Every step, by itself:** run `codelapse agent setup claude` in a terminal, or `codex`,
-  `copilot` or `cursor`. Then you can
+  `copilot` or `grok`. Then you can
   [take back a single step](../cli/README.md#save-every-step-of-an-agent) and keep
   everything that came after it.
 - **Why is this line here?** After `codelapse config set saveAgentRequests true`, CodeLapse also

@@ -10,7 +10,6 @@ use crate::engine::restore::{Preview, preview, restore};
 use crate::engine::save::{self, Details};
 use crate::engine::{Access, Snapshot, Store};
 use crate::json::{Object, add_content};
-use crate::path;
 use crate::util::start_threads;
 use anyhow::{Context, Result, bail};
 use rayon::prelude::*;
@@ -205,7 +204,7 @@ fn run_show(call: &Call) -> Result<Reply> {
     }
     if let Some(typed) = call.text("content") {
         let mut file = Object::new();
-        file.insert("filePath".into(), typed.into());
+        file.insert("filePath".into(), call.named(typed).into());
         add_content(
             &mut file,
             "content",
@@ -222,9 +221,10 @@ pub fn read_file_in(
     snapshot: &Snapshot,
     typed: &str,
 ) -> Result<Vec<u8>> {
-    let entry = path::inside(call.workspace(), typed)
-        .and_then(|path| store.find_file(&snapshot.root, &path))
-        .with_context(|| format!("File {typed} not found in snapshot {}", snapshot.id))?;
+    let path = call.named(typed);
+    let entry = store
+        .find_file(&snapshot.root, &path)
+        .with_context(|| format!("File {path} not found in snapshot {}", snapshot.id))?;
     store.objects.get(&entry.hash)
 }
 

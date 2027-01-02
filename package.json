@@ -1051,6 +1051,10 @@
   },
   "dependencies": {
     "java-parser": "^2.3.3",
-    "minimatch": "^10.0.1"
+    "minimatch": "^11.0.33"
+  },
+  "overrides": {
+    "lodash": "^4.18.1",
+    "lodash-es": "^4.18.1"
   }
 }

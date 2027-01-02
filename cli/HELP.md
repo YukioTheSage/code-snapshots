@@ -10,7 +10,7 @@ Usage: codelapse <command> [options]
 
 Commands:
   status                               Show the workspace and its snapshots
-  why <file:line>                      Say which agent wrote a line, and what the user asked for
+  why <file:line>                      Say which agent wrote a line, and what the user asked for. In a terminal it answers in words, and with --json or in a script as JSON
   check <command>                      Run the tests in this folder and show their output. If they fail, say what changed since they last passed. Ends with their exit code. --json answers with JSON; --silent prints nothing
   setup [command]                      Save a command that runs in each new worktree and copy, such as "npm install"
   api [method]                         Call one method of the API with JSON
@@ -39,7 +39,7 @@ Groups, each with its own --help:
   chunk, ch                            Split code into parts (needs VS Code)
 
 Options for every command:
-  --json                     Print JSON (this is also the default)
+  --json                     Print JSON (most commands always do)
   --silent                   Print nothing; only the exit code tells the result
   --verbose                  Print how long the command took
   --timeout <ms>             How long to wait for another CodeLapse command
@@ -60,7 +60,7 @@ Show the workspace and its snapshots
 ```text
 Usage: codelapse why <file:line>
 
-Say which agent wrote a line, and what the user asked for
+Say which agent wrote a line, and what the user asked for. In a terminal it answers in words, and with --json or in a script as JSON
 ```
 
 ## check
@@ -749,7 +749,7 @@ Delete what stopped commands left, and make missing spare copies now
 ```text
 Usage: codelapse agent setup <agents>
 
-Save every step of claude, codex, copilot or cursor in this project
+Save every step of claude, codex, copilot or grok in this project
 ```
 
 ### agent remove

@@ -482,6 +482,10 @@ check('git commands that take the work of others with them are held once', (w, a
     ['git add -A && git commit -m x', /it would also commit what others have not finished:\n- a\.txt/],
     ['git commit -am x', /git add <file>/],
     ['git checkout -b mine', /the folder has one branch for everybody/],
+    ['(cd src && ls); rm a.txt', /`rm` was not run yet/],
+    ['truncate -s 0 a.txt', /`truncate` was not run yet/],
+    ['cp -t . ../elsewhere/a.txt', /`cp` was not run yet/],
+    ["find . -name '*.txt' -delete", /`find` was not run yet/],
     ['rm a.txt', /it would delete or replace what others are working on/],
     ['cat > a.txt <<E\nx\nE\n', /`cat > a\.txt` was not run yet/],
   ]) {
@@ -491,6 +495,7 @@ check('git commands that take the work of others with them are held once', (w, a
     assert.match(held, /run the same command again and it goes through/);
     assert.equal(a.run(command).held, undefined, command);
   }
+  assert.equal(agent('pyc').run("find . -name '*.pyc' -delete").held, undefined);
   // In a file that both changed, it can take back its own edits alone.
   const d = agent('d');
   d.read('a.txt');
@@ -515,6 +520,24 @@ check('git commands that take the work of others with them are held once', (w, a
   b.stop();
   agent('a').stop();
   assert.equal(c.run('git switch -c mine').held, undefined);
+});
+
+check('an agent in a folder of the project gets a command that works there', (w, agent) => {
+  repository(w);
+  agent('b').asked('Say five').edit('a.txt', 'line 5\n', 'five\n');
+  const d = agent('d');
+  d.read('a.txt');
+  d.edit('a.txt', 'line 20\n', 'twenty\n');
+  const fields = {
+    cwd: w.path('src'),
+    tool_name: 'Bash',
+    tool_use_id: 'held',
+    tool_input: { command: 'git checkout -- ../a.txt' },
+  };
+  const said = JSON.stringify(d.tell('PreToolUse', fields));
+  const [, file] = /--session d --file (\S+?)`/.exec(said);
+  const { steps } = w.within('src').ok('agent', 'steps', '--session', 'd', '--file', file);
+  assert.equal(steps.length, 1);
 });
 
 check('a commit that would take what another agent has staged is held', (w, agent) => {
@@ -605,6 +628,19 @@ check('an edit waits a moment for one that has just begun', async (w, agent) => 
   const held = JSON.parse(await mine).hookSpecificOutput;
   assert.equal(held.permissionDecision, 'deny');
   assert.match(held.permissionDecisionReason, /\+price = 500 \+ tax/);
+});
+
+check('an edit that waited is held against the file as it is then', async (w, agent) => {
+  const [a, b] = [agent('a'), agent('b')];
+  a.read('a.txt');
+  // Other lines of the same file are no reason to hold an edit.
+  const theirs = editing(w, 'b1', 'line 30\n', 'thirty\n');
+  assert.deepEqual(b.tell('PreToolUse', theirs), {});
+  const mine = start(a, 'PreToolUse', editing(w, 'a1', 'line 5\n', 'five\n'));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  w.write('a.txt', with_(30, 'thirty'));
+  b.tell('PostToolUse', theirs);
+  assert.equal(await mine, '');
 });
 
 for (const first of ['the one that is lost', 'the one that is left'])
@@ -746,15 +782,15 @@ check('notes do not fill the conversation', (w, agent) => {
   assert.ok(told < 50_000, `${told}`);
 });
 
-check('what Cursor does is told to others, and it hears nothing itself', (w, agent) => {
+check('what Grok Build does is told to others, and it hears nothing itself', (w, agent) => {
   const [a, b] = [agent('a'), agent('b', 'cursor')];
   a.edit('a.txt', 'line 5\n', 'five\n');
-  b.asked('From Cursor');
+  b.asked('From Grok');
   assert.deepEqual(b.edit('a.txt', 'line 9\n', 'nine\n'), nothing);
-  assert.match(a.read('a.txt').note, /by another agent \(Cursor\).*From Cursor/);
+  assert.match(a.read('a.txt').note, /by another agent \(Grok Build\).*From Grok/);
   // Copilot shows its agent what comes after a tool, and not after a message.
   const c = agent('c', 'copilot');
-  assert.match(c.asked('Copilot').read('b.txt').note, /From Cursor/);
+  assert.match(c.asked('Copilot').read('b.txt').note, /From Grok/);
 });
 
 check('agents in a copy and in its project hear of both', (w, agent) => {

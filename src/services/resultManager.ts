@@ -8,6 +8,7 @@
  * - Advanced filtering and post-processing for optimal AI agent consumption
  */
 
+import { canInjectScript, designPatternsIn } from './codeClaims';
 import { log, logVerbose } from '../logger';
 import {
   EnhancedSemanticSearchResult,
@@ -506,7 +507,7 @@ export class ResultManager {
         // Create enhanced metadata
         const enhancedMetadata = {
           semanticType: this.inferSemanticType(result.content) as any,
-          designPatterns: this.detectDesignPatterns(result.content),
+          designPatterns: designPatternsIn(result.content),
           architecturalLayer: this.inferArchitecturalLayer(result.filePath),
           businessDomain: undefined,
           frameworkContext: this.detectFrameworkContext(result.content),
@@ -1307,23 +1308,6 @@ export class ResultManager {
     return 'function';
   }
 
-  private detectDesignPatterns(content: string): string[] {
-    const patterns: string[] = [];
-
-    if (content.includes('getInstance') || content.includes('singleton'))
-      patterns.push('Singleton');
-    if (content.includes('factory') || content.includes('create'))
-      patterns.push('Factory');
-    if (content.includes('observer') || content.includes('subscribe'))
-      patterns.push('Observer');
-    if (content.includes('strategy') || content.includes('algorithm'))
-      patterns.push('Strategy');
-    if (content.includes('decorator') || content.includes('wrapper'))
-      patterns.push('Decorator');
-
-    return patterns;
-  }
-
   private inferArchitecturalLayer(filePath: string): ArchitecturalLayer {
     return classifyArchitecturalLayer(filePath);
   }
@@ -1468,7 +1452,7 @@ export class ResultManager {
     const considerations: any[] = [];
 
     // Check for potential security issues
-    if (content.includes('eval(') || content.includes('innerHTML')) {
+    if (canInjectScript(content)) {
       considerations.push({
         type: 'vulnerability',
         severity: 'high',

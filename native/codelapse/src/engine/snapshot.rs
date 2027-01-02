@@ -47,6 +47,10 @@ pub struct Snapshot {
     /// Set when it was made right after a step of an AI agent.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub step: Option<Step>,
+    /// A command of an agent was at work when it was made, other than its own step. So
+    /// what is new in it, and in no step, can be from that command.
+    #[serde(skip_serializing_if = "is_false")]
+    pub during_command: bool,
 }
 
 /// Who a step is from that is a merge or an update of a copy.

@@ -450,9 +450,10 @@ names and removes nothing.
 
 - Power cuts. The order of writes is meant to survive one, but the tests only
   stop the program.
-- The hooks in Cursor itself, and of any agent on Windows and macOS. Claude Code 2.1.358,
+- The hooks in Grok Build itself, which was called Cursor, and of any agent on Windows and macOS. They
+  were only compared with its guide and with the source of its terminal app. Claude Code 2.1.358,
   Codex 0.180.0 and Copilot CLI 1.0.129 were run on Linux, with a stand-in for the model.
-- Saving requests with Copilot CLI and Cursor.
+- Saving requests with Copilot CLI and Grok Build.
 - Copies, and notes between agents in them or in one folder, on Windows and macOS. If two agents there write the
   name of one file with other capitals, they do not hear of each other.
 - Notes between agents in one folder with real models, and in Copilot CLI itself.

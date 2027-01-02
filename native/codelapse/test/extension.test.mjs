@@ -58,11 +58,12 @@ async function extension(t, answer) {
       JSON.stringify({ socketPath: address, authToken: token }),
     );
   w.connect();
-  w.ask = async (...args) => {
+  w.ask = (...args) => w.askIn('.', ...args);
+  w.askIn = async (folder, ...args) => {
     w.asked = [];
     // Not in one process with a blocked event loop.
     const [file] = w.engine.command;
-    const child = spawn(file, args, { cwd: w.dir });
+    const child = spawn(file, args, { cwd: w.path(folder) });
     let text = '';
     child.stdout.on('data', (part) => (text += part));
     const code = await new Promise((resolve) => child.on('close', resolve));
@@ -228,4 +229,19 @@ test('an extension that is gone, silent or not ours', async (t) => {
     '{"socketPath":"/nope/nope","authToken":"key"}',
   );
   assert.match((await w.ask('ws', 'state')).out.error, /does not listen/);
+});
+
+test('a file is named from the folder that the command runs in', async (t) => {
+  const w = await extension(t, () => ok({ chunks: [] }));
+  // So far down that the connection file is only found through the project.
+  const deep = 'a/b/c/d/e/f/g';
+  w.write(`${deep}/x.ts`, 'x');
+  for (const command of [
+    ['analyze', 'file', 'x.ts', '-s', 's1'],
+    ['chunk', 'file', 'x.ts', '-s', 's1'],
+    ['chunk', 'list', 's1', '--file', 'x.ts'],
+  ]) {
+    await w.askIn(deep, ...command);
+    assert.equal(w.asked[0]?.data.filePath, `${deep}/x.ts`, command.join(' '));
+  }
 });

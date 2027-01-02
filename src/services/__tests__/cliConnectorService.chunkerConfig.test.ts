@@ -30,6 +30,11 @@ describe('CliConnectorService chunker configuration listener', () => {
     jest.clearAllMocks();
     dispose = jest.fn();
     (vscode.workspace as any) = {
+      // Used once the server listens, which can be after a test has ended.
+      createFileSystemWatcher: () => ({
+        onDidDelete: () => ({ dispose: jest.fn() }),
+        dispose: jest.fn(),
+      }),
       workspaceFolders: [{ uri: { fsPath: '/test/workspace' } }],
       onDidChangeConfiguration: jest.fn(() => ({ dispose })),
     };

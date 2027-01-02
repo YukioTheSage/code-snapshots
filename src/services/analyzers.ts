@@ -34,12 +34,57 @@ function countSubstantialLines(content: string): Map<string, number> {
   return counts;
 }
 
+const wordsOf = (text: string) =>
+  new Set(text.toLowerCase().match(/\w+/g) ?? []);
+
+/** Finds the chunks whose names a text may hold, without a look at every chunk. */
+class Names {
+  readonly tests: EnhancedCodeChunk[] = [];
+  readonly others: EnhancedCodeChunk[] = [];
+  private readonly places = new Map<string, number[]>();
+  /** Chunks with a name that is no plain word. They are always looked at. */
+  private readonly odd: number[] = [];
+  readonly size: number;
+
+  constructor(
+    private readonly chunks: EnhancedCodeChunk[],
+    isTest: (chunk: EnhancedCodeChunk) => boolean,
+  ) {
+    this.size = chunks.length;
+    chunks.forEach((chunk, at) => {
+      (isTest(chunk) ? this.tests : this.others).push(chunk);
+      for (const symbol of chunk.metadata.symbols ?? []) {
+        if (/^\w+$/.test(symbol)) {
+          const name = symbol.toLowerCase();
+          const places = this.places.get(name);
+          if (places) places.push(at);
+          else this.places.set(name, [at]);
+        } else {
+          this.odd.push(at);
+        }
+      }
+    });
+  }
+
+  /** In the order of the file. A name also counts as the start of a longer word. */
+  maybeIn(content: string): EnhancedCodeChunk[] {
+    const found = new Set(this.odd);
+    for (const word of wordsOf(content)) {
+      for (let end = 1; end <= word.length; end++) {
+        this.places.get(word.slice(0, end))?.forEach((at) => found.add(at));
+      }
+    }
+    return [...found].sort((a, b) => a - b).map((at) => this.chunks[at]);
+  }
+}
+
 /**
  * Relationship Analyzer - Analyzes relationships between code chunks
  */
 export class RelationshipAnalyzer {
   /** Whether a chunk is a test, kept because every other chunk asks for it. */
   private readonly tests = new WeakMap<EnhancedCodeChunk, boolean>();
+  private readonly names = new WeakMap<EnhancedCodeChunk[], Names>();
 
   async analyzeRelationships(
     chunk: EnhancedCodeChunk,
@@ -47,12 +92,11 @@ export class RelationshipAnalyzer {
     fullContent: string,
   ): Promise<ChunkRelationship[]> {
     const relationships: ChunkRelationship[] = [];
+    const names = this.namesOf(allChunks);
+    const named = names.maybeIn(chunk.content);
 
     // Analyze different types of relationships
-    const callRelationships = await this.analyzeCallRelationships(
-      chunk,
-      allChunks,
-    );
+    const callRelationships = await this.analyzeCallRelationships(chunk, named);
     const importRelationships = await this.analyzeImportRelationships(
       chunk,
       allChunks,
@@ -63,11 +107,11 @@ export class RelationshipAnalyzer {
     );
     const usageRelationships = await this.analyzeUsageRelationships(
       chunk,
-      allChunks,
+      named,
     );
     const testRelationships = await this.analyzeTestRelationships(
       chunk,
-      allChunks,
+      this.isTestChunk(chunk) ? names.others : names.tests,
     );
 
     relationships.push(
@@ -79,6 +123,15 @@ export class RelationshipAnalyzer {
     );
 
     return relationships;
+  }
+
+  private namesOf(chunks: EnhancedCodeChunk[]): Names {
+    let names = this.names.get(chunks);
+    if (names?.size !== chunks.length) {
+      names = new Names(chunks, (chunk) => this.isTestChunk(chunk));
+      this.names.set(chunks, names);
+    }
+    return names;
   }
 
   private async analyzeCallRelationships(
@@ -125,6 +178,7 @@ export class RelationshipAnalyzer {
   ): Promise<ChunkRelationship[]> {
     const relationships: ChunkRelationship[] = [];
     const chunkImports = chunk.metadata.imports || [];
+    if (chunkImports.length === 0) return relationships;
     // Chunks mostly share a file, so ask about each file once.
     const importsOfFile = new Map<string, number>();
 

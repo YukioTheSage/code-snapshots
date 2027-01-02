@@ -4,6 +4,8 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import * as crypto from 'crypto';
+import { execFile } from 'child_process';
+import { promisify } from 'util';
 import { toRatio } from './qualityScale';
 import { filePathMatchesPattern } from '../utils/pathMatching';
 import { resolveSetting } from '../configSource';
@@ -204,6 +206,8 @@ export async function withTimeout<T>(
 export class CliConnectorService implements vscode.Disposable {
   /** The connection file this window wrote, while it exists. */
   private connectionFile: string | undefined;
+  private readonly fileSubscriptions: vscode.Disposable[] = [];
+  private restoreTimer?: NodeJS.Timeout;
   private server?: net.Server;
   private connections: Set<net.Socket> = new Set();
   private authenticatedSockets: Set<net.Socket> = new Set();
@@ -422,6 +426,7 @@ export class CliConnectorService implements vscode.Disposable {
       this.server.listen(this.socketPath, () => {
         log(`CLI connector server listening on ${this.socketPath}`);
         this.createConnectionFile();
+        this.keepConnectionFile();
       });
 
       this.server.on('error', (error) => {
@@ -1207,8 +1212,89 @@ export class CliConnectorService implements vscode.Disposable {
       );
       this.connectionFile = connectionFile;
       log(`Created connection file: ${connectionFile}`);
+      void this.hideFromGit(connectionFile);
     } catch (error) {
       log(`Failed to create connection file: ${error}`);
+    }
+  }
+
+  /**
+   * Another window with this folder writes its own file, and deletes it when it
+   * closes. Then, or once this window is the one in use, this one writes again.
+   */
+  private keepConnectionFile(): void {
+    const root = vscode.workspace.workspaceFolders?.[0];
+    if (!root) return;
+    const watcher = vscode.workspace.createFileSystemWatcher(
+      new vscode.RelativePattern(root, '.vscode/codelapse-connection.json'),
+      true,
+      true,
+    );
+    this.fileSubscriptions.push(
+      watcher,
+      watcher.onDidDelete(() => {
+        clearTimeout(this.restoreTimer);
+        // If the whole folder is being deleted, nothing may come back in it.
+        this.restoreTimer = setTimeout(
+          () => this.restoreConnectionFile(false),
+          1000,
+        );
+      }),
+      vscode.window.onDidChangeWindowState(({ focused }) => {
+        if (focused) this.restoreConnectionFile(true);
+      }),
+    );
+  }
+
+  /** Writes the file again if it is gone, or if it is of another window. */
+  private restoreConnectionFile(evenOfAnother: boolean): void {
+    const file = this.connectionFile;
+    if (!file || !fs.existsSync(path.dirname(file))) return;
+    let token: unknown;
+    try {
+      token = JSON.parse(fs.readFileSync(file, 'utf8')).authToken;
+    } catch {
+      // Gone, or half written: as good as gone.
+    }
+    if (token === undefined || (evenOfAnother && token !== this.authToken)) {
+      this.createConnectionFile();
+    }
+  }
+
+  /**
+   * The file holds a key, so Git must not offer it. The list that is changed
+   * here belongs to this clone alone and is in no commit.
+   */
+  private async hideFromGit(file: string): Promise<void> {
+    const git = async (...args: string[]) =>
+      await promisify(execFile)(
+        'git',
+        ['-c', 'core.fsmonitor=false', ...args],
+        { cwd: path.dirname(path.dirname(file)), windowsHide: true },
+      );
+    try {
+      await git('check-ignore', '-q', '--', file);
+      return;
+    } catch (error) {
+      // 1 is "not ignored". Anything else: no repository, or no Git.
+      if ((error as { code?: unknown }).code !== 1) return;
+    }
+    try {
+      const { stdout } = await git('rev-parse', '--git-path', 'info/exclude');
+      const list = path.resolve(
+        path.dirname(path.dirname(file)),
+        stdout.replace(/\r?\n$/, ''),
+      );
+      const old = fs.existsSync(list) ? fs.readFileSync(list, 'utf8') : '';
+      const line = '**/.vscode/codelapse-connection.json';
+      if (old.split(/\r?\n/).includes(line)) return;
+      fs.mkdirSync(path.dirname(list), { recursive: true });
+      fs.appendFileSync(
+        list,
+        `${old && !old.endsWith('\n') ? '\n' : ''}${line}\n`,
+      );
+    } catch (error) {
+      log(`Could not hide the connection file from Git: ${error}`);
     }
   }
 
@@ -3351,6 +3437,8 @@ export class CliConnectorService implements vscode.Disposable {
   dispose(): void {
     // First, because the file holds a token and the editor may be closing:
     // nothing that fails further down may leave it behind.
+    clearTimeout(this.restoreTimer);
+    this.fileSubscriptions.splice(0).forEach((one) => one.dispose());
     this.removeConnectionFile();
     log('Disposing CLI connector service...');
 

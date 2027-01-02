@@ -317,6 +317,16 @@ pub fn check_location(workspace: &str, typed: &str) -> Result<String> {
         .with_context(|| format!("The snapshot folder must be inside the workspace, not {typed:?}"))
 }
 
+/// The same for a new setting. What is in Git's own folder is Git's. Snapshots that are
+/// there already are still read.
+pub fn check_new_location(workspace: &str, typed: &str) -> Result<String> {
+    let location = check_location(workspace, typed)?;
+    if location.split('/').any(is_git_name) {
+        bail!("The snapshot folder cannot be inside Git's own folder, as {typed:?} is");
+    }
+    Ok(location)
+}
+
 pub fn path(workspace: &str) -> String {
     join(workspace, ".vscode/codelapse.json")
 }

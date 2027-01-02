@@ -224,7 +224,7 @@ check('every program is told in its own way', (w) => {
   assert.equal(said.permissionDecision, 'deny');
   assert.equal(said.hookSpecificOutput.permissionDecision, 'deny');
   assert.equal(said.permissionDecisionReason, said.hookSpecificOutput.permissionDecisionReason);
-  // Nobody has seen Cursor pass a reason on to its agent.
+  // Nobody has seen the desktop app of Grok Build pass a reason on to its agent.
   assert.equal(tell('cursor', { session_id: 'c3' }), '');
 });
 

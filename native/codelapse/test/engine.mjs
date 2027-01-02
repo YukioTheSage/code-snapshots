@@ -82,13 +82,18 @@ export function workspace(t, engine = program) {
     if (!windows) {
       spawnSync('chmod', ['-R', 'u+rwX', dir]);
     }
-    // One in the background may take a moment to end by itself.
-    fs.rmSync(dir, {
-      recursive: true,
-      force: true,
-      maxRetries: windows ? 20 : 0,
-      retryDelay: 50,
-    });
+    // One in the background may take a moment to end by itself. Node tries again only for
+    // some errors, and not if a folder inside is still the current one of a program.
+    const end = Date.now() + (windows ? 10_000 : 0);
+    for (;;) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+        return;
+      } catch (error) {
+        if (Date.now() > end) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
   });
   fs.writeFileSync(path.join(dir, 'package.json'), '{}\n');
   return w;
@@ -141,6 +146,14 @@ class Workspace {
 
   config(settings) {
     this.write('.vscode/codelapse.json', JSON.stringify(settings));
+  }
+
+  /** The same project, with every command run in one of its folders. */
+  within(rel) {
+    fs.mkdirSync(this.path(rel), { recursive: true });
+    const inner = Object.create(this);
+    inner.options = (env) => ({ ...this.options(env), cwd: this.path(rel) });
+    return inner;
   }
 
   /** Every file except the snapshots themselves, with content and mode. */
@@ -197,16 +210,18 @@ class Workspace {
 
   start(args) {
     const [file, ...first] = this.engine.command;
+    const began = Date.now();
     const child = spawn(file, [...first, ...args], this.options({}));
     let out = '';
     child.stdout.on('data', (data) => (out += data));
     return new Promise((resolve, reject) => {
       child.on('error', reject);
-      child.on('close', (code) => {
+      child.on('close', (code, signal) => {
         try {
           resolve({ code, out: JSON.parse(out) });
         } catch {
-          reject(new Error(`exit code ${code} with answer: ${out}`));
+          const took = `${Math.round((Date.now() - began) / 1000)} s`;
+          reject(new Error(`${args.join(' ')}: ${signal ?? `exit code ${code}`} after ${took} with answer: ${out}`));
         }
       });
     });

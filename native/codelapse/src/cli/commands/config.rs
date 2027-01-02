@@ -8,7 +8,7 @@ use crate::json::{self, Object, get_path, remove_path, set_path};
 use crate::path::{join, parent, shown};
 use crate::settings::{
     self, DEFAULT_LOCATION, File, Kind, REDACTED, SEARCH_KEY, SETTINGS, Setting, check_location,
-    problems, redact, unknown_keys,
+    check_new_location, problems, redact, unknown_keys,
 };
 use anyhow::{Result, anyhow, bail};
 use serde_json::{Value, json};
@@ -96,7 +96,7 @@ fn run_set(call: &Call) -> Result<Reply> {
     let mut warning = None;
     if key == "snapshotLocation" {
         let new = value.as_str().unwrap_or_default();
-        let location = check_location(call.workspace(), new)?;
+        let location = check_new_location(call.workspace(), new)?;
         check_holds_nothing_else(call.workspace(), &location)?;
         let old = if old_location.is_empty() {
             DEFAULT_LOCATION
@@ -233,7 +233,7 @@ fn run_import(call: &Call) -> Result<Reply> {
         bail!(problems.join("; "));
     }
     if let Some(location) = given.get("snapshotLocation").and_then(Value::as_str) {
-        let location = check_location(call.workspace(), location)?;
+        let location = check_new_location(call.workspace(), location)?;
         check_holds_nothing_else(call.workspace(), &location)?;
     }
     let merge = call.has("merge");

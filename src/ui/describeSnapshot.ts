@@ -127,8 +127,11 @@ export function isAutomatic(snapshot: Pick<Snapshot, 'tags'>): boolean {
  * does that, but its spaces keep a long line from wrapping.
  */
 export function asMarkdown(text: string): string {
-  return text
-    .replace(/\$\(/g, '\\$(')
-    .replace(/[\\`*_{}[\]()#+\-!~<>&|]/g, '\\$&')
-    .replace(/\r?\n/g, '\n\n');
+  return (
+    text
+      // An icon, as VS Code reads it. Any other "$(" shows as it is.
+      .replace(/\$\([a-z0-9-]+(?:~[a-z]+)?\)/gi, '\\$&')
+      .replace(/[\\`*_{}[\]()#+\-!~<>&|]/g, '\\$&')
+      .replace(/\r?\n/g, '\n\n')
+  );
 }

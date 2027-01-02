@@ -41,11 +41,6 @@ fn key_of(other: &Other) -> String {
     format!("{kind}{}", other.name)
 }
 
-/// These give a note to the model, and the reason if an edit is held.
-pub fn hears(agent: &Agent) -> bool {
-    matches!(agent.name, "claude" | "codex" | "copilot")
-}
-
 /// Who is to hear something, and where it is at work.
 pub struct Listener<'a> {
     pub agent: &'static Agent,
@@ -53,6 +48,8 @@ pub struct Listener<'a> {
     pub event: &'a str,
     pub session: &'a str,
     pub worker: &'a str,
+    /// The folder it is in, which can be one inside the workspace.
+    pub folder: &'a str,
     pub workspace: &'a str,
     pub config: &'a Config,
     pub config_of: &'a dyn Fn(&str) -> Result<Config>,

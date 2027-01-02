@@ -4,10 +4,10 @@
 //! go on. Only if others work in copies of the same project it says something, see
 //! alert. If a snapshot fails, it says so, and the agent goes on.
 
-use super::alert::{Done, Listener, hears, wrote};
+use super::alert::{Done, Listener, wrote};
 use super::edits::{Edited, edited};
 use super::here::{Ended, Folder};
-use super::{Agent, find, names, project_of};
+use super::{Agent, GROK_IN_TERMINAL, find, names, project_of};
 use crate::cli::call::{Call, Reply, Session, is_top_of_drive};
 use crate::engine::copies::others::{Content, copies_of, project_of as project_of_copy};
 use crate::engine::peers::{self, Here, Me};
@@ -59,7 +59,7 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
     let named_event = json::text(&said, "hook_event_name");
     let event = named_event.to_lowercase();
     let tool = plain(json::text(&said, "tool_name"));
-    let is_read = event == "posttooluse" && is_read(&tool) && hears(agent);
+    let is_read = event == "posttooluse" && is_read(&tool) && agent.hears;
     let mut work = None;
     if event.contains("tooluse") {
         if !can_change_files(&tool) && !is_read {
@@ -112,12 +112,13 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
         event: named_event,
         session,
         worker,
+        folder: &folder,
         workspace: &workspace,
         config: &config,
         config_of: &config_of,
         link: link.as_ref(),
     };
-    let is_told = config.agent_alerts && hears(agent);
+    let is_told = config.agent_alerts && agent.hears;
     if is_read {
         let read = named_files(input);
         let read = read
@@ -140,7 +141,21 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
         session,
         worker,
     };
-    let mut edits: Vec<Edited> = Vec::new();
+    // What the edit would make of the files as they are now.
+    let edits = || -> Vec<Edited> {
+        let full = |path: &str| place(path, &workspace, &folder);
+        let read = |path: &str| {
+            full(path).map_or(Content::Unread, |path| Content::read(&workspace, &path))
+        };
+        let found = edited(&tool, input, &read).into_iter();
+        let found = found.filter_map(|edit| {
+            Some(Edited {
+                path: full(&edit.path)?,
+                ..edit
+            })
+        });
+        found.collect()
+    };
     if event.contains("tooluse") {
         let named = Work {
             session: session.to_owned(),
@@ -153,20 +168,8 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
             return Ok(None);
         }
         if event == "pretooluse" && is_told && named.files.is_some() {
-            let full = |path: &str| place(path, &workspace, &folder);
-            let read = |path: &str| {
-                full(path).map_or(Content::Unread, |path| Content::read(&workspace, &path))
-            };
-            let found = edited(&tool, input, &read).into_iter();
-            let found = found.filter_map(|edit| {
-                Some(Edited {
-                    path: full(&edit.path)?,
-                    ..edit
-                })
-            });
-            edits = found.collect();
             // Held before it is a step, as nobody tells how it ended.
-            if let Ok(Some(answer)) = listener.hold(&edits) {
+            if let Ok(Some(answer)) = listener.hold(&edits()) {
                 return Ok(Some(answer));
             }
         }
@@ -185,8 +188,9 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
         && let Some(files) = work.as_ref().and_then(|work| work.files.as_deref())
     {
         store = after_others(store, &config, files, me)?;
-        // While nobody else can begin a step, so that two edits cannot both go first.
-        if let Ok(Some(text)) = Folder::load(&listener).hold(&mut store, &edits) {
+        // While nobody else can begin a step, so that two edits cannot both go first. Others
+        // can have written the file until now.
+        if let Ok(Some(text)) = Folder::load(&listener).hold(&mut store, &edits()) {
             return Ok(Some(listener.answer_held(&text)));
         }
     }
@@ -211,7 +215,18 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
             if let Some(run) = &mut run {
                 run.begin(&mut store, &config, session, &before);
             }
-            let saved = steps::end(&mut store, &config, &work)?;
+            let makes = |path: &str, text: Option<&str>| {
+                let full = |typed: &str| place(typed, &workspace, &folder);
+                let read = |typed: &str| match (full(typed), text) {
+                    (Some(typed), Some(text)) if typed == path => Content::Text(text.to_owned()),
+                    (Some(typed), None) if typed == path => Content::None,
+                    _ => Content::Unread,
+                };
+                let mut edits = edited(&tool, input, &read).into_iter();
+                let edit = edits.find(|edit| full(&edit.path).as_deref() == Some(path))?;
+                edit.after?.text().map(str::to_owned)
+            };
+            let saved = steps::end(&mut store, &config, &work, &makes)?;
             note_did(&store, &config, me, saved.as_slice());
             let own = saved.as_ref().map(|saved| &saved.id[..]);
             let name = run.as_ref().map(|run| run.tests.name.clone());
@@ -336,8 +351,9 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
                 let _ = peers::asked(&store, me, &id, &short);
             }
             drop(store);
-            // Copilot does not show its agent what this hook says.
-            if is_told && agent.name != "copilot" {
+            // Copilot does not show its agent what this hook says, and the guide of Grok Build
+            // does not say that it does.
+            if is_told && !matches!(agent.name, "copilot" | "cursor") {
                 let text = Folder::load(&listener).after_request();
                 return Ok(text.ok().flatten().map(|text| listener.answer_text(&text)));
             }
@@ -671,12 +687,15 @@ fn in_short(request: &str) -> String {
     format!("{} [the rest is left out]", sentence.unwrap_or_else(word))
 }
 
-/// Cursor and Copilot also run the hooks of Claude Code. Only Cursor names its
-/// version, and only Copilot adds the time.
+/// Grok Build and Copilot also run the hooks of Claude Code. The desktop app of Grok Build,
+/// which was Cursor, names its version. Its terminal app and Copilot add the time, and only
+/// the terminal app says everything in names with capitals, too.
 fn really(agent: &'static Agent, said: &Value) -> &'static Agent {
+    let has = |name: &str| said.get(name).is_some();
     let name = match agent.name {
-        "claude" if said.get("cursor_version").is_some() => "cursor",
-        "claude" if said.get("timestamp").is_some() => "copilot",
+        "claude" if has("cursor_version") => "cursor",
+        "claude" if has("workspaceRoot") && has("hookEventName") => return &GROK_IN_TERMINAL,
+        "claude" if has("timestamp") => "copilot",
         name => name,
     };
     find(name).unwrap_or(agent)
@@ -697,7 +716,7 @@ fn folders_of(said: &Value, own: &str) -> Vec<String> {
         .chain(roots.filter_map(Value::as_str))
         .chain([&started[..], own])
         .map(from_system)
-        // Cursor writes "/c:/project" on Windows.
+        // Grok Build writes "/c:/project" on Windows.
         .map(|path| match path.strip_prefix('/') {
             Some(rest) if cfg!(windows) && is_full(rest) => rest.to_owned(),
             _ => path,
