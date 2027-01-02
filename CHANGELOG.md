@@ -229,6 +229,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   can be tidied. Tidying a removed worktree no longer stops at a junction in `node_modules`.
 - A copy made of one that was kept ready points its package links at its own folders
   before those packages can be used.
+- Work that was merged from a copy is no longer lost if Git takes it out of the project again,
+  such as with `git reset --hard`. Before, `copy update` then deleted it in the copy, and
+  `copy remove` deleted the copy without keeping it. Now it counts as not merged.
+- If a merge was undone after a second copy had got its work, merging that copy brings the new
+  files again too, and not only the changed ones.
+- `copy remove` keeps a copy for 30 days if it has merged files that the project lacks by now.
 - An edit written in place into a package of pnpm is named in the list of removed worktrees,
   also if Windows still showed the old time of the file when the worktree was removed.
 - `copy add` works on a Dev Drive. Windows refused to give the new folder its name there.

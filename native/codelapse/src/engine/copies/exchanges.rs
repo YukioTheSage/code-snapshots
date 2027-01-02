@@ -12,6 +12,7 @@ use crate::engine::objects::sha256;
 use crate::engine::snapshot::{Current, Undo};
 use crate::engine::tree::Finder;
 use crate::engine::{Hash, Store, TreeEntry, steps};
+use crate::util::now_ms;
 use anyhow::Result;
 use hashbrown::HashMap;
 use serde::{Deserialize, Serialize};
@@ -25,17 +26,21 @@ pub(super) const PROJECT: &str = "";
 #[serde(default, rename_all = "camelCase")]
 pub(super) struct Exchange {
     number: u64,
-    from: String,
-    to: String,
+    pub from: String,
+    pub to: String,
     /// The files as they were in the first folder, in the store of the project.
     #[serde(with = "as_hex", skip_serializing_if = "is_no_hash")]
     pub files: Hash,
     /// The sequence of the newest snapshot in each folder.
     from_at: i64,
-    to_at: i64,
+    pub to_at: i64,
+    /// When it was, in ms. Older lists do not say it.
+    pub time: i64,
+    /// How much git had noted of its HEAD in the project by then, in bytes.
+    pub git_log: u64,
     /// The snapshot after it, if it changed anything.
     #[serde(skip_serializing_if = "String::is_empty")]
-    step: String,
+    pub step: String,
     /// The exchanges whose files were part of these.
     knows: Vec<u64>,
     /// Those of them that were new to the folder that got them, and this one.
@@ -50,6 +55,10 @@ pub(super) struct Exchange {
     /// before. Those are named, as the first folder had undone them.
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     partly: BTreeMap<u64, BTreeSet<u64>>,
+    /// Single files that the first folder did not have as in these exchanges, as git had
+    /// taken them back.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    without: BTreeMap<u64, BTreeSet<String>>,
     /// The files of the second folder before and after the step, in the store of the
     /// project.
     #[serde(with = "as_hex", skip_serializing_if = "is_no_hash")]
@@ -99,9 +108,42 @@ pub(super) struct Known {
     /// Those that it had until they were taken back, and the exchanges with which they
     /// had come.
     lacks: BTreeMap<u64, BTreeSet<u64>>,
+    /// Single files that git took back, or that came here from a folder where it had.
+    without: BTreeMap<u64, BTreeSet<String>>,
 }
 
+/// What exchanges did not bring of others that are in them, by number and place.
+type Missing = HashMap<(u64, i64), BTreeSet<String>>;
+
 impl Known {
+    /// Notes which files this folder lacks of what it has otherwise.
+    fn leave_out(&mut self, current: &Current, missing: &Missing) {
+        let by_git = current.jumps.iter().filter(|jump| jump.by_git);
+        let files = by_git.flat_map(|jump| &jump.files);
+        let files: BTreeSet<&String> = files.chain(missing.values().flatten()).collect();
+        if files.is_empty() {
+            return;
+        }
+        let whole = self.has.iter().map(|(number, at)| (number, at.clone()));
+        let partly = self.partly.iter();
+        let partly = partly.map(|(number, (at, _))| (number, Places::from([*at])));
+        for (number, places) in whole.chain(partly) {
+            let has = |path: &str, at: i64| {
+                current.file_builds_on(path, at, at)
+                    && !missing
+                        .get(&(*number, at))
+                        .is_some_and(|files| files.contains(path))
+            };
+            let lost = files
+                .iter()
+                .filter(|path| !places.iter().any(|at| has(path, *at)));
+            let lost: BTreeSet<String> = lost.map(|path| (*path).clone()).collect();
+            if !lost.is_empty() {
+                self.without.insert(*number, lost);
+            }
+        }
+    }
+
     fn numbers(&self) -> impl Iterator<Item = &u64> {
         self.has.keys().chain(self.partly.keys())
     }
@@ -147,7 +189,7 @@ impl Past {
     }
 
     /// Which steps are undone, and since when. A step can have been back in between.
-    fn undone(&self) -> HashMap<String, i64> {
+    pub fn undone(&self) -> HashMap<String, i64> {
         let undos = self.undos.iter().rev();
         let undos: Vec<_> = undos
             .filter(|undo| self.current.builds_on(undo.sequence))
@@ -201,6 +243,7 @@ impl Past {
         }
         let mut known = Known::default();
         let mut passed_on: Vec<(u64, i64)> = Vec::new();
+        let mut missing = Missing::new();
         for (exchange, at) in of_this.chain(got.map(|one| (one, one.to_at))) {
             if !is_part(at) {
                 continue;
@@ -223,6 +266,12 @@ impl Past {
                 if is_gone || !without.iter().all(|one| is_clear(all, *one)) {
                     continue;
                 }
+                let none = BTreeSet::new();
+                let lost = exchange.without.get(&number).unwrap_or(&none);
+                missing
+                    .entry((number, at))
+                    .and_modify(|known| known.retain(|path| lost.contains(path)))
+                    .or_insert_with(|| lost.clone());
                 if without.is_empty() && exchange.from == self.id && number != exchange.number {
                     passed_on.push((number, at));
                 } else if without.is_empty() {
@@ -251,6 +300,7 @@ impl Past {
                 }
             }
         }
+        known.leave_out(&self.current, &missing);
         known
     }
 }
@@ -425,6 +475,8 @@ impl List {
             number,
             files,
             to_at,
+            time: now_ms(),
+            git_log: 0,
             step,
             before,
             after,
@@ -433,6 +485,7 @@ impl List {
             partly: partly.map(|(one, (_, without))| (one, without)).collect(),
             lacks,
             undone: undone.into_iter().collect(),
+            without: start.knows.without,
             from: start.from,
             to: start.to,
             from_at: start.from_at,
@@ -491,6 +544,8 @@ struct Shared {
     exchange: Exchange,
     /// Where each folder had them.
     at: [Places; 2],
+    /// Single files that one of them does not have like this.
+    without: BTreeSet<String>,
     /// Both had its files only without what these had brought.
     undone: Undone,
     /// The same for others whose files are partly in it.
@@ -596,6 +651,7 @@ impl<'a> Common<'a> {
             let [mine, theirs] = known.map(|known| known.part(&exchange.number));
             let ((mine, lost), (theirs, lost_there)) = (mine?, theirs?);
             let lost: BTreeSet<_> = lost.union(&lost_there).copied().collect();
+            let without = known.map(|known| known.without.get(&exchange.number));
             let mut includes: BTreeSet<u64> = exchange.numbers().collect();
             for one in lost.iter().filter_map(|number| find(exchanges, *number)) {
                 includes.retain(|number| !one.brought.contains(number));
@@ -611,6 +667,7 @@ impl<'a> Common<'a> {
             let partly = partly.filter_map(|(number, lost)| Some((*number, around(lost)?)));
             Some(Shared {
                 at: [mine, theirs],
+                without: without.into_iter().flatten().flatten().cloned().collect(),
                 undone: around(&lost)?,
                 partly: partly.collect(),
                 includes,
@@ -679,12 +736,13 @@ impl<'a> Common<'a> {
 
     /// Whether the file still builds on what it was then. It can have gone back alone, to
     /// before that or only to a snapshot since.
-    fn holds(&self, path: &str, at: &[Places; 2]) -> bool {
-        let mut sides = self.folders.iter().zip(at);
-        sides.all(|(current, places)| {
-            let mut places = places.iter().rev();
-            places.any(|at| current.file_builds_on(path, *at, *at))
-        })
+    fn holds(&self, path: &str, one: &Shared) -> bool {
+        let mut sides = self.folders.iter().zip(&one.at);
+        !one.without.contains(path)
+            && sides.all(|(current, places)| {
+                let mut places = places.iter().rev();
+                places.any(|at| current.file_builds_on(path, *at, *at))
+            })
     }
 
     /// A file with all that both had of it, and its content. When work goes back and
@@ -694,7 +752,7 @@ impl<'a> Common<'a> {
     pub fn version(&self, path: &str) -> Had {
         /// Work that went back and forth more often is put together less well.
         const DEEPEST: usize = 6;
-        let held = self.all.iter().filter(|one| self.holds(path, &one.at));
+        let held = self.all.iter().filter(|one| self.holds(path, one));
         let is_clear =
             |one: &&Shared| one.undone.is_empty() || self.part(one, &one.undone, path).is_some();
         let clear = held.filter(is_clear);
@@ -756,7 +814,10 @@ impl<'a> Common<'a> {
                     let had_it = |(older, lost): &(&Shared, Undone)| {
                         file_in(older, &older.as_in(lost, &[(one, undone)])).is_some()
                     };
-                    if !older.any(had_it) {
+                    // One of them still has it from a step that the other one has undone.
+                    let is_undone = !undone.is_empty()
+                        && self.finder.find_file(&one.exchange.files, path).is_some();
+                    if !is_undone && !older.any(had_it) {
                         // It was never there.
                         continue;
                     }
@@ -796,22 +857,31 @@ impl<'a> Common<'a> {
     /// All files as both had them last, as a listing in the store of the folder that is
     /// to be changed, which holds the files in the listing now.
     pub fn files(&self, now: Hash) -> Result<Hash> {
-        let Some(Shared { exchange, at, .. }) = self.last_whole() else {
+        let Some(last_whole) = self.last_whole() else {
             // Nothing is known, so everything counts as new on both sides.
             return Ok(self.to.objects.put_listing(&[]));
         };
+        let Shared {
+            exchange,
+            at,
+            without,
+            ..
+        } = last_whole;
         let last = &exchange.files;
         adopt(self.to, self.project, *last, now)?;
         let mut sides = self.folders.iter().zip(at);
         let is_back = |(current, at): (&Current, &Places)| {
             at.last().is_some_and(|last| current.has_files_back(*last))
         };
-        if !sides.any(is_back) {
+        if !sides.any(is_back) && without.is_empty() {
             return Ok(*last);
         }
         let mut files = self.to.flatten(last)?;
         let paths: Vec<_> = files.keys().cloned().collect();
-        for path in paths.into_iter().filter(|path| !self.holds(path, at)) {
+        for path in paths
+            .into_iter()
+            .filter(|path| !self.holds(path, last_whole))
+        {
             let older = match self.version(&path) {
                 Had::File(file, data) => {
                     self.to.objects.put(&data);

@@ -4,6 +4,7 @@ use super::objects::{Hash, NO_HASH, hash_from_hex};
 use crate::path::is_under;
 use crate::proved;
 use crate::util::hex;
+use crate::util::random_hex;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
@@ -136,7 +137,23 @@ impl Undo {
             steps: step.undoes.clone(),
         })
     }
+
+    /// Git took merges back, or brought back what it had taken. No snapshot says so.
+    pub fn by_git(sequence: i64, steps: Vec<String>) -> Undo {
+        Undo {
+            id: format!("{BY_GIT}{}", random_hex::<8>()),
+            sequence,
+            steps,
+        }
+    }
+
+    pub fn is_by_git(&self) -> bool {
+        self.id.starts_with(BY_GIT)
+    }
 }
+
+/// Snapshots have other IDs.
+const BY_GIT: &str = "git-";
 
 /// The workspace went back to a snapshot. What was saved after that one is not
 /// part of what came later.
@@ -150,27 +167,48 @@ pub struct Jump {
     /// Only these files and folders went back. None means all.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    /// Git did it, such as with a reset. Then files has only files, in order.
+    #[serde(skip_serializing_if = "is_false")]
+    pub by_git: bool,
+}
+
+impl Jump {
+    /// Whether the file went back alone or with some others.
+    pub fn has_file(&self, path: &str) -> bool {
+        if self.by_git {
+            // These can be many.
+            return self
+                .files
+                .binary_search_by(|file| file[..].cmp(path))
+                .is_ok();
+        }
+        self.files.iter().any(|file| is_under(path, file))
+    }
 }
 
 impl Current {
     /// Moves on to a snapshot. What happened before stays known.
     pub fn moved_to(&self, snapshot: &Snapshot) -> Current {
-        const MOST: usize = 100;
-        let mut undos = self.undos.clone();
         let is_of_copy = snapshot
             .step
             .as_ref()
             .is_some_and(|step| step.agent == COPY);
         let undo = Undo::of(snapshot).filter(|_| is_of_copy);
-        undos.extend(undo.filter(|undo| undos.iter().all(|known| known.id != undo.id)));
-        let old = undos.len().saturating_sub(MOST);
-        undos.drain(..old);
+        let undo = undo.filter(|undo| self.undos.iter().all(|known| known.id != undo.id));
         Current {
             id: snapshot.id.clone(),
             sequence: snapshot.sequence,
-            jumps: self.jumps.clone(),
-            undos,
+            ..self.with_undos(undo)
         }
+    }
+
+    pub fn with_undos(&self, undos: impl IntoIterator<Item = Undo>) -> Current {
+        const MOST: usize = 100;
+        let mut current = self.clone();
+        current.undos.extend(undos);
+        let old = current.undos.len().saturating_sub(MOST);
+        current.undos.drain(..old);
+        current
     }
 
     /// Goes to a snapshot by changing the files. next is the sequence that the next
@@ -182,17 +220,21 @@ impl Current {
     /// Only these files went to the snapshot, or all if none are named. The workspace
     /// as a whole stays where it was.
     pub fn went_back(&self, snapshot: &Snapshot, next: i64, files: &[String]) -> Current {
-        const MOST: usize = 100;
-        let mut current = self.clone();
         // It can also go forward again to the newest one, right after it went back.
         let was_back = self.jumps.last().is_some_and(|last| last.at == next);
-        if snapshot.sequence + 1 < next || was_back {
-            current.jumps.push(Jump {
-                at: next,
-                to: snapshot.sequence,
-                files: files.to_vec(),
-            });
-        }
+        let jump = (snapshot.sequence + 1 < next || was_back).then(|| Jump {
+            at: next,
+            to: snapshot.sequence,
+            files: files.to_vec(),
+            by_git: false,
+        });
+        self.with_jumps(jump)
+    }
+
+    pub fn with_jumps(&self, jumps: impl IntoIterator<Item = Jump>) -> Current {
+        const MOST: usize = 100;
+        let mut current = self.clone();
+        current.jumps.extend(jumps);
         let old = current.jumps.len().saturating_sub(MOST);
         current.jumps.drain(..old);
         current
@@ -208,8 +250,7 @@ impl Current {
     /// was after the snapshot since.
     pub fn file_builds_on(&self, path: &str, sequence: i64, since: i64) -> bool {
         self.came_from(sequence, |jump| {
-            let mut files = jump.files.iter();
-            jump.files.is_empty() || jump.at > since && files.any(|file| is_under(path, file))
+            jump.files.is_empty() || jump.at > since && jump.has_file(path)
         })
     }
 

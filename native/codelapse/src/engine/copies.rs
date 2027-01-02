@@ -8,6 +8,7 @@
 //! merge and update moves that on. If what one of them brought is taken back, by an
 //! undo or by restoring an older snapshot, it is taken out of these files too. Without
 //! this the next merge would take the work of others for something the copy removed.
+//! The same goes for what git takes back, see went_back.rs.
 //!
 //! A copy and its project name each other, and both must agree before anything is
 //! read or deleted: either can come from a stranger, in a cloned repository.
@@ -19,6 +20,7 @@ pub mod others;
 mod reasons;
 pub mod removed;
 pub mod spares;
+mod went_back;
 
 use super::bring::{self, Clash, Kept, Moved, Unsettled, Wish};
 use super::change::{Files, State, Writing, is_same, write};
@@ -31,6 +33,7 @@ use super::tree::{FileMap, encode};
 use super::{Access, Config, Hash, Kind, Skipped, Snapshot, Store, TreeEntry, steps};
 use crate::diff::{as_text, count, merge};
 use crate::fs::{self, Mode, Sync};
+use crate::git::size_of_log;
 use crate::path::{base_name, is_full, is_under, join, parent};
 use crate::settings::DEFAULT_LOCATION;
 use crate::setup;
@@ -529,13 +532,16 @@ impl Project {
         {
             bail!("There is a copy {name} already");
         }
-        let before = &self.folder.store;
-        let project = Past::new(exchanges::PROJECT, before);
         let store = &mut self.folder.store;
         let from = match from {
             Some(typed) => store.find_snapshot(typed)?.clone(),
-            None => self.folder.state(format!("Before copy {name}"), false)?,
+            None => {
+                let state = self.folder.state(format!("Before copy {name}"), false)?;
+                self.notice_git(&state, false)?;
+                state
+            }
         };
+        let project = Past::new(exchanges::PROJECT, &self.folder.store);
         if from.is_selective {
             bail!("Snapshot {} has only some of the files", from.id);
         }
@@ -659,6 +665,7 @@ impl Project {
 
     pub fn look(&mut self, config_of: ConfigOf) -> Result<Vec<Seen>> {
         let state = self.folder.state(String::new(), true)?;
+        self.notice_git(&state, true)?;
         let mut seen = Vec::new();
         for copy in &self.list.copies {
             let found = self.look_at(copy, &state, config_of);
@@ -699,6 +706,7 @@ impl Project {
             undecided: undecided.iter().map(Undecided::shown).collect(),
             agents: agents.into_iter().collect(),
             under_way: steps::under_way(&folder.store),
+            only_here: self.only_in_copy(&copy.id, state, (&folder.store, &now))?,
             skipped: now.skipped,
         })
     }
@@ -730,6 +738,8 @@ impl Project {
         /// Every step is read for this.
         const STEPS: usize = 500;
         let copy = self.list.copies[self.find(name)?].clone();
+        let state = self.folder.state(String::new(), true)?;
+        self.notice_git(&state, true)?;
         let (folder, now, base) = self.last_common(&copy, config_of)?;
         let (project, store) = (&self.folder.store, &folder.store);
 
@@ -944,6 +954,9 @@ impl Project {
             .as_mut()
             .unwrap_or(&mut self.folder)
             .state(format!("Before merging {title}"), for_show)?;
+        if taken.is_none() {
+            brought.gone_by_git = self.notice_git(&of_other, for_show)?;
+        }
         let shared = Since {
             project: &self.folder.store,
             copy: &copy.store,
@@ -1179,6 +1192,9 @@ impl Project {
         let around = [point.before, point.after];
         self.list
             .note(start, next, to_at, point.step.clone(), around);
+        if let (Side::Project, Some(last)) = (into, self.list.exchanges.last_mut()) {
+            last.git_log = size_of_log(&self.folder.store.workspace);
+        }
         entry.points.push(point);
         forget_oldest(&mut entry.points);
         match into {
@@ -1231,7 +1247,10 @@ impl Project {
                 copy.name
             );
         }
-        let work = self.unmerged(&copy, config_of);
+        let (work, only_here) = match self.unmerged(&copy, config_of) {
+            Ok((work, only_here)) => (Ok(work), only_here),
+            Err(err) => (Err(err), Vec::new()),
+        };
         if !force {
             let lost = work.as_ref().map_err(|err| {
                 anyhow!("It is not known what is in copy {name}: {err:#}. Use --force to remove it anyway, which you can undo for 30 days")
@@ -1246,7 +1265,9 @@ impl Project {
         if !for_good {
             let (found, _) = self.look_at_left_out(&copy, config_of)?;
             let is_known = work.is_ok();
-            let changed = work.unwrap_or_default();
+            let mut changed = work.unwrap_or_default();
+            // It was merged, but the project does not have it any more.
+            changed.extend(only_here);
             let is_all_known = is_known && changed.is_empty();
             if !is_all_known || !found.at_risk.is_empty() || found.is_unsure {
                 let removed = self.keep(place, changed, found, config_of)?;
@@ -1271,13 +1292,17 @@ impl Project {
         Ok((copy, None))
     }
 
-    /// The files in a copy that the project does not have like this.
-    fn unmerged(&mut self, copy: &Copy, config_of: ConfigOf) -> Result<Vec<String>> {
+    /// The files in a copy that the project does not have like this, and then those that
+    /// it had and somebody took out again.
+    fn unmerged(&mut self, copy: &Copy, config_of: ConfigOf) -> Result<(Vec<String>, Vec<String>)> {
         let state = self.folder.state(String::new(), true)?;
+        self.notice_git(&state, true)?;
         let work = self.look_at(copy, &state, config_of)?;
         let mut lost = work.changed;
         lost.extend(work.skipped.into_iter().map(|skipped| skipped.path));
-        Ok(lost)
+        let mut only_here = work.only_here;
+        only_here.retain(|path| !lost.contains(path));
+        Ok((lost, only_here))
     }
 }
 
@@ -1542,6 +1567,8 @@ pub struct Work {
     pub agents: Vec<String>,
     /// What they are doing at this moment.
     pub under_way: Vec<String>,
+    /// Files that were merged, and that somebody took out of the project again.
+    pub only_here: Vec<String>,
     /// Files that no snapshot has, so that they cannot be merged.
     pub skipped: Vec<Skipped>,
 }
@@ -1614,6 +1641,8 @@ pub struct Brought {
     pub carried_by: Vec<String>,
     /// The agent in the copy that this was taken from has not given its answer yet.
     pub is_from_at_work: bool,
+    /// Files with merged work that git has taken out of the project since. Said once.
+    pub gone_by_git: Vec<String>,
 }
 
 /// Another copy whose work is part of what was merged.
