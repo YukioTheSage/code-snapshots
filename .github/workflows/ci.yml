@@ -4,7 +4,8 @@ on:
   push:
     branches: [ main ]
   pull_request:
-    branches: [ main ]
+    # The second one is where work is brought together before it goes into main.
+    branches: [ main, claude/project-thread-h3n5ik ]
 
 # Least privilege for GITHUB_TOKEN. Every job only reads the repository --
 # checkout, install, build, type-check, test, package -- so the workflow-level
