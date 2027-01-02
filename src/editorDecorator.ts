@@ -1,6 +1,10 @@
 import * as vscode from 'vscode';
 import { log } from './logger';
-import { toSnapshotPath, type SnapshotManager } from './snapshotManager';
+import {
+  toSnapshotPath,
+  type Snapshot,
+  type SnapshotManager,
+} from './snapshotManager';
 
 /** Marking waits until someone stops typing for this long. */
 const TYPING_PAUSE_MS = 500;
@@ -68,6 +72,26 @@ export class EditorDecorator implements vscode.Disposable {
     this.subscriptions.forEach((subscription) => subscription.dispose());
   }
 
+  /**
+   * The snapshot the files are at, or the last one. A snapshot of a few files
+   * says nothing of the others, so for those it is one before it.
+   */
+  private lastWith(file: string): Snapshot | undefined {
+    const all = this.manager.getSnapshots();
+    const active = this.manager.getActiveSnapshot();
+    const at = active ? all.findIndex(({ id }) => id === active.id) : -1;
+    return all
+      .slice(0, at < 0 ? undefined : at + 1)
+      .reverse()
+      .find(
+        ({ isSelective, selectedFiles }) =>
+          !isSelective ||
+          selectedFiles?.some(
+            (path) => file === path || file.startsWith(`${path}/`),
+          ),
+      );
+  }
+
   private async update(): Promise<void> {
     const editor = vscode.window.activeTextEditor;
     const root = this.manager.getWorkspaceRoot();
@@ -82,8 +106,8 @@ export class EditorDecorator implements vscode.Disposable {
       deleted: [],
     };
     try {
-      const snapshot =
-        this.manager.getActiveSnapshot() ?? this.manager.getSnapshots().pop();
+      const file = toSnapshotPath(root, document.uri.fsPath);
+      const snapshot = this.lastWith(file);
       const isWanted = vscode.workspace
         .getConfiguration('vscode-snapshots')
         .get<boolean>('editor.showChanges', true);
@@ -92,7 +116,7 @@ export class EditorDecorator implements vscode.Disposable {
         snapshot && isWanted
           ? await this.manager.getChangedLines(
               snapshot.id,
-              toSnapshotPath(root, document.uri.fsPath),
+              file,
               document.getText(),
             )
           : null;

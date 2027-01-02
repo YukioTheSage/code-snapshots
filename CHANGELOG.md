@@ -190,6 +190,34 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In a folder of the project, a file name on the command line meant a file at the top. So
+  `codelapse files restore <id> a.txt` in `src` replaced `a.txt` and not `src/a.txt`. Names now
+  count from the folder you are in. Scripts that type names from the top while they run
+  in another folder need `../` or the full path. The API still counts from the top.
+- **Undo Last Restore** after the restore of one file undid an older restore of everything.
+  Now it takes back that file. After **Commit Snapshot to Git...** it works too.
+- A restore asked for through VS Code by a script, such as an AI tool, overwrote unsaved edits
+  in a tab behind another one. It now refuses, as it did for a tab in view.
+- More than ten folders below the top of a project, a command did not find its snapshots and
+  started a second store.
+- `chunk` and `analyze` left out code that is in no function or class, such as
+  imports and the body of a script, and in JavaScript the rest of a function after an inner
+  block.
+- With the same folder open in two windows, closing one cut the command line off from the
+  other. Now the window that is left answers, and so does the one you go to.
+- Git showed `.vscode/codelapse-connection.json`, which holds a key, as a new file. CodeLapse
+  now adds it to `.git/info/exclude`.
+- Agents in the same folder: a command after `(cd src && ls);` was taken to run in `src`, so it
+  was not held. `truncate`, `cp -t`, `mv -t` and `find` with `-delete` or `-exec rm` are
+  held too if they would take the work of others.
+- After a snapshot of a few files, the change marks went away in all other files.
+- `analyze` and `chunk` no longer call each `../` a risk, `medieval` a use of `eval`, or `createUser` a
+  factory, and they count `a && b` as a branch. A `TODO` is `Unfinished Code`, not `Dead Code`.
+- `chunk` and `analyze` are faster for long files: 0.1 to 0.2 instead of 2.4 s for one file with
+  3,000 functions on Linux. VS Code had to wait for it.
+- `codelapse check` answered up to 4 s late if the tests left a program running.
+- `codelapse config set snapshotLocation` refuses a folder inside `.git`.
+- Newer versions of lodash and minimatch, without the known weaknesses.
 - On Windows, a path with `.` or `..` is opened as that place. Before, `worktree add ../name`
   and `git install-hooks` in a folder of the repository could fail, because Windows then
   looked for a folder named `..`.

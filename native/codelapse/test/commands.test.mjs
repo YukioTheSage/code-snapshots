@@ -342,3 +342,57 @@ test('git hooks take snapshots and leave other hooks alone', (t) => {
   assert.equal(w.read('.git/hooks/pre-merge-commit'), own);
   assert.equal(w.exists('.git/hooks/pre-push'), false);
 });
+
+test('file names count from the folder that a command runs in', (t) => {
+  const w = workspace(t);
+  w.write('a.txt', 'top\n');
+  w.write('s/a.txt', 'inner\n');
+  const id = w.create('first');
+  const s = w.within('s');
+  const change = () => {
+    w.write('a.txt', 'top, changed\n');
+    w.write('s/a.txt', 'inner, changed\n');
+  };
+  const both = () => [w.read('a.txt'), w.read('s/a.txt')];
+  for (const restore of [
+    ['files', 'restore', id, 'a.txt'],
+    ['files', 'restore', id, 'a.txt', '--no-backup'],
+    ['snapshot', 'restore', id, '--files', 'a.txt'],
+    ['snapshot', 'restore', id, '--files', './a.txt'],
+    ['snapshot', 'restore', id, '--files', '../s/a.txt'],
+    ['snapshot', 'restore', id, '--files', w.path('s/a.txt')],
+  ]) {
+    change();
+    s.ok(...restore);
+    assert.deepEqual(both(), ['top, changed\n', 'inner\n'], restore.join(' '));
+  }
+  change();
+  s.ok('files', 'restore', id, '../a.txt', '--no-backup');
+  assert.deepEqual(both(), ['top\n', 'inner, changed\n']);
+
+  assert.equal(s.ok('files', 'show', id, 'a.txt').content, 'inner\n');
+  assert.equal(s.ok('files', 'show', id, '../a.txt').content, 'top\n');
+  assert.equal(s.ok('why', 'a.txt:1').file, 's/a.txt');
+  const made = s.create('one file', '--files', 'a.txt');
+  assert.equal(w.ok('files', 'show', made, 's/a.txt').content, 'inner, changed\n');
+  const before = w.files();
+  for (const wrong of ['../../a.txt', '../..', path.join(w.dir, '..', 'a.txt')]) {
+    const { code, out } = s.run(['files', 'restore', id, wrong]);
+    assert.equal(code, 1, wrong);
+    assert.match(out.error, /is not inside the workspace/);
+  }
+  assert.deepEqual(w.files(), before);
+});
+
+test('a folder far down uses the snapshots of its project', (t) => {
+  const w = workspace(t);
+  w.write('a.txt', 'a\n');
+  const id = w.create('first');
+  const deep = Array.from({ length: 14 }, (_, i) => `f${i}`).join('/');
+  const inner = w.within(deep);
+  assert.deepEqual(inner.list(), [id]);
+  w.write(`${deep}/b.txt`, 'b\n');
+  inner.create('second');
+  assert.equal(w.list().length, 2);
+  assert.equal(w.exists(`${deep}/.snapshots`), false);
+});

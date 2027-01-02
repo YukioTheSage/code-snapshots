@@ -20,7 +20,7 @@ use crate::engine::save::{self, Details};
 use crate::engine::{Access, Config, Snapshot, Store, steps};
 use crate::fs;
 use crate::git::{STATUS_ARGS, Status, git, prefix};
-use crate::path::{inside, is_under, join};
+use crate::path::{inside, join};
 use crate::util::now_ms;
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -252,13 +252,7 @@ impl<'a> Folder<'a> {
     fn reached(&self, sweep: &Sweep) -> Option<String> {
         const MOST_NAMED: usize = 8;
         let workspace = self.listener.workspace;
-        let is_reached = |path: &str| match &sweep.places {
-            None => true,
-            Some(places) => {
-                let full = join(workspace, path);
-                places.iter().any(|place| is_under(&full, place))
-            }
-        };
+        let is_reached = |path: &str| sweep.reaches(&join(workspace, path));
         let others = self.here.at_work().into_iter();
         let mut others: Vec<(Who, Vec<String>)> = others
             .map(|(who, files)| {
@@ -339,7 +333,13 @@ impl<'a> Folder<'a> {
             Kind::Discards if shared.is_some() => format!(
                 "To take back only what you did yourself: `codelapse agent steps --session {} --file {}` lists your steps there, and `codelapse agent undo <id>` takes one back and keeps what others did.",
                 self.listener.session,
-                shared.map_or("", |path| path)
+                // It is typed where the agent is.
+                shared.map_or(String::new(), |path| {
+                    match self.listener.folder == self.listener.workspace {
+                        true => path.clone(),
+                        false => join(self.listener.workspace, path),
+                    }
+                })
             ),
             Kind::Discards => "Name only your own files, such as `git restore <file>` or `git stash push -- <file>`.".into(),
             Kind::Commits | Kind::Staged => "All share one list of staged files. To commit only your own, whatever else is staged: `git add <file>`, then `git commit -m <message> -- <file>`.".into(),

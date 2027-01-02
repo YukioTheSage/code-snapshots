@@ -85,6 +85,7 @@ check('wrong values are refused and nothing is written', (w) => {
   assert.match(set('maxSnapshots', '0'), /maxSnapshots must be at least 1/);
   assert.match(set('maxSnapshots', '1.5'), /whole number/);
   assert.match(set('snapshotLocation', '../x'), /inside the workspace/);
+  assert.match(set('snapshotLocation', '.git/x'), /inside Git's own folder/);
   assert.match(set('snapshotLocation', ''), /must not be empty/);
   assert.match(set('git', '{"addCommitInfo":1}'), /expects boolean/);
   assert.match(set('git', '{"addCommitInfo":'), /Invalid JSON value/);

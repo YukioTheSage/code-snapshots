@@ -165,7 +165,7 @@ pub fn build_question(call: &Call, ask: &Ask) -> Result<Value> {
     }
     let mut data = json!({});
     if !ask.arg.is_empty() {
-        set_path(&mut data, ask.arg, call.arg(0).into());
+        set_path(&mut data, ask.arg, as_sent(call, ask.arg, call.arg(0)));
     }
     if ask.arg == "patternType" {
         let query = format!("Find {} pattern implementations", call.arg(0));
@@ -180,6 +180,14 @@ pub fn build_question(call: &Call, ask: &Ask) -> Result<Value> {
     Ok(data)
 }
 
+/// The extension counts paths from the workspace, and the user from the folder they are in.
+fn as_sent(call: &Call, name: &str, typed: &str) -> Value {
+    match name {
+        "filePath" => call.named(typed).into(),
+        _ => typed.into(),
+    }
+}
+
 fn field_value(call: &Call, field: &Field, data: &Value) -> Result<Option<Value>> {
     let name = field.opt.name;
     let text = call.text(name).unwrap_or(field.opt.default);
@@ -189,7 +197,7 @@ fn field_value(call: &Call, field: &Field, data: &Value) -> Result<Option<Value>
         FieldKind::Flag => return Ok(Some(call.has(name).into())),
         FieldKind::Unless => return Ok(Some((!call.has(name)).into())),
         _ if text.is_empty() => return Ok(None),
-        FieldKind::Text => return Ok(Some(text.into())),
+        FieldKind::Text => return Ok(Some(as_sent(call, field.path, text))),
         FieldKind::List => {
             let items = split_list(text);
             if items.is_empty() {

@@ -124,7 +124,11 @@ fn run_file(call: &Call) -> Result<Reply> {
         files: vec![call.inside(call.arg(0))?],
         ..Filter::default()
     };
-    add_matching(call, Reply::new().with("filePath", call.arg(0)), &filter)
+    add_matching(
+        call,
+        Reply::new().with("filePath", call.named(call.arg(0))),
+        &filter,
+    )
 }
 
 /// Any mix of conditions, given through the API.
