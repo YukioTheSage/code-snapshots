@@ -607,6 +607,19 @@ check('an edit waits a moment for one that has just begun', async (w, agent) => 
   assert.match(held.permissionDecisionReason, /\+price = 500 \+ tax/);
 });
 
+check('an edit that waited is held against the file as it is then', async (w, agent) => {
+  const [a, b] = [agent('a'), agent('b')];
+  a.read('a.txt');
+  // Other lines of the same file are no reason to hold an edit.
+  const theirs = editing(w, 'b1', 'line 30\n', 'thirty\n');
+  assert.deepEqual(b.tell('PreToolUse', theirs), {});
+  const mine = start(a, 'PreToolUse', editing(w, 'a1', 'line 5\n', 'five\n'));
+  await new Promise((resolve) => setTimeout(resolve, 100));
+  w.write('a.txt', with_(30, 'thirty'));
+  b.tell('PostToolUse', theirs);
+  assert.equal(await mine, '');
+});
+
 for (const first of ['the one that is lost', 'the one that is left'])
   check(`an edit that another one wrote over is told of: ${first} ends first`, (w, agent) => {
     const [a, b] = [agent('a'), agent('b')];
@@ -746,15 +759,15 @@ check('notes do not fill the conversation', (w, agent) => {
   assert.ok(told < 50_000, `${told}`);
 });
 
-check('what Cursor does is told to others, and it hears nothing itself', (w, agent) => {
+check('what Grok Build does is told to others, and it hears nothing itself', (w, agent) => {
   const [a, b] = [agent('a'), agent('b', 'cursor')];
   a.edit('a.txt', 'line 5\n', 'five\n');
-  b.asked('From Cursor');
+  b.asked('From Grok');
   assert.deepEqual(b.edit('a.txt', 'line 9\n', 'nine\n'), nothing);
-  assert.match(a.read('a.txt').note, /by another agent \(Cursor\).*From Cursor/);
+  assert.match(a.read('a.txt').note, /by another agent \(Grok Build\).*From Grok/);
   // Copilot shows its agent what comes after a tool, and not after a message.
   const c = agent('c', 'copilot');
-  assert.match(c.asked('Copilot').read('b.txt').note, /From Cursor/);
+  assert.match(c.asked('Copilot').read('b.txt').note, /From Grok/);
 });
 
 check('agents in a copy and in its project hear of both', (w, agent) => {

@@ -11,7 +11,7 @@ CodeLapse should stay simple: easy to start with, quick, next to Git and not in 
 - Run all tests on macOS. The program has only been compiled for it.
 - Test and time worktrees on Windows and macOS.
 - Test and time `codelapse copy` on Windows and macOS.
-- Try `codelapse agent` in Cursor itself, and with all agents on Windows and macOS.
+- Try `codelapse agent` in Grok Build itself, which was called Cursor, and with all agents on Windows and macOS.
 - Try the new panel, with copies for agents, and the search page in VS Code itself on Windows and macOS.
 - Try the notes between agents in copies with real models, and on Windows and macOS.
 - Try `codelapse link` on two real computers, on Windows and macOS, and with real models.

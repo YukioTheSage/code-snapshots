@@ -66,8 +66,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `codelapse why src/cart.js:12` says which agent wrote a line and what you had asked for. If
   you turn on `saveAgentRequests`, CodeLapse saves each message to an agent after which files
   changed, and its final answer. `codelapse agent undo` also takes back a whole request by its
-  ID, `codelapse agent requests` lists them, and `codelapse agent forget` deletes them. See
-  [Why a line is there](cli/README.md#why-a-line-is-there).
+  ID, `codelapse agent requests` lists them, and `codelapse agent forget` deletes them. In a
+  terminal, `why` answers in words; scripts and `--json` get JSON. If agents worked at the same
+  moment, each line still leads to its own agent, and the answer says when that is not certain.
+  See [Why a line is there](cli/README.md#why-a-line-is-there).
 - Lines keep their request when a copy is merged, also after the copy is deleted. A merge says
   if it also brings work of other copies, and whether agents are still at work there.
 - One agent can send helpers into copies. Their steps are saved there, and they hear of each other.
@@ -76,7 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - A merge follows renames: if one side renamed a file and the other changed it, the changes go
   into the renamed file.
 - `codelapse agent setup` saves every step of Claude Code, Codex, GitHub Copilot CLI and
-  Cursor, also commands. `codelapse agent undo` takes back one step, or all since your last
+  Grok Build, which was called Cursor, also commands. Both `grok` and `cursor` set it up. `codelapse agent undo` takes back one step, or all since your last
   message, and keeps later edits. See
   [Save every step of an agent](cli/README.md#save-every-step-of-an-agent).
 - `codelapse worktree` makes Git worktrees faster than Git: 70 instead of 451 ms for

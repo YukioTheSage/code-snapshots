@@ -22,6 +22,7 @@ pub mod snapshots;
 mod status;
 mod store;
 mod utility;
+mod who;
 mod workspace;
 pub mod worktree;
 

@@ -475,6 +475,7 @@ struct Noted {
     at: i64,
     path: String,
     lines: HashSet<u64>,
+    overlaps: bool,
 }
 
 impl<'a> Names<'a> {
@@ -538,6 +539,7 @@ impl<'a> Names<'a> {
         // The step is gone, or in a copy, so it cannot be undone here.
         Some(Found {
             at: found.at,
+            overlaps: found.overlaps,
             ..Found::new(found.who())
         })
     }
@@ -565,6 +567,7 @@ fn noted(store: &Store) -> Vec<Noted> {
                     at: step.timestamp,
                     path: file.path.clone(),
                     lines: file.lines.iter().copied().collect(),
+                    overlaps: step.overlaps,
                 });
             }
         }

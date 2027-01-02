@@ -251,6 +251,8 @@ pub struct Reply {
     pub printed: bool,
     /// What the program ends with, if that says more than whether it worked.
     pub code: Option<i32>,
+    /// The same for people, which is printed instead at a terminal.
+    pub words: Option<String>,
 }
 
 impl Reply {
@@ -262,6 +264,7 @@ impl Reply {
             failed: false,
             printed: false,
             code: None,
+            words: None,
         }
     }
 

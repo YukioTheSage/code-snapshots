@@ -41,11 +41,6 @@ fn key_of(other: &Other) -> String {
     format!("{kind}{}", other.name)
 }
 
-/// These give a note to the model, and the reason if an edit is held.
-pub fn hears(agent: &Agent) -> bool {
-    matches!(agent.name, "claude" | "codex" | "copilot")
-}
-
 /// Who is to hear something, and where it is at work.
 pub struct Listener<'a> {
     pub agent: &'static Agent,

@@ -2,6 +2,7 @@
 // undoing or deleting it.
 
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { test } from 'node:test';
 import { Agent } from './agent.mjs';
@@ -341,6 +342,90 @@ check('a damaged request does not get in the way', (a, w) => {
 });
 
 // ---- Any order ----
+
+// ---- For people ----
+
+/** What the program shows in a terminal. "script" of Linux makes one. */
+function inTerminal(w, ...args) {
+  const words = [...w.engine.command, ...args].map((word) => `'${word}'`).join(' ');
+  const { stdout } = spawnSync('script', ['-qec', words, '/dev/null'], w.options({ COLUMNS: '100' }));
+  return stdout.replaceAll('\r\n', '\n');
+}
+const onLinux = {
+  skip: process.platform !== 'linux' || spawnSync('script', ['--version']).status !== 0,
+};
+
+check('in a terminal, why answers in words', (a, w) => {
+  w.write('a.txt', 'one\ntwo\nthree\n');
+  w.create();
+  a.ask('Add gift cards\nand keep the rest');
+  const one = a.edit('a.txt', 'one\ntwo\ngift\nthree\n');
+  a.answer('Gift cards are in.');
+  // Another session of the same program is told apart by what it was asked.
+  const b = new Asked(w, 'claude', 's2');
+  b.ask('Write numbers\u001b[31m as digits');
+  b.edit('a.txt', '1\ntwo\ngift\nthree\n');
+  w.write('a.txt', '1\ntwo\ngift\nmine\n');
+  w.create();
+  w.write('a.txt', '1\ntwo\ngift\nmine\nnew\n');
+
+  const all = inTerminal(w, 'why', 'a.txt');
+  const time = String.raw`at \d\d:\d\d, \d+ seconds? ago`;
+  const expected = [
+    `^a\\.txt\n\nLine 1: Claude Code wrote this ${time}, for request 1\n`,
+    String.raw`Line 2: already in the oldest snapshot, from \d\d:\d\d\n`,
+    `Line 3: Claude Code wrote this ${time}, for request 2\n`,
+    String.raw`Line 4: not written in a step of an agent, so by you or another program, before \d\d:\d\d\n`,
+    'Line 5: in no snapshot yet, so it is not known who wrote this\n\n',
+    `Request 1, to Claude Code ${time}:\n  Write numbers\\[31m as digits\n`,
+    '  To take back all that was done for it: codelapse agent undo request-[0-9a-f]+\n\n',
+    `Request 2, to Claude Code ${time}:\n  Add gift cards and keep the rest\n`,
+    '  It answered: Gift cards are in\\.\n',
+    `  To take back all that was done for it: codelapse agent undo ${one.requestId}\n$`,
+  ];
+  assert.match(all, new RegExp(expected.join('')));
+  assert.ok(!all.includes('\u001b'));
+
+  // The lines themselves are only shown if they were asked for.
+  assert.ok(!all.includes('| gift'));
+  const some = inTerminal(w, 'why', 'a.txt:2-3');
+  assert.match(some, /Line 2: already [^\n]+\n {5}2 \| two\nLine 3: Claude [^\n]+1\n {5}3 \| gift\n/);
+  assert.doesNotMatch(some, /Request 2/);
+}, onLinux);
+
+check('everywhere else, and with --json, why answers in JSON', (a, w) => {
+  a.ask('Do it');
+  a.edit('a.txt', 'x\n');
+  const plain = a.why('a.txt:1');
+  assert.deepEqual(w.ok('why', 'a.txt:1', '--json'), plain);
+  assert.deepEqual(Object.keys(plain.parts[0]).slice(0, 8), [
+    'startLine', 'endLine', 'by', 'agent', 'requestId', 'snapshot', 'description', 'timestamp',
+  ]);
+  assert.equal(plain.parts[0].session, a.session);
+  assert.equal(plain.parts[0].isCertain, undefined);
+  if (!onLinux.skip) {
+    assert.deepEqual(JSON.parse(inTerminal(w, 'why', 'a.txt:1', '--json')), plain);
+    assert.equal(inTerminal(w, 'why', 'a.txt:1', '--silent'), '');
+    assert.match(inTerminal(w, 'why', 'a.txt:9'), /has 1 line/);
+  }
+});
+
+check('in a terminal, what is not certain reads so', (a, w) => {
+  w.write('a.txt', 'one\ntwo\n');
+  w.create();
+  a.ask('Job a');
+  const b = new Asked(w, 'codex', 's2');
+  b.ask('Job b');
+  const ends = [a, b].map((one) => one.before('Bash', { command: 'make' }));
+  w.write('a.txt', 'one\nby somebody\n');
+  w.create();
+  assert.match(inTerminal(w, 'why', 'a.txt:2'), /it is not known who wrote this, before .* It can be from you or from an agent/);
+  ends[0]();
+  const text = inTerminal(w, 'why', 'a.txt:2');
+  assert.match(text, /Line 2: probably Claude Code wrote this/);
+  assert.match(text, /"Probably" means that several agents were at work/);
+  ends[1]();
+}, onLinux);
 
 /** The same numbers for the same seed. */
 function random(seed) {

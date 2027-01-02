@@ -313,7 +313,7 @@ fn title_of(agent: &str) -> &'static str {
         "claude" => "Claude Code",
         "codex" => "Codex",
         "copilot" => "GitHub Copilot CLI",
-        "cursor" => "Cursor",
+        "cursor" => "Grok Build",
         _ => "agent",
     }
 }
