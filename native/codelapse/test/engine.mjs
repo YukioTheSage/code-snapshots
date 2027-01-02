@@ -210,16 +210,18 @@ class Workspace {
 
   start(args) {
     const [file, ...first] = this.engine.command;
+    const began = Date.now();
     const child = spawn(file, [...first, ...args], this.options({}));
     let out = '';
     child.stdout.on('data', (data) => (out += data));
     return new Promise((resolve, reject) => {
       child.on('error', reject);
-      child.on('close', (code) => {
+      child.on('close', (code, signal) => {
         try {
           resolve({ code, out: JSON.parse(out) });
         } catch {
-          reject(new Error(`exit code ${code} with answer: ${out}`));
+          const took = `${Math.round((Date.now() - began) / 1000)} s`;
+          reject(new Error(`${args.join(' ')}: ${signal ?? `exit code ${code}`} after ${took} with answer: ${out}`));
         }
       });
     });
