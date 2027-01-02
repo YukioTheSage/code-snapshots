@@ -290,6 +290,12 @@ two versions in it.
   If both renamed it, each in its own way, you get both files.
 - A merge is saved as a step. `codelapse agent undo <id>` with `snapshot.id` from the answer
   takes it back and keeps later edits.
+- If Git takes merged work out of the project again, such as with `git reset --hard`, `git stash`
+  or a checkout of an older commit, that work counts as not merged. It stays in the copy, and the
+  next merge brings it again. `takenBackByGit` names the files. Git does not note everything: after
+  `git checkout -f`, `git restore` or `git clean`, work that was in no commit looks as if you had
+  deleted it. Then `copy update` deletes it in the copy too, which `codelapse agent undo last`
+  takes back there.
 - A copy has no `.git`, so commit in the project after a merge. For a branch for each agent,
   use [worktrees](#worktrees).
 - Installed packages in `node_modules` come along, unless you use `--no-packages`. See

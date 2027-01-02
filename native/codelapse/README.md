@@ -58,6 +58,7 @@ CODELAPSE_TEST_BIN=target/crash/debug/codelapse node --test test/*.test.mjs
 | `agent.test.mjs`        | Steps of AI agents, their hooks, and undoing one step             |
 | `folder.test.mjs`       | What agents in one folder hear of each other, and what is held    |
 | `copy.test.mjs`         | Copies of a project, and bringing changes together                |
+| `copy-git.test.mjs`     | Merged work that git takes out of the project again               |
 | `spare.test.mjs`        | Copies made in advance, against others, also when stopped midway  |
 | `mixed.test.mjs`        | Copies that take, merge, go and come back, in random histories     |
 | `reasons.test.mjs`      | Requests that come with merges of copies, and helpers in copies   |
@@ -275,6 +276,17 @@ list as `gone`. A merge or an update can only be undone while it still counts. A
 both versions, and until they are settled the copy can neither be merged nor updated. What one
 side deleted and the other changed is noted as undecided. It is shown until somebody chooses or
 changes the file, but does not stop a merge, as there is only one version.
+
+Git can take merged work out as well, and no snapshot says so (`engine/copies/went_back.rs`). So
+before a merge or an update, the log of HEAD since each merge is read, and the files of that
+merge are looked up in the commits it names. If the last commit with the work was left by going
+back, such as by a reset or a checkout, git took it out. If it was left by a commit, somebody deleted
+it on purpose, and that goes on to the copies. Work that was in no commit is gone by git if there
+was a reset since. This is noted in `current`, as an undo with an ID that begins with `git-`, or for
+single files as a jump with `by_git`, as a reset leaves files alone that git does not track. `without` in an exchange
+names such files, so that a third folder does not count as having them. Listing the copies finds
+the same but writes nothing down. `git checkout -f`, `git restore` and `git clean` leave no note, and neither does a second reset
+in a row without a branch.
 
 A file that is gone on one side and has a new name there gets the changes of the other side, if
 at least half of the lines are the same. `moved`, next to the files that both had last, says

@@ -855,14 +855,16 @@ fn run_merge(call: &Call) -> Result<Reply> {
                 "message",
                 match count {
                     0 => format!(
-                        "The project already has all the work of copy {name}{}",
-                        carried(&brought)
+                        "The project already has all the work of copy {name}{}{}",
+                        carried(&brought),
+                        gone_by_git(&brought)
                     ),
                     _ => format!(
-                        "Merged copy {name}: {}{}{}",
+                        "Merged copy {name}: {}{}{}{}",
                         files(count),
                         carried(&brought),
-                        along(&brought)
+                        along(&brought),
+                        gone_by_git(&brought)
                     ),
                 },
             );
@@ -898,7 +900,7 @@ fn run_update(call: &Call) -> Result<Reply> {
                     files(count)
                 ),
             };
-            reply.set("message", text);
+            reply.set("message", text + &gone_by_git(&brought));
         }
         Outcome::Done => {}
     }
@@ -964,6 +966,17 @@ fn carried(brought: &Brought) -> String {
         0 => String::new(),
         1 => format!(". Some of its work came earlier, with copy {names}, which had taken it"),
         _ => format!(". Some of its work came earlier, with copies {names}, which had taken it"),
+    }
+}
+
+/// Why a merge brings work again that was merged before.
+fn gone_by_git(brought: &Brought) -> String {
+    match &brought.gone_by_git[..] {
+        [] => String::new(),
+        gone => format!(
+            ". Git had taken merged work out of the project, in {}. That counts as not merged, and is still in the copies",
+            crate::util::name_some(gone)
+        ),
     }
 }
 
@@ -1039,6 +1052,9 @@ fn show_brought(project: &Project, brought: &Brought) -> Reply {
         let along = brought.along.iter();
         let along = along.map(|one| json!({ "copy": one.name, "isAtWork": one.is_at_work }));
         reply.set("alsoFrom", along.collect::<Value>());
+    }
+    if !brought.gone_by_git.is_empty() {
+        reply.set("takenBackByGit", brought.gone_by_git.clone());
     }
     if let Some(snapshot) = &brought.snapshot {
         reply.set("snapshot", show::snapshot(snapshot));

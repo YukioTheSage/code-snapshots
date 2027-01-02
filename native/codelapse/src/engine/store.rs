@@ -456,6 +456,11 @@ impl Store {
         Ok(())
     }
 
+    /// For as long as this store is open, without writing it down.
+    pub fn assume_current(&mut self, current: Current) {
+        self.current = current;
+    }
+
     /// After a save. A power cut may lose this, and then only the snapshot before
     /// it is shown as the current one, so the save does not wait for the drive.
     ///
