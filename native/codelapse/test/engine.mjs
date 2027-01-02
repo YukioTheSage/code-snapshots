@@ -143,6 +143,14 @@ class Workspace {
     this.write('.vscode/codelapse.json', JSON.stringify(settings));
   }
 
+  /** The same project, with every command run in one of its folders. */
+  within(rel) {
+    fs.mkdirSync(this.path(rel), { recursive: true });
+    const inner = Object.create(this);
+    inner.options = (env) => ({ ...this.options(env), cwd: this.path(rel) });
+    return inner;
+  }
+
   /** Every file except the snapshots themselves, with content and mode. */
   files() {
     const found = {};

@@ -7,6 +7,48 @@ import {
 import { log, logVerbose } from '../logger';
 import * as path from 'path';
 
+/** The most lines that `withTheRest` puts in one part. */
+const LONGEST_REST = 50;
+
+/**
+ * Adds the code that is in none of the nodes, such as imports and what runs at the top of a
+ * file, as nodes without a name. Comments alone are left out.
+ */
+function withTheRest<T extends SemanticNode>(
+  nodes: T[],
+  content: string,
+  make: (rest: SemanticNode) => T,
+): T[] {
+  const lines = content.split('\n');
+  const isTaken = new Uint8Array(lines.length);
+  for (const { startLine, endLine } of nodes) {
+    isTaken.fill(1, startLine, endLine + 1);
+  }
+  const isFree = (line: number) => line < lines.length && !isTaken[line];
+  const rest: T[] = [];
+  for (let next = 0; next < lines.length; next++) {
+    if (!isFree(next) || !lines[next].trim()) {
+      continue;
+    }
+    const startLine = next;
+    let endLine = next;
+    while (isFree(next + 1) && next + 1 < startLine + LONGEST_REST) {
+      next += 1;
+      if (lines[next].trim()) {
+        endLine = next;
+      }
+    }
+    const own = lines.slice(startLine, endLine + 1);
+    if (!own.every((line) => /^\s*($|\/[/*]|[*#]+([\s/!]|$))/.test(line))) {
+      const node = { type: 'block', name: '', startLine, endLine };
+      rest.push(make({ ...node, content: own.join('\n') }));
+    }
+  }
+  return rest.length > 0
+    ? [...nodes, ...rest].sort((a, b) => a.startLine - b.startLine)
+    : nodes;
+}
+
 /**
  * Semantic Chunking Strategy - Respects language-specific semantic boundaries
  *
@@ -77,7 +119,7 @@ export class SemanticChunkingStrategy implements ChunkingStrategy {
       filePath,
       snapshotId,
       language,
-      optimizedNodes,
+      withTheRest(optimizedNodes, content, (rest) => rest),
     );
   }
 
@@ -552,7 +594,7 @@ export class SemanticChunkingStrategy implements ChunkingStrategy {
         currentNode &&
         indent <= (currentNode.indent || 0) &&
         trimmed &&
-        !line.match(/^(\s*)(?:def|class)/)
+        !line.match(/^\s*(?:async\s+)?(?:def|class)\b/)
       ) {
         currentNode.endLine = i - 1;
         currentNode.content = lines.slice(currentNode.startLine, i).join('\n');
@@ -666,7 +708,7 @@ export class SemanticChunkingStrategy implements ChunkingStrategy {
 
       const enhancedMetadata: EnhancedChunkMetadata = {
         language,
-        symbols: [node.name],
+        symbols: node.name ? [node.name] : [],
         semanticType: this.mapNodeTypeToSemanticType(node.type),
         complexityScore: this.calculateNodeComplexity(chunkContent),
         maintainabilityIndex: this.calculateMaintainability(chunkContent),
@@ -689,7 +731,7 @@ export class SemanticChunkingStrategy implements ChunkingStrategy {
         snapshotId,
         metadata: {
           language,
-          symbols: [node.name],
+          symbols: node.name ? [node.name] : [],
         },
         enhancedMetadata,
         relationships: [],
@@ -1034,7 +1076,16 @@ export class ContextAwareChunkingStrategy implements ChunkingStrategy {
       filePath,
       snapshotId,
       language,
-      contextualNodes,
+      withTheRest(contextualNodes, content, (rest) => ({
+        ...rest,
+        dependencies: [],
+        references: [],
+        contextLines: this.extractContextLines(
+          content.split('\n'),
+          rest.startLine,
+          rest.endLine,
+        ),
+      })),
       dependencyGraph,
     );
 
@@ -1414,7 +1465,7 @@ export class ContextAwareChunkingStrategy implements ChunkingStrategy {
         currentNode &&
         indent <= (currentNode.indent || 0) &&
         trimmed &&
-        !line.match(/^(\s*)(?:def|class)/)
+        !line.match(/^\s*(?:async\s+)?(?:def|class)\b/)
       ) {
         currentNode.endLine = i - 1;
         currentNode.content = lines.slice(currentNode.startLine, i).join('\n');
@@ -1956,7 +2007,7 @@ export class ContextAwareChunkingStrategy implements ChunkingStrategy {
 
       const enhancedMetadata: EnhancedChunkMetadata = {
         language,
-        symbols: [node.name],
+        symbols: node.name ? [node.name] : [],
         semanticType: this.mapNodeTypeToSemanticType(node.type),
         complexityScore: this.calculateNodeComplexity(chunkContent),
         maintainabilityIndex: this.calculateMaintainability(chunkContent),
@@ -1980,7 +2031,7 @@ export class ContextAwareChunkingStrategy implements ChunkingStrategy {
         snapshotId,
         metadata: {
           language,
-          symbols: [node.name],
+          symbols: node.name ? [node.name] : [],
         },
         enhancedMetadata,
         relationships: this.buildChunkRelationships(node, dependencyGraph),
@@ -2846,7 +2897,12 @@ export class HierarchicalChunkingStrategy implements ChunkingStrategy {
       filePath,
       snapshotId,
       language,
-      hierarchicalNodes,
+      withTheRest(hierarchicalNodes, content, (rest) => ({
+        ...rest,
+        parent: null,
+        children: [],
+        level: 0,
+      })),
     );
   }
 
@@ -2869,7 +2925,7 @@ export class HierarchicalChunkingStrategy implements ChunkingStrategy {
     currentIndent: number,
     currentLine: string,
     language: string,
-    braceDepth?: number,
+    braceDepth: number,
   ): boolean {
     // For indentation-based languages (Python)
     if (language === 'python') {
@@ -2878,10 +2934,8 @@ export class HierarchicalChunkingStrategy implements ChunkingStrategy {
     }
 
     // For brace-based languages
-    const trimmed = currentLine.trim();
-
-    // Pop on closing brace if it reduces the scope
-    if (trimmed === '}' || trimmed.endsWith('}')) {
+    // A closing brace can also end something inside of it, such as an "if"
+    if (braceDepth < (node.braceDepthAtStart ?? 0)) {
       return true;
     }
 
@@ -3163,7 +3217,7 @@ export class HierarchicalChunkingStrategy implements ChunkingStrategy {
 
       const enhancedMetadata: EnhancedChunkMetadata = {
         language,
-        symbols: [node.name],
+        symbols: node.name ? [node.name] : [],
         semanticType: this.mapNodeTypeToSemanticType(node.type),
         complexityScore: this.calculateHierarchicalComplexity(node),
         maintainabilityIndex: this.calculateMaintainability(chunkContent),
@@ -3186,7 +3240,7 @@ export class HierarchicalChunkingStrategy implements ChunkingStrategy {
         snapshotId,
         metadata: {
           language,
-          symbols: [node.name],
+          symbols: node.name ? [node.name] : [],
         },
         enhancedMetadata,
         relationships: this.createHierarchicalRelationships(node),

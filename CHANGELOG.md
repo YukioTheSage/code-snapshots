@@ -190,6 +190,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- In a folder of the project, a file name on the command line meant a file at the top. So
+  `codelapse files restore <id> a.txt` in `src` replaced `a.txt` and not `src/a.txt`. Names now
+  count from the folder you are in. Scripts that type names from the top while they run
+  in another folder need `../` or the full path. The API still counts from the top.
+- **Undo Last Restore** after the restore of one file undid an older restore of everything.
+  Now it takes back that file. After **Commit Snapshot to Git...** it works too.
+- A restore asked for through VS Code by a script, such as an AI tool, overwrote unsaved edits
+  in a tab behind another one. It now refuses, as it did for a tab in view.
+- More than ten folders below the top of a project, a command did not find its snapshots and
+  started a second store.
+- `chunk`, `analyze` and the code search left out code that is in no function or class, such as
+  imports and the body of a script, and in JavaScript the rest of a function after an inner
+  block.
 - On Windows, a path with `.` or `..` is opened as that place. Before, `worktree add ../name`
   and `git install-hooks` in a folder of the repository could fail, because Windows then
   looked for a folder named `..`.

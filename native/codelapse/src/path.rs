@@ -157,9 +157,51 @@ pub fn inside(workspace: &str, typed: &str) -> Option<String> {
     (!parts.is_empty()).then(|| parts.join("/"))
 }
 
+/// The same for a path that starts at a folder of the workspace, where ".." may come first.
+pub fn inside_from(workspace: &str, folder: &str, typed: &str) -> Option<String> {
+    let typed = from_system(typed);
+    if is_full(&typed) {
+        return inside(workspace, &typed);
+    }
+    let mut folder = folder.strip_prefix(workspace)?.trim_start_matches('/');
+    let mut rest = typed.as_str();
+    loop {
+        let (part, after) = rest.split_once('/').unwrap_or((rest, ""));
+        match part {
+            "" if after.is_empty() => break,
+            "" | "." => {}
+            ".." if folder.is_empty() => return None,
+            ".." => folder = parent(folder),
+            _ => break,
+        }
+        rest = after;
+    }
+    inside(workspace, &join(folder, rest))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_paths_start_at_the_folder_of_the_command() {
+        let from = |folder, typed| inside_from("/w", folder, typed);
+        for (folder, typed, wanted) in [
+            ("/w", "a", "a"),
+            ("/w/s/t", "a", "s/t/a"),
+            ("/w/s/t", "./../a//b", "s/a/b"),
+            ("/w/s/t", "../../a", "a"),
+            ("/w/s/t", ".", "s/t"),
+            ("/w/s/t", "..", "s"),
+            ("/w/s/t", "/w/a", "a"),
+        ] {
+            assert_eq!(from(folder, typed).as_deref(), Some(wanted), "{typed:?}");
+        }
+        for outside in ["../..", "../../../a", "../../../w/a", "a/../b", "/x"] {
+            assert_eq!(from("/w/s/t", outside), None, "{outside:?}");
+        }
+        assert_eq!(from("/w", "../w/a"), None);
+    }
 
     #[test]
     fn typed_paths_stay_inside_the_workspace() {

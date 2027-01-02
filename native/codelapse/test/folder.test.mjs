@@ -517,6 +517,24 @@ check('git commands that take the work of others with them are held once', (w, a
   assert.equal(c.run('git switch -c mine').held, undefined);
 });
 
+check('an agent in a folder of the project gets a command that works there', (w, agent) => {
+  repository(w);
+  agent('b').asked('Say five').edit('a.txt', 'line 5\n', 'five\n');
+  const d = agent('d');
+  d.read('a.txt');
+  d.edit('a.txt', 'line 20\n', 'twenty\n');
+  const fields = {
+    cwd: w.path('src'),
+    tool_name: 'Bash',
+    tool_use_id: 'held',
+    tool_input: { command: 'git checkout -- ../a.txt' },
+  };
+  const said = JSON.stringify(d.tell('PreToolUse', fields));
+  const [, file] = /--session d --file (\S+?)`/.exec(said);
+  const { steps } = w.within('src').ok('agent', 'steps', '--session', 'd', '--file', file);
+  assert.equal(steps.length, 1);
+});
+
 check('a commit that would take what another agent has staged is held', (w, agent) => {
   const git = repository(w);
   const [a, b] = [agent('a'), agent('b')];

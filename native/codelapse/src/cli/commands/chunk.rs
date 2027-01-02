@@ -40,7 +40,7 @@ pub static COMMANDS: &[Command] = &[
             ],
         ],
         reply: &[
-            Part("filePath", Source::Arg),
+            Part("filePath", Source::Sent("filePath")),
             Part("snapshotId", Source::Sent("snapshotId")),
             STRATEGY,
             Part("chunks", Source::Answer("chunks")),

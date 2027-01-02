@@ -156,18 +156,19 @@ describe('TerminalApiService.restoreSnapshot - unsaved-changes guard', () => {
     backupId?: string;
   }
 
-  function setVisibleEditors(
-    editors: Array<{ relPath: string; isDirty?: boolean }>,
+  /** Open files. VS Code names them also if their tab is behind another. */
+  function setOpenDocuments(
+    documents: Array<{ relPath: string; isDirty?: boolean }>,
   ): void {
-    (
-      vscode.window as unknown as { visibleTextEditors: unknown[] }
-    ).visibleTextEditors = editors.map((editor) => ({
-      document: {
-        isDirty: editor.isDirty ?? true,
-        uri: vscode.Uri.file(path.join(ROOT, editor.relPath)),
-      },
-    }));
+    Object.assign(vscode.workspace, {
+      textDocuments: documents.map(({ relPath, isDirty }) => ({
+        isDirty: isDirty ?? true,
+        uri: vscode.Uri.file(path.join(ROOT, relPath)),
+      })),
+    });
   }
+
+  afterAll(() => setOpenDocuments([]));
 
   function buildHarness(options: GuardHarnessOptions = {}) {
     const snapshot = {
@@ -209,7 +210,7 @@ describe('TerminalApiService.restoreSnapshot - unsaved-changes guard', () => {
 
     const api = new TerminalApiService(manager as never);
 
-    setVisibleEditors(options.dirtyEditors ?? []);
+    setOpenDocuments(options.dirtyEditors ?? []);
     (
       vscode.window as unknown as { activeTextEditor: unknown }
     ).activeTextEditor = options.activeEditor
@@ -264,6 +265,20 @@ describe('TerminalApiService.restoreSnapshot - unsaved-changes guard', () => {
 
     expect(applySnapshotRestore).not.toHaveBeenCalled();
     expect(response.conflicts).toEqual(['a.ts', 'src/b.ts']);
+  });
+
+  it('reports unsaved edits in a tab that is not in view', async () => {
+    Object.assign(vscode.window, { visibleTextEditors: [] });
+    const { api, applySnapshotRestore } = buildHarness({
+      dirtyEditors: [{ relPath: 'src/b.ts' }],
+    });
+
+    const response = await api.restoreSnapshot('snap-1', {
+      skipConfirm: false,
+    });
+
+    expect(applySnapshotRestore).not.toHaveBeenCalled();
+    expect(response.conflicts).toEqual(['src/b.ts']);
   });
 
   it('restores when the dirty editor is not part of the restore', async () => {

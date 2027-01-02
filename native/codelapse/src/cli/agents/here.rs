@@ -339,7 +339,13 @@ impl<'a> Folder<'a> {
             Kind::Discards if shared.is_some() => format!(
                 "To take back only what you did yourself: `codelapse agent steps --session {} --file {}` lists your steps there, and `codelapse agent undo <id>` takes one back and keeps what others did.",
                 self.listener.session,
-                shared.map_or("", |path| path)
+                // It is typed where the agent is.
+                shared.map_or(String::new(), |path| {
+                    match self.listener.folder == self.listener.workspace {
+                        true => path.clone(),
+                        false => join(self.listener.workspace, path),
+                    }
+                })
             ),
             Kind::Discards => "Name only your own files, such as `git restore <file>` or `git stash push -- <file>`.".into(),
             Kind::Commits | Kind::Staged => "All share one list of staged files. To commit only your own, whatever else is staged: `git add <file>`, then `git commit -m <message> -- <file>`.".into(),

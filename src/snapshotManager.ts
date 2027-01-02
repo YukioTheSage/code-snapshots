@@ -671,11 +671,9 @@ export class SnapshotManager implements vscode.Disposable {
       changes: { added: string[]; modified: string[]; deleted: string[] };
     }>('previewRestore', { id: snapshot.id });
     const unsaved = new Set(
-      vscode.window.visibleTextEditors
-        .filter(({ document }) => document.isDirty)
-        .map(({ document }) =>
-          toSnapshotPath(workspaceRoot, document.uri.fsPath),
-        ),
+      vscode.workspace.textDocuments
+        .filter(({ isDirty, uri }) => isDirty && uri.scheme === 'file')
+        .map(({ uri }) => toSnapshotPath(workspaceRoot, uri.fsPath)),
     );
     const list = (
       files: string[],
@@ -745,11 +743,11 @@ export class SnapshotManager implements vscode.Disposable {
     };
   }
 
-  /** Restores one file. */
+  /** Restores one file, with a snapshot to go back to. */
   public async restoreSingleFile(
     snapshotId: string,
     file: string,
-  ): Promise<void> {
+  ): Promise<RestoreResult> {
     const relativePath = withSlashes(file);
     // Restoring a file that is not in the snapshot would delete it, which is
     // not what someone asks for who picks a file to restore.
@@ -759,14 +757,17 @@ export class SnapshotManager implements vscode.Disposable {
         `Cannot restore file '${relativePath}': the snapshot does not have it.`,
       );
     }
-    const { skipped } = await this.applySnapshotRestore(snapshotId, {
+    const result = await this.applySnapshotRestore(snapshotId, {
+      backup: true,
       selectedFiles: [relativePath],
     });
+    const { skipped } = result;
     if (skipped.length > 0) {
       throw new Error(
         `Cannot restore file '${relativePath}': ${skipped[0].reason}`,
       );
     }
+    return result;
   }
 
   /** With no active snapshot, this moves to the newest one. */

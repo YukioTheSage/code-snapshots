@@ -207,7 +207,7 @@ fn run_show(call: &Call) -> Result<Reply> {
         version_in(&store, snapshot, &path).map_or(Status::Unchanged, |version| version.status);
     let mut reply = Reply::new()
         .with("snapshotId", call.arg(0))
-        .with("filePath", call.arg(1))
+        .with("filePath", call.named(call.arg(1)))
         .with(
             "file",
             describe(&path, data.len() as i64, snapshot.timestamp, status),
@@ -237,13 +237,13 @@ fn run_compare(call: &Call) -> Result<Reply> {
     let (old_hash, old) = read(call.arg(0))?;
     let (new_hash, new) = read(call.arg(1))?;
     if old_hash == NO_HASH && new_hash == NO_HASH {
-        bail!("File {} is in neither snapshot", call.arg(2));
+        bail!("File {path} is in neither snapshot");
     }
 
     let reply = Reply::new()
         .with("snapshotId1", call.arg(0))
         .with("snapshotId2", call.arg(1))
-        .with("filePath", call.arg(2))
+        .with("filePath", call.named(call.arg(2)))
         .with("identical", old_hash == new_hash);
     let (Some(old), Some(new)) = (as_text(&old), as_text(&new)) else {
         return Ok(reply
@@ -294,20 +294,20 @@ fn run_restore(call: &Call) -> Result<Reply> {
     let path = call.inside(call.arg(1))?;
     let entry = store
         .find_file(&snapshot.root, &path)
-        .with_context(|| format!("File {} not found in snapshot {}", call.arg(1), snapshot.id))?;
+        .with_context(|| format!("File {path} not found in snapshot {}", snapshot.id))?;
     if entry.kind == Kind::Link {
         bail!(
-            "{} is a link. Use \"snapshot restore {} --files {path}\".",
-            call.arg(1),
-            snapshot.id
+            "{path} is a link. Use \"snapshot restore {} --files {}\".",
+            snapshot.id,
+            call.arg(1)
         );
     }
     let data = store.objects.get(&entry.hash)?;
 
     let mut reply = Reply::new()
         .with("snapshotId", call.arg(0))
-        .with("filePath", call.arg(1))
-        .with("targetPath", target);
+        .with("filePath", call.named(call.arg(1)))
+        .with("targetPath", call.named(target));
     if let Some(stat) = output.replaces {
         let old = fs::read(&output.path);
         if old.as_ref() == Ok(&data) {
@@ -380,7 +380,7 @@ fn run_history(call: &Call) -> Result<Reply> {
         history.push(Value::Object(shown));
     }
     Ok(Reply::new()
-        .with("filePath", call.arg(0))
+        .with("filePath", path.as_str())
         .with("history", history)
         .with("totalVersions", total))
 }
@@ -413,7 +413,7 @@ fn run_export(call: &Call) -> Result<Reply> {
     output.write(&data, Mode::File)?;
     Ok(Reply::new()
         .with("snapshotId", call.arg(0))
-        .with("filePath", call.arg(1))
+        .with("filePath", call.named(call.arg(1)))
         .with("outputPath", shown(&output.path))
         .with("format", format)
         .with("message", "File exported successfully"))

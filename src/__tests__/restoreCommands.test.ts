@@ -65,12 +65,14 @@ function harness({
       divergentBuffers: [],
       selective: false,
     }),
-    restoreSingleFile: jest.fn(),
+    restoreSingleFile: jest.fn().mockResolvedValue({ backupId: 'two' }),
+    ask: jest.fn().mockResolvedValue({}),
   };
   registerCommands({
     context: { subscriptions: [] },
     snapshotManager: manager,
     panel: { reveal: jest.fn() },
+    gitApi: { getRepository: () => ({}) },
   } as never);
   return { run, manager, warning, documents };
 }
@@ -206,6 +208,36 @@ describe('Undo Last Restore', () => {
     expect(messages('showInformationMessage')).toContain(
       'There is no restore to undo.',
     );
+  });
+
+  it('undoes the restore of one file, and only that file', async () => {
+    const { run, manager } = harness({ confirm: false });
+    await run.jumpToSnapshot('one');
+    await run.restoreFileFromSnapshot({
+      snapshotId: 'one',
+      relativePath: 'a.ts',
+    });
+    await run.undoRestore();
+    await run.undoRestore();
+    const file = { backup: true, selectedFiles: ['a.ts'] };
+    expect(manager.applySnapshotRestore.mock.calls.slice(1)).toEqual([
+      ['two', file],
+      ['backup', file],
+    ]);
+  });
+
+  it('undoes the restore that Commit Snapshot did', async () => {
+    const { run, manager } = harness({ confirm: false });
+    Object.assign(vscode.window, {
+      showInputBox: jest.fn().mockResolvedValue('message'),
+    });
+    await run.createGitCommitFromSnapshot('one');
+    expect(manager.ask).toHaveBeenCalled();
+    await run.undoRestore();
+    expect(manager.applySnapshotRestore.mock.calls.map(([id]) => id)).toEqual([
+      'one',
+      'backup',
+    ]);
   });
 
   it('asks about unsaved edits too', async () => {
