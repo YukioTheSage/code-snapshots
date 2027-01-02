@@ -2,12 +2,12 @@
 
 blank_issues_enabled: false
 contact_links:
-  - name: "📚 Documentation"
-    url: "https://github.com/YukioTheSage/code-snapshots/blob/main/README.md"
-    about: "Check our comprehensive documentation first"
-  - name: "💬 Discussions"
-    url: "https://github.com/YukioTheSage/code-snapshots/discussions"
-    about: "Ask questions and discuss ideas with the community"
-  - name: "🔍 Troubleshooting Guide"
-    url: "https://github.com/YukioTheSage/code-snapshots/blob/main/docs/TROUBLESHOOTING.md"
-    about: "Common issues and solutions"
+  - name: User Guide
+    url: https://github.com/YukioTheSage/code-snapshots/blob/main/docs/USER_GUIDE.md
+    about: How to use CodeLapse
+  - name: Troubleshooting
+    url: https://github.com/YukioTheSage/code-snapshots/blob/main/docs/TROUBLESHOOTING.md
+    about: Common problems and what to do
+  - name: Security problem
+    url: https://github.com/YukioTheSage/code-snapshots/security/advisories/new
+    about: Report it in private, not as an issue

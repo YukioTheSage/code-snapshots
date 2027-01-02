@@ -161,11 +161,14 @@ export function log(message: string, ...args: unknown[]): void {
   recordLog('info', message, args);
   if (loggingEnabled && process.env.NODE_ENV !== 'test') {
     const logMessage = `[CodeLapse] ${message}`;
-    console.log(logMessage, ...args);
-    if (outputChannel) {
-      outputChannel.appendLine(
+    try {
+      console.log(logMessage, ...args);
+      outputChannel?.appendLine(
         logMessage + (args.length > 0 ? ' ' + args.join(' ') : ''),
       );
+    } catch {
+      // Both throw once the editor is closing. Clean-up code logs too, and a
+      // lost line must not stop it.
     }
   }
 }

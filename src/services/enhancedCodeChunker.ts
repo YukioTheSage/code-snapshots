@@ -1,3 +1,11 @@
+import {
+  branchesIn,
+  canInjectScript,
+  designPatternsIn,
+  holdsSecret,
+  joinsSql,
+  opensPathFromRequest,
+} from './codeClaims';
 import * as vscode from 'vscode';
 import * as path from 'path';
 import { CodeChunker, CodeChunk, ChunkMetadata } from './codeChunker';
@@ -25,6 +33,9 @@ import {
 // All interfaces are now imported from ../types/enhancedChunking
 
 // Enhanced CodeChunker class
+/** How long chunking may hold the extension host before others get a turn. */
+const LONGEST_WITHOUT_PAUSE_MS = 20;
+
 export class EnhancedCodeChunker extends CodeChunker {
   private chunkingStrategies: Map<string, ChunkingStrategy> = new Map();
   private relationshipAnalyzer: RelationshipAnalyzer;
@@ -153,7 +164,14 @@ export class EnhancedCodeChunker extends CodeChunker {
       chunks[0]?.enhancedMetadata.language || 'text',
     );
 
+    let lastPause = Date.now();
     for (const chunk of chunks) {
+      // Other extensions share this thread, so let them have a turn.
+      if (Date.now() - lastPause > LONGEST_WITHOUT_PAUSE_MS) {
+        await new Promise((resolve) => setImmediate(resolve));
+        lastPause = Date.now();
+      }
+
       // Combine chunk-level and file-level dependencies
       const chunkDependencies = this.extractDependencies(
         chunk.content,
@@ -175,10 +193,7 @@ export class EnhancedCodeChunker extends CodeChunker {
           chunk.content,
           chunk.enhancedMetadata.language,
         ),
-        designPatterns: this.detectDesignPatterns(
-          chunk.content,
-          chunk.enhancedMetadata.language,
-        ),
+        designPatterns: designPatternsIn(chunk.content),
       };
 
       // Analyze relationships between chunks and preserve existing ones
@@ -284,10 +299,7 @@ export class EnhancedCodeChunker extends CodeChunker {
       chunk.content,
       chunk.metadata.language,
     );
-    const designPatterns = this.detectDesignPatterns(
-      chunk.content,
-      chunk.metadata.language,
-    );
+    const designPatterns = designPatternsIn(chunk.content);
     const codeSmells = this.detectCodeSmells(
       chunk.content,
       chunk.metadata.language,
@@ -404,26 +416,16 @@ export class EnhancedCodeChunker extends CodeChunker {
     content: string,
     language: string,
   ): number {
-    let complexityRegex: RegExp;
-
-    switch (language) {
-      case 'javascript':
-      case 'typescript':
-      case 'java':
-      case 'c':
-      case 'cpp':
-      case 'csharp':
-        complexityRegex = /\b(if|for|while|case|catch|&&|\|\||switch)\b/g;
-        break;
-      case 'python':
-        complexityRegex = /\b(if|elif|for|while|except|and|or|try)\b/g;
-        break;
-      default:
-        return 1;
-    }
-
-    const matches = content.match(complexityRegex);
-    return matches ? matches.length + 1 : 1;
+    const known = [
+      'javascript',
+      'typescript',
+      'java',
+      'c',
+      'cpp',
+      'csharp',
+      'python',
+    ];
+    return known.includes(language) ? 1 + branchesIn(content, language) : 1;
   }
 
   private calculateNestingDepth(content: string, language: string): number {
@@ -537,51 +539,6 @@ export class EnhancedCodeChunker extends CodeChunker {
     return Array.from(dependencies);
   }
 
-  private detectDesignPatterns(content: string, language: string): string[] {
-    const patterns: string[] = [];
-    const lowerContent = content.toLowerCase();
-
-    // Common design patterns detection
-    if (
-      lowerContent.includes('singleton') ||
-      (lowerContent.includes('instance') && lowerContent.includes('static'))
-    ) {
-      patterns.push('Singleton');
-    }
-
-    if (lowerContent.includes('factory') || lowerContent.includes('create')) {
-      patterns.push('Factory');
-    }
-
-    if (lowerContent.includes('observer') || lowerContent.includes('notify')) {
-      patterns.push('Observer');
-    }
-
-    if (
-      lowerContent.includes('strategy') ||
-      lowerContent.includes('algorithm')
-    ) {
-      patterns.push('Strategy');
-    }
-
-    if (
-      lowerContent.includes('decorator') ||
-      lowerContent.includes('wrapper')
-    ) {
-      patterns.push('Decorator');
-    }
-
-    if (lowerContent.includes('adapter') || lowerContent.includes('convert')) {
-      patterns.push('Adapter');
-    }
-
-    if (lowerContent.includes('builder') || lowerContent.includes('build')) {
-      patterns.push('Builder');
-    }
-
-    return patterns;
-  }
-
   private detectCodeSmells(content: string, language: string): string[] {
     const smells: string[] = [];
     const lines = content.split('\n');
@@ -618,14 +575,8 @@ export class EnhancedCodeChunker extends CodeChunker {
       smells.push('Large Class');
     }
 
-    // Dead code (simplified detection)
-    if (
-      content.includes('TODO') ||
-      content.includes('FIXME') ||
-      content.includes('HACK') ||
-      content.includes('XXX')
-    ) {
-      smells.push('Dead Code');
+    if (/\b(?:TODO|FIXME|HACK|XXX)\b/.test(content)) {
+      smells.push('Unfinished Code');
     }
 
     return smells;
@@ -635,36 +586,13 @@ export class EnhancedCodeChunker extends CodeChunker {
     const concerns: string[] = [];
     const lowerContent = content.toLowerCase();
 
-    // SQL injection risks - check for string concatenation with SQL
-    const hasSqlKeywords =
-      lowerContent.includes('select') ||
-      lowerContent.includes('insert') ||
-      lowerContent.includes('update') ||
-      lowerContent.includes('delete');
-    const hasConcatenation =
-      content.includes('" + ') ||
-      content.includes("' + ") ||
-      content.includes('` + ') ||
-      content.includes('+ "') ||
-      content.includes("+ '") ||
-      content.includes('+ `');
-
-    if (hasSqlKeywords && hasConcatenation) {
+    if (joinsSql(content)) {
       concerns.push('SQL Injection Risk');
     }
-
-    // XSS risks
-    if (lowerContent.includes('innerhtml') || lowerContent.includes('eval')) {
+    if (canInjectScript(content)) {
       concerns.push('XSS Risk');
     }
-
-    // Hardcoded credentials - look for actual hardcoded values
-    if (
-      content.match(
-        /(?:const|let|var)\s+(?:password|secret|token|key)\s*=\s*["'][^"']+["']/i,
-      ) ||
-      content.match(/(?:password|secret|token|key)\s*[:=]\s*["'][^"']+["']/i)
-    ) {
+    if (holdsSecret(content)) {
       concerns.push('Hardcoded Credentials');
     }
 
@@ -677,7 +605,7 @@ export class EnhancedCodeChunker extends CodeChunker {
     }
 
     // Path traversal
-    if (lowerContent.includes('../') || lowerContent.includes('..\\')) {
+    if (opensPathFromRequest(content)) {
       concerns.push('Path Traversal Risk');
     }
 

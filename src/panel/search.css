@@ -1,0 +1,313 @@
+@import './base.css';
+
+:root {
+  --back: var(--vscode-editor-background);
+  --side: 20px;
+  --width: 960px;
+  --frame: var(
+    --vscode-contrastBorder,
+    var(--vscode-panel-border, var(--line))
+  );
+}
+
+body {
+  color: var(--vscode-foreground);
+}
+
+/* The page is as wide as code is easy to read. */
+.head,
+.results {
+  width: 100%;
+  max-width: calc(var(--width) + 2 * var(--side));
+  margin: 0 auto;
+  padding: 0 var(--side);
+}
+
+/* ---- The question ---- */
+
+.head {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 16px;
+  padding-bottom: 8px;
+}
+
+.head .field {
+  padding: 3px 5px 3px 0;
+}
+
+.head .field input {
+  height: 28px;
+}
+
+.state {
+  display: flex;
+  margin-left: 9px;
+  color: var(--quiet);
+}
+
+.languages {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.choice {
+  padding: 1px 9px;
+  background: none;
+  border-color: var(--frame);
+  border-radius: 10px;
+}
+
+.choice:hover {
+  background: var(--vscode-toolbar-hoverBackground);
+}
+
+.choice[aria-pressed='true'] {
+  color: var(--vscode-inputOption-activeForeground);
+  background: var(--vscode-inputOption-activeBackground);
+  border-color: var(--vscode-inputOption-activeBorder);
+}
+
+.status {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 2px 16px;
+  justify-content: space-between;
+  min-height: 1.4em;
+  color: var(--quiet);
+  font-size: 0.9em;
+}
+
+/* ---- The results ---- */
+
+.scroller {
+  flex: 1;
+  min-height: 0;
+  overflow: hidden auto;
+}
+
+.results:not(:empty) {
+  padding-top: 2px;
+  padding-bottom: 24px;
+}
+
+.result {
+  margin-bottom: 12px;
+  overflow: hidden;
+  border: 1px solid var(--frame);
+  border-radius: 6px;
+  content-visibility: auto;
+  contain-intrinsic-size: auto 200px;
+}
+
+.result:focus-within {
+  border-color: var(--vscode-focusBorder);
+}
+
+.result-head {
+  position: relative;
+  display: flex;
+  gap: 10px;
+  align-items: center;
+  height: 32px;
+  padding-right: 10px;
+  background: var(--vscode-sideBar-background);
+}
+
+.open {
+  display: flex;
+  flex: 1;
+  gap: 8px;
+  align-items: center;
+  min-width: 0;
+  height: 100%;
+  padding: 0 0 0 12px;
+  color: inherit;
+  text-align: left;
+  background: none;
+  border: none;
+}
+
+/* The frame around the result shows it already. */
+.open:focus-visible {
+  outline: none;
+}
+
+.name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.open .name {
+  flex: 0 1 auto;
+  font-weight: 600;
+}
+
+.open:hover .name {
+  text-decoration: underline;
+}
+
+.folder {
+  flex: 1 1000 0;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--quiet);
+  font-size: 0.9em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.from {
+  display: flex;
+  flex: 0 1 auto;
+  gap: 5px;
+  align-items: center;
+  max-width: 45%;
+  color: var(--quiet);
+  font-size: 0.9em;
+}
+
+.from .codicon[class*='codicon-'] {
+  font-size: 13px;
+}
+
+.time {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+/* The buttons take the place of the snapshot, so nothing moves. */
+.result .actions {
+  position: absolute;
+  top: 0;
+  right: 0;
+  bottom: 0;
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  padding: 0 7px 0 12px;
+  background: var(--vscode-sideBar-background);
+  opacity: 0;
+}
+
+.result:hover .actions,
+.result:focus-within .actions {
+  opacity: 1;
+}
+
+/* ---- The code ---- */
+
+.code {
+  padding: 6px 0;
+  background: var(--back);
+  border-top: 1px solid var(--frame);
+}
+
+.lines {
+  overflow-x: auto;
+  font-size: var(--vscode-editor-font-size);
+  font-family: var(--vscode-editor-font-family);
+  line-height: 1.5;
+  cursor: pointer;
+}
+
+.line {
+  display: flex;
+  width: max-content;
+  min-width: 100%;
+}
+
+.line:hover {
+  background: var(--hover);
+}
+
+.number {
+  position: sticky;
+  left: 0;
+  flex: none;
+  box-sizing: content-box;
+  min-width: 4ch;
+  padding: 0 14px 0 8px;
+  color: var(--vscode-editorLineNumber-foreground);
+  text-align: right;
+  background: var(--back);
+}
+
+.line code {
+  min-height: 1.5em;
+  padding-right: 16px;
+  color: var(--vscode-editor-foreground);
+  font: inherit;
+  /* VS Code gives code in pages a color and rounded corners. */
+  background: none;
+  border-radius: 0;
+  white-space: pre;
+  tab-size: 4;
+  user-select: text;
+}
+
+mark {
+  color: inherit;
+  background: var(--vscode-editor-findMatchHighlightBackground);
+  border-radius: 2px;
+  outline: 1px solid var(--vscode-editor-findMatchHighlightBorder, transparent);
+}
+
+.link.all {
+  margin: 4px 0 0 12px;
+  font-size: 0.9em;
+}
+
+.link.more {
+  display: flex;
+  margin: 4px auto;
+}
+
+/* ---- Without results ---- */
+
+.welcome {
+  padding-top: 12vh;
+}
+
+.welcome p,
+.welcome h2 {
+  max-width: 48ch;
+  overflow-wrap: anywhere;
+}
+
+.examples {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  align-items: center;
+  padding-top: 6px;
+}
+
+@media (max-width: 520px) {
+  :root {
+    --side: 10px;
+  }
+
+  .from .name {
+    display: none;
+  }
+
+  .open {
+    flex-shrink: 1;
+    min-width: 40%;
+  }
+
+  .result-head .pill {
+    flex-shrink: 1;
+  }
+}
+
+@media (max-width: 380px) {
+  .from {
+    display: none;
+  }
+}

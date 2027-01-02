@@ -1,5 +1,8 @@
 import * as fs from 'fs';
 import * as path from 'path';
+import * as vscode from 'vscode';
+import { registerCommands } from '../commands';
+import { VIEW_ID } from '../ui/snapshotPanel';
 
 const repoRoot = path.join(__dirname, '..', '..');
 const srcRoot = path.join(repoRoot, 'src');
@@ -7,12 +10,9 @@ const srcRoot = path.join(repoRoot, 'src');
 interface Manifest {
   contributes: {
     commands: Array<{ command: string }>;
-    configuration: { properties: Record<string, unknown> };
-    menus: {
-      commandPalette?: Array<{ command: string; when?: string }>;
-      'view/item/context'?: Array<{ command: string; when?: string }>;
-      'view/title'?: Array<{ command: string; when?: string }>;
-    };
+    configuration: Array<{ properties: Record<string, unknown> }>;
+    views: Record<string, Array<{ id: string }>>;
+    menus: Record<string, Array<{ command?: string; when?: string }>>;
   };
 }
 
@@ -35,18 +35,21 @@ function collectTsFiles(dir: string): string[] {
   return out;
 }
 
-/** Command ids passed to `vscode.commands.registerCommand(...)`. */
+/** What the extension registers when it starts, and what it does itself. */
 function registeredCommandIds(): Set<string> {
-  const ids = new Set<string>();
-  const pattern = /registerCommand\(\s*['"`]([a-zA-Z0-9_.-]+)['"`]/g;
-  for (const file of collectTsFiles(srcRoot)) {
-    const source = fs.readFileSync(file, 'utf8');
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(source)) !== null) {
-      ids.add(match[1]);
-    }
-  }
-  return ids;
+  const { registerCommand } = vscode.commands as unknown as {
+    registerCommand: jest.Mock;
+  };
+  registerCommand.mockClear();
+  registerCommands({ context: { subscriptions: [] } } as never);
+  return new Set([
+    ...registerCommand.mock.calls.map(([id]) => id as string),
+    'vscode-snapshots.getApi',
+    'vscode-snapshots.keepCopyVersion',
+    'vscode-snapshots.keepProjectVersion',
+    'vscode-snapshots.openCopyConflict',
+    'vscode-snapshots.showCopyFileChange',
+  ]);
 }
 
 /**
@@ -118,54 +121,55 @@ describe('manifest consistency', () => {
     expect(missing.sort()).toEqual([]);
   });
 
-  it('hides every tree-item command from the palette', () => {
-    const menus = manifest.contributes.menus;
-    const hiddenFromPalette = new Set(
-      (menus.commandPalette ?? [])
-        .filter((m) => m.when === 'false')
-        .map((m) => m.command),
-    );
-
-    // These commands take an argument the palette cannot supply, so invoking
-    // them from the palette silently does nothing. `when: false` is VS Code's
-    // way of saying "not available here"; the view menus still list them.
-    const requiresArgument = [
-      'vscode-snapshots.restoreFromTree',
-      'vscode-snapshots.compareWithCurrentFromTree',
-      'vscode-snapshots.deleteFromTree',
+  it('hides from the palette only what cannot ask for what it needs', () => {
+    const hidden = (manifest.contributes.menus.commandPalette ?? [])
+      .filter(({ when }) => when === 'false')
+      .map(({ command }) => command);
+    // The others let people pick a snapshot when there is no row.
+    expect(hidden.sort()).toEqual([
       'vscode-snapshots.compareFileWithWorkspace',
-      'vscode-snapshots.restoreFileFromSnapshot',
-      'vscode-snapshots.showChangedFilesInSnapshot',
-      'vscode-snapshots.toggleFavoriteStatus',
-      'vscode-snapshots.editSnapshotTags',
-      'vscode-snapshots.editSnapshotNotes',
-      'vscode-snapshots.editTaskReference',
-      'vscode-snapshots.editConfig',
-    ];
-
-    const paletteVisible = requiresArgument.filter(
-      (id) => !hiddenFromPalette.has(id),
-    );
-    expect(paletteVisible).toEqual([]);
-
-    // Hiding must not make them unreachable: each one either has a view menu
-    // entry or is invoked programmatically / as a TreeItem.command.
-    const viewMenus = new Set<string>([
-      ...(menus['view/item/context'] ?? []).map((m) => m.command),
-      ...(menus['view/title'] ?? []).map((m) => m.command),
+      'vscode-snapshots.getApi',
+      'vscode-snapshots.keepCopyVersion',
+      'vscode-snapshots.keepProjectVersion',
+      'vscode-snapshots.openCopyConflict',
+      'vscode-snapshots.showCopyFileChange',
+      'vscode-snapshots.showFileChange',
     ]);
-    const srcSource = collectTsFiles(srcRoot)
-      .map((file) => fs.readFileSync(file, 'utf8'))
-      .join('\n');
-    const unreachable = requiresArgument.filter(
-      (id) => !viewMenus.has(id) && !srcSource.includes(`'${id}'`),
-    );
-    expect(unreachable).toEqual([]);
+  });
+
+  it('has an entry in a menu only for commands that exist', () => {
+    const used = Object.values(manifest.contributes.menus)
+      .flat()
+      .flatMap(({ command }) => command ?? []);
+    expect(used.filter((id) => !contributed.includes(id))).toEqual([]);
+  });
+
+  it('links only to commands and views that exist', () => {
+    const text = JSON.stringify(manifest.contributes);
+    const links = [...text.matchAll(/command:(vscode-snapshots\.\w+)/g)];
+    expect(links.length).toBeGreaterThan(0);
+    for (const [, id] of links) {
+      expect(contributed).toContain(id);
+    }
+    const [{ id: view }] = Object.values(manifest.contributes.views).flat();
+    expect(view).toBe(VIEW_ID);
+    for (const [, id] of text.matchAll(/view == (\w+)/g)) {
+      expect(id).toBe(VIEW_ID);
+    }
+  });
+
+  it('has the pictures of the walkthrough', () => {
+    const text = JSON.stringify(manifest.contributes);
+    const pictures = [...text.matchAll(/images\/walkthrough\/[\w.]+/g)];
+    expect(pictures.length).toBeGreaterThan(0);
+    for (const [picture] of pictures) {
+      expect(fs.existsSync(path.join(repoRoot, picture))).toBe(true);
+    }
   });
 
   it('reads every declared setting, so none is decorative', () => {
-    const properties = Object.keys(
-      manifest.contributes.configuration.properties,
+    const properties = manifest.contributes.configuration.flatMap((group) =>
+      Object.keys(group.properties),
     );
     const readKeys = keysReadFromConfig();
     const sections = scopedSectionNames();
@@ -192,20 +196,24 @@ describe('manifest consistency', () => {
     expect(unread).toEqual([]);
   });
 
-  it('matches no menu entry against the tree empty-state row', () => {
-    // The empty-state row exists to explain a blank view. If a context menu
-    // matched it, right-clicking an explanation would offer actions that need a
-    // real snapshot -- and `emptyState` is deliberately not in any `when`.
-    const itemMenus = manifest.contributes.menus['view/item/context'] ?? [];
-    const matching = itemMenus.filter((entry) => {
-      const when = entry.when ?? '';
-      if (when.includes('emptyState')) {
-        return true;
-      }
-      // An entry with no `viewItem` condition applies to every row.
-      return !when.includes('viewItem');
-    });
+  it('shows each menu entry of the panel only on what it can work with', () => {
+    // Anywhere else in the panel there is no snapshot for the actions.
+    const entries = manifest.contributes.menus['webview/context'] ?? [];
+    expect(entries.length).toBeGreaterThan(0);
+    for (const { when = '' } of entries) {
+      expect(when).toContain('webviewId == codelapseSnapshots');
+      expect(when).toMatch(/webviewSection (== snapshot|== file|== copy|=~ )/);
+    }
+  });
 
-    expect(matching).toEqual([]);
+  it('lets no project turn on sending code to Google', () => {
+    const settings = readManifest().contributes.configuration.map(
+      ({ properties }) => properties,
+    );
+    expect(
+      Object.assign({}, ...settings)[
+        'vscode-snapshots.semanticSearch.autoIndex'
+      ],
+    ).toMatchObject({ default: false, scope: 'application' });
   });
 });

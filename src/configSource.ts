@@ -1,9 +1,34 @@
 import * as vscode from 'vscode';
-import { ConfigManager } from 'codelapse-core';
+import { readFileSync } from 'fs';
+import * as path from 'path';
 
 const CONFIG_SECTION = 'vscode-snapshots';
 
 export type SettingSource = 'settings' | 'codelapse.json' | 'default';
+
+/** What `.vscode/codelapse.json` says about a setting, or undefined. */
+function readSharedSetting(workspaceRoot: string, key: string): unknown {
+  let value: unknown;
+  try {
+    const file = path.join(workspaceRoot, '.vscode', 'codelapse.json');
+    value = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  } catch {
+    // Often there is no such file. A malformed one must not make every setting
+    // read fail: the program reports it when it is asked to save or restore.
+    return undefined;
+  }
+  for (const part of key.split('.')) {
+    if (
+      typeof value !== 'object' ||
+      value === null ||
+      !Object.prototype.hasOwnProperty.call(value, part)
+    ) {
+      return undefined;
+    }
+    value = (value as Record<string, unknown>)[part];
+  }
+  return value;
+}
 
 /**
  * Where a setting's effective value came from.
@@ -49,14 +74,9 @@ export function resolveSetting<T>(
 
   const workspaceRoot = vscode.workspace.workspaceFolders?.[0]?.uri?.fsPath;
   if (workspaceRoot) {
-    try {
-      const shared = new ConfigManager(workspaceRoot).getNested(key);
-      if (shared !== undefined) {
-        return { value: shared as T, source: 'codelapse.json' };
-      }
-    } catch {
-      // A malformed or unreadable shared file must not make every setting read
-      // fail; the caller's fallback is still a valid effective value.
+    const shared = readSharedSetting(workspaceRoot, key);
+    if (shared !== undefined) {
+      return { value: shared as T, source: 'codelapse.json' };
     }
   }
 

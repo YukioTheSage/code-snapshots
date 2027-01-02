@@ -1,5 +1,9 @@
 import * as vscode from 'vscode';
-import { Snapshot } from '../snapshotManager';
+import type {
+  SkippedFile,
+  Snapshot,
+  SnapshotWithFiles,
+} from '../snapshotManager';
 
 /**
  * What an indexSnapshots request selects.
@@ -11,10 +15,6 @@ import { Snapshot } from '../snapshotManager';
  */
 export interface IndexSnapshotsOptions {
   snapshotIds?: string[];
-  /** Re-index snapshots recorded in the persisted indexed set. */
-  force?: boolean;
-  /** Delete each snapshot's vectors before indexing it. */
-  purgeFirst?: boolean;
 }
 
 /**
@@ -24,7 +24,7 @@ export interface TerminalApiInterface {
   // Snapshot operations
   takeSnapshot(options: TakeSnapshotOptions): Promise<SnapshotResponse>;
   getSnapshots(filter?: SnapshotFilter): Promise<Snapshot[]>;
-  getSnapshot(id: string): Promise<Snapshot | null>;
+  getSnapshot(id: string): Promise<SnapshotWithFiles | null>;
   restoreSnapshot(
     id: string,
     options?: RestoreOptions,
@@ -59,7 +59,11 @@ export interface TerminalApiInterface {
 
   // Utility operations
   validateSnapshot(id: string): Promise<ValidationResult>;
-  exportSnapshot(id: string, format: 'json' | 'zip'): Promise<ExportResult>;
+  exportSnapshot(
+    id: string,
+    format?: 'json' | 'zip',
+    outputPath?: string,
+  ): Promise<ExportResult>;
 
   // Event subscriptions
   onSnapshotsChanged(
@@ -156,18 +160,9 @@ export interface RestoreResponse {
   filesSkipped: number;
   error?: string;
   conflicts?: string[]; // Files with unsaved changes
-  /**
-   * True when the snapshot could not be fully applied because part of its delta
-   * chain is missing. The restore still ran; `filesSkipped` and
-   * `refusedDeletions` say how much of it did.
-   *
-   * Without this, a partial restore was indistinguishable from a complete one:
-   * the response said `success: true` and the caller had no way to tell that
-   * some files were left at whatever the workspace already contained.
-   */
+  /** True when files were left as they were; `skipped` says which and why. */
   incomplete?: boolean;
-  /** Files left in place because an incomplete snapshot cannot prove they are extraneous. */
-  refusedDeletions?: number;
+  skipped?: SkippedFile[];
 }
 
 /**
@@ -189,7 +184,6 @@ export interface ChangesSummary {
   added: string[];
   modified: string[];
   deleted: string[];
-  binary: string[];
   totalChanges: number;
 }
 

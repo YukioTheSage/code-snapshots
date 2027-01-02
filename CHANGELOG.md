@@ -5,6 +5,293 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- The extension sent its events, and its log while a client followed it, also to programs that
+  had connected to it without the key from the connection file.
+- A cloned repository could write files outside its own folder as soon as any
+  command ran in it, through links and a made-up record of a stopped restore.
+- Files that are there to hold secrets, such as `.env` and private keys, are never
+  given to Gemini, also if snapshots have them. A project can no longer turn on
+  `semanticSearch.autoIndex`; only your own settings can.
+- Snapshots leave out what Git leaves out because of `.git/info/exclude`, your
+  own ignore file for all repositories, and `.gitignore` files above the project
+  folder. The snapshot store keeps itself out of Git.
+- On Windows a path from a stored file or another computer can no longer have a folder named
+  only with dots and spaces, such as `...`. Windows drops those, so it could mean another folder.
+
+### Added
+
+- Agents that work in the same folder now know of each other. Each one hears who is changing
+  the file that it comes to, which lines are new and what the other agent was asked. An edit is
+  held once if it would write over something that the agent has not seen, or uses a name that
+  another agent took away. So is a command such as `git stash` or `git reset --hard` that would
+  take the work of others with it. If a script took out the lines of another agent, the agent
+  hears how to put them back. Nothing is locked. It works after `codelapse agent setup` in Claude Code,
+  Codex and GitHub Copilot CLI, and `agentAlerts` turns it off. See
+  [Agents in the same folder](cli/README.md#agents-in-the-same-folder).
+- When tests fail, CodeLapse tells the agent what changed since they last passed, who changed
+  it and what each of them was asked. `codelapse check npm test` does the same for you and for
+  agents without hooks. After `codelapse agent setup`, Claude Code, Codex and GitHub Copilot
+  CLI get the note by themselves. `agentAlerts` turns it off. The note goes by each change
+  since the pass, so nobody is named for the lines of another. A run that did not end, was
+  stopped, or ran only other tests does not count as a pass.
+- When a background command of Claude Code ends, its notice is no longer saved as your
+  request. `why` and the notes of other agents keep the task you gave. The note after a
+  failed background test reads the output file of that command.
+- `codelapse copy` lets several AI agents work at once, each in a copy of the project, also
+  without Git. `copy merge` brings the changes together line by line, and `copy update` puts
+  both versions into the copy where two changed the same lines. `copy prepare` keeps a copy
+  ready, so that the next one takes 23 instead of 177 ms for 10,000 files on Linux. See
+  [Several agents at once](cli/README.md#several-agents-at-once).
+- Copies for agents in the panel of VS Code: make, open, compare, merge, update and remove
+  them with a click, and see which agent changed what. Conflicts are listed and solved there,
+  also for pictures and deleted files. A merge asks first if an agent may still be working,
+  and can be undone. See [Copies for several agents](docs/USER_GUIDE.md#copies-for-several-agents).
+- Agents in copies of one project hear what the others change while they work. Whoever reads
+  a file gets a note if another agent changed it, and an edit that would clash is held once,
+  before it is made. `codelapse copy take <name>` brings the work of another copy into
+  this one before either is merged. It works with Claude Code, Codex and GitHub Copilot CLI
+  on one computer. Run `codelapse agent setup` again to get the notes after reads, and set
+  `agentAlerts` to `false` to turn it off. See
+  [Agents that know of each other](cli/README.md#agents-that-know-of-each-other).
+- `codelapse link` tells agents on several computers what the others change, and
+  `codelapse link take <name>` brings the work from another computer into the project. The
+  computers meet on a small server that you run yourself with `codelapse link serve`, and which
+  cannot read what is sent. Nothing is sent before you run `link create` or `link join`. It has not been tried on two
+  real computers, Windows or macOS yet. See
+  [Agents on several computers](cli/README.md#agents-on-several-computers).
+- `codelapse why src/cart.js:12` says which agent wrote a line and what you had asked for. If
+  you turn on `saveAgentRequests`, CodeLapse saves each message to an agent after which files
+  changed, and its final answer. `codelapse agent undo` also takes back a whole request by its
+  ID, `codelapse agent requests` lists them, and `codelapse agent forget` deletes them. In a
+  terminal, `why` answers in words; scripts and `--json` get JSON. If agents worked at the same
+  moment, each line still leads to its own agent, and the answer says when that is not certain.
+  See [Why a line is there](cli/README.md#why-a-line-is-there).
+- Lines keep their request when a copy is merged, also after the copy is deleted. A merge says
+  if it also brings work of other copies, and whether agents are still at work there.
+- One agent can send helpers into copies. Their steps are saved there, and they hear of each other.
+- `codelapse copy compare` shows what was changed in a copy, and `codelapse copy settle` solves
+  the conflicts in a file with one of the two versions.
+- A merge follows renames: if one side renamed a file and the other changed it, the changes go
+  into the renamed file.
+- `codelapse agent setup` saves every step of Claude Code, Codex, GitHub Copilot CLI and
+  Grok Build, which was called Cursor, also commands. Both `grok` and `cursor` set it up. `codelapse agent undo` takes back one step, or all since your last
+  message, and keeps later edits. See
+  [Save every step of an agent](cli/README.md#save-every-step-of-an-agent).
+- `codelapse worktree` makes Git worktrees faster than Git: 70 instead of 451 ms for
+  10,000 files on Linux, or 11 ms with one kept ready. It can bring `node_modules`
+  along, and does not remove a worktree that has work in it. VS Code has the commands
+  **New**, **Open** and **Remove Worktree** and **Keep Worktrees Ready**. See
+  [Worktrees](docs/WORKTREES.md).
+- A removed worktree or copy can come back for 30 days, with changes and ignored files:
+  `codelapse worktree restore` and `codelapse copy restore`. In VS Code, the message after
+  removing one has **Undo**, and there are **Restore Removed Worktree** and **Restore Removed
+  Copy**. Files that you edited in installed packages come back too, also if something was
+  installed after that. `--no-backup` keeps nothing. See [Clean up safely](docs/WORKTREES.md#clean-up-safely).
+- `codelapse worktree list --details` shows size, ignored files that are nowhere else, and
+  whether the work is merged, also after a squash or rebase. `codelapse copy list` has
+  `--details` too.
+- Each worktree and copy gets a port of its own, and `codelapse setup "npm ci"` runs a command in
+  each new one. See
+  [Ports and a command for each new one](docs/WORKTREES.md#ports-and-a-command-for-each-new-one).
+- New worktrees and copies have the installed packages of the project, for all parts of a
+  monorepo, without `--include`. With `codelapse setup "npm ci"`, npm only runs if the lock file
+  asks for other packages, and installs only the difference. `--no-packages` or
+  `codelapse config set copyPackages false` turns it off. See
+  [Packages without installing them again](docs/WORKTREES.md#packages-without-installing-them-again).
+- Rename a snapshot, delete several at once, and find the snapshots that changed
+  the open file.
+- **CodeLapse** in the right-click menu of tabs and files.
+- A walkthrough (**CodeLapse: Get Started**), and help in the panel while it is empty.
+- `vscode-snapshots.editor.showChanges` turns the marks in the editor off.
+- `codelapse` works in the terminals of VS Code without installing it.
+- `codelapse api --list` shows every method and the data it takes.
+- `codelapse serve` answers many calls without starting again, and
+  `codelapse git install-hooks --upgrade` only renews hooks that are there.
+
+### Changed
+
+- The extension has a new design. One panel has the box to save a snapshot, the
+  files that are in none yet, and all snapshots on a line of time, with how much
+  changed in each and their tags. The separate views for automatic snapshots and
+  settings are gone; settings are on the page of VS Code, in groups.
+- **Take Snapshot** asks everything in one box, in the panel or with a shortcut:
+  `#words` become tags, and buttons make it a favorite or choose files.
+- **Restore** shows the files it changes in one question, can open the differences
+  first, and offers to undo it. Unsaved edits are saved first, so they are in the
+  backup.
+- Going to the previous or next snapshot saves your work in a snapshot first, and
+  can be undone. Before, saved changes that were in no snapshot were lost.
+- **Compare** opens all changed files in one editor. Clicking a file shows what
+  the snapshot changed in it.
+- Type above the list to filter by name, tag, note or task. The file filter shows the snapshots that changed a
+  file, not all that have it.
+- Fewer pop-ups: what went well, and the reminder to take a snapshot, are in the
+  status bar, which has one item with links.
+- The marks in the editor are thin bars. They compare with the snapshot your files
+  are at, and show where lines are gone.
+- All commands start with "CodeLapse", and all of them work from the Command
+  Palette. `Ctrl+Alt+V` opens **Restore Snapshot**.
+- The extension and the command line now run the same program, written in Rust,
+  in place of two separate engines. It keeps snapshots in `.snapshots/store` and
+  moves older ones in by itself, without changing the old folders.
+- The extension comes in one package per system, with the program inside.
+- `codelapse-cli` 3.0.0 only starts that program. npm installs the one for your
+  system with it. Commands, options and answers are the same as in 2.x.
+- **Snapshots: Install Git Hooks** no longer needs `codelapse-cli`. After an
+  update of the extension, the hooks it made start the new program.
+- A restore reads each edited file once, not again for the backup.
+- Restores of many files are faster, by a quarter to a third in our tests on Linux.
+- Commands stay quick with a long history, and the health check no longer reads
+  what snapshots share again for each of them.
+- CodeLapse keeps 1,000 snapshots by default, not 50. A limit you set stays as it
+  is. Large files that change often are stored whole each time: ignore them, or
+  set `maxSnapshotStoreBytes`.
+- Comparing with a commit and listing branches are faster, and a command on a
+  long history no longer opens a file for every snapshot.
+- The extension starts faster: libraries for search load when you search, and the
+  snapshots no longer wait for the Git extension.
+- Marking changed lines no longer holds up VS Code after a big rewrite. With more
+  than 2,000 lines added and removed, it marks all from the first to the last.
+- On Linux and macOS, `codelapse` from npm starts without Node, unless install
+  scripts are off or Yarn installed it.
+- The Snapshots view opens quickly with a long history, also with a file filter.
+  Snapshots from before last week are grouped by month and show their day.
+- Search works on your own computer, without an account or a key, and in the command
+  line without VS Code. It finds names, parts of names and words in any order, looks
+  at code that snapshots share once, and marks code that was deleted later.
+- A Gemini API key is optional now. With it, search also goes by meaning. Each piece
+  of code is sent once, not again for every snapshot, and the default size of a
+  vector is 768, not 3072.
+- Search no longer uses Pinecone, and CodeLapse forgets the key. You can delete the
+  index `codelapse-snapshots` in your Pinecone account.
+- The search page looks like the panel. Results come while you type, a click opens
+  the file at the right line, or the saved version if the code is gone, and you can
+  compare or restore from there.
+- Lines in search results count from 1, and there is no lowest score by default.
+  `search index --force` and `--purge` have no effect any more.
+- The guides are written again to fit this version. New are a prompt to paste for your AI
+  agent, in [the guide for AI agents](cli/AI_GUIDE.md#a-prompt-to-paste), and rules for
+  agents that work on this repository, in `AGENTS.md`.
+
+### Removed
+
+- Options of `codelapse chunk` that never did anything: `--max-size`, `--min-size`,
+  `--overlap`, `--no-preserve-structure` and `--no-exclude-binary`, and `--no-context`
+  of `chunk snapshot`. An unknown `--strategy` is now an error; there are `semantic`,
+  `hierarchical` and `contextAware`.
+- The settings `ux.showWelcomeOnStartup`, `ux.showKeyboardShortcutHints` and
+  `ux.useAnimations`, with the pop-ups and effects they were for.
+- The shortcut `Ctrl+Alt+D`. **CodeLapse: Check Snapshots for Damage** is in the
+  Command Palette and in the menu of the list.
+- `codelapse-core`, the old engine, and the old Node command line. They stay on
+  npm as they are.
+
+### Fixed
+
+- In a folder of the project, a file name on the command line meant a file at the top. So
+  `codelapse files restore <id> a.txt` in `src` replaced `a.txt` and not `src/a.txt`. Names now
+  count from the folder you are in. Scripts that type names from the top while they run
+  in another folder need `../` or the full path. The API still counts from the top.
+- **Undo Last Restore** after the restore of one file undid an older restore of everything.
+  Now it takes back that file. After **Commit Snapshot to Git...** it works too.
+- A restore asked for through VS Code by a script, such as an AI tool, overwrote unsaved edits
+  in a tab behind another one. It now refuses, as it did for a tab in view.
+- More than ten folders below the top of a project, a command did not find its snapshots and
+  started a second store.
+- `chunk` and `analyze` left out code that is in no function or class, such as
+  imports and the body of a script, and in JavaScript the rest of a function after an inner
+  block.
+- With the same folder open in two windows, closing one cut the command line off from the
+  other. Now the window that is left answers, and so does the one you go to.
+- Git showed `.vscode/codelapse-connection.json`, which holds a key, as a new file. CodeLapse
+  now adds it to `.git/info/exclude`.
+- Agents in the same folder: a command after `(cd src && ls);` was taken to run in `src`, so it
+  was not held. `truncate`, `cp -t`, `mv -t` and `find` with `-delete` or `-exec rm` are
+  held too if they would take the work of others.
+- After a snapshot of a few files, the change marks went away in all other files.
+- `analyze` and `chunk` no longer call each `../` a risk, `medieval` a use of `eval`, or `createUser` a
+  factory, and they count `a && b` as a branch. A `TODO` is `Unfinished Code`, not `Dead Code`.
+- `chunk` and `analyze` are faster for long files: 0.1 to 0.2 instead of 2.4 s for one file with
+  3,000 functions on Linux. VS Code had to wait for it.
+- `codelapse check` answered up to 4 s late if the tests left a program running.
+- `codelapse config set snapshotLocation` refuses a folder inside `.git`.
+- Newer versions of lodash and minimatch, without the known weaknesses.
+- On Windows, a path with `.` or `..` is opened as that place. Before, `worktree add ../name`
+  and `git install-hooks` in a folder of the repository could fail, because Windows then
+  looked for a folder named `..`.
+- A program started in the background on Windows no longer keeps the pipes of the command
+  that started it, so that command can end.
+- On Windows a junction is deleted as a link, not as a file, so a folder that holds one
+  can be tidied. Tidying a removed worktree no longer stops at a junction in `node_modules`.
+- A copy made of one that was kept ready points its package links at its own folders
+  before those packages can be used.
+- An edit written in place into a package of pnpm is named in the list of removed worktrees,
+  also if Windows still showed the old time of the file when the worktree was removed.
+- `copy add` works on a Dev Drive. Windows refused to give the new folder its name there.
+- On Windows, a worktree or copy no longer gets a port that another program has for all
+  addresses.
+- Command line versions before 3 let a running VS Code answer. There, a Git commit from a
+  snapshot kept files that the snapshot had deleted, added new files without being asked to,
+  and first restored your files to the snapshot. Now the program makes the commit and says
+  what it left out. `codelapse git auto-commit` no longer fails there if nothing changed.
+- "Save All" could take several snapshots for one rule at once.
+- **Save Snapshot** kept showing "Saving..." if the panel was hidden before the snapshot was done.
+- **Prepare Code Search** stopped with an error if a snapshot was taken while Gemini read the code.
+- Removing a worktree or copy deleted ignored files in it without a word, such as an edited
+  `.env`, a database, or a Git repository in an ignored folder. They are kept now.
+- `codelapse worktree remove` also removed a worktree in the middle of a rebase, merge,
+  cherry-pick, revert or bisect. Now it refuses.
+- Copies did not read `.worktreeinclude`, which names the ignored files to bring along.
+- `.worktreeinclude`: a pattern such as `.env` brought single files out of `node_modules`, and
+  a folder that is not ignored itself was passed over, with the ignored files in it.
+- A lower limit, for example on another branch, deleted most of the history at the
+  next save without a word. Now a save deletes at most three snapshots. If there
+  are more above the limit, it keeps them and says so, and
+  `codelapse store cleanup --to-limit` deletes them.
+- A restore deleted files that the snapshot had left out because of a
+  `.snapshotignore` that is gone or has changed. Snapshots now remember their
+  ignore rules. Those made before this do not have them.
+- A restore could lose the files of a folder that had been replaced by a link.
+- Above the limit, automatic snapshots now go before those you made yourself. A day
+  of automatic ones could push out everything you had saved on purpose.
+- **Commit Snapshot to Git** committed every changed file Git knows, and all that
+  was staged. Now it commits the files of the snapshot, and offers to add its new
+  files. `codelapse git commit` also does this when the files are already as in the
+  snapshot, where it used to refuse.
+- Git hooks: they are no longer installed in a folder that other repositories use
+  too, they know the project when it is a folder in a larger repository (install
+  them again there), and they make no snapshot if nothing changed.
+- `codelapse git compare` shows files that only became, or no longer are, a program.
+- Files such as `app.backup-plan.md` were in no snapshot. Only the copies that
+  `codelapse files restore` makes are left out now. `codelapse diagnostics run`
+  names files that Git tracks and an ignore rule keeps out of snapshots.
+- `snapshotLocation` could name a folder with code in it, such as `src`, which then
+  was in no snapshot. It must be new or empty now. A store that is in use stays.
+- `autoSnapshotInterval` above 35,791 minutes took a snapshot every millisecond, and
+  a slow snapshot could overlap the next one.
+- Rules for automatic snapshots with `"enabled": false` were used all the same.
+- For tools that connect to VS Code: a request could run twice, and letters outside
+  ASCII could be damaged, when data came in pieces; a batch counted a failed retry
+  as a success; exporting, checking and comparing snapshots gave made-up or empty
+  answers instead of errors.
+- Splitting a large file into chunks could stop VS Code for seconds. It is about
+  seven times faster, and lets others work in between.
+- `codelapse chunk`: sorting by quality, complexity or type, patterns such as
+  `*.ts`, `--exclude-tests`, `--no-context` and indirect dependencies did nothing.
+- In a terminal, the home folder was taken for the project if none was found on
+  the way up, because VS Code has a `.vscode` folder there.
+- A worktree inside the project was saved in snapshots, and a restore deleted its
+  files. It is now left alone.
+- Making the backup before a restore can no longer remove the snapshot that is
+  being restored.
+- Restoring some files over the connector restored all of them.
+- `.vscode/codelapse-connection.json`, which holds a key, is no longer saved in
+  snapshots, and closing VS Code deletes it again.
+
 ## [0.10.0] - 2026-09-26
 
 The VS Code extension at 0.10.0 and `codelapse-cli` at 2.1.0. `codelapse-core`

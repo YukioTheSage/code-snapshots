@@ -20,7 +20,6 @@ scripts/**
 .github/**
 node_modules/**
 **/node_modules/**
-shared/**
 dist/**/*.map
 cli/**
 .cursor/**
@@ -57,3 +56,8 @@ security-reports/**
 .npm-cache/**
 out/**
 test-out/**
+native/**
+
+# Instructions for AI agents that work on this repository.
+AGENTS.md
+CLAUDE.md

@@ -74,39 +74,23 @@ describe('CliConnectorService - indexSnapshots options', () => {
     jest.clearAllMocks();
   });
 
-  it('forwards the ids, force and purge the CLI sent', async () => {
+  it('forwards the ids the CLI sent', async () => {
     await dispatchIndex({
       snapshotIds: ['a', 'b'],
-      force: true,
-      purgeFirst: true,
     });
 
     expect(mockTerminalApiService.indexSnapshots).toHaveBeenCalledWith({
       snapshotIds: ['a', 'b'],
-      force: true,
-      purgeFirst: true,
     });
   });
 
-  it('sends no id list and nothing forced for a plain run', async () => {
+  it('sends no id list for a plain run', async () => {
     await dispatchIndex({});
 
     // Absent ids mean every snapshot. An empty array here is the regression:
     // [] is truthy and made the default invocation fail.
     expect(mockTerminalApiService.indexSnapshots).toHaveBeenCalledWith({
       snapshotIds: undefined,
-      force: false,
-      purgeFirst: false,
-    });
-  });
-
-  it('does not honour truthy non-boolean force or purge values', async () => {
-    await dispatchIndex({ snapshotIds: ['a'], force: 'true', purgeFirst: 1 });
-
-    expect(mockTerminalApiService.indexSnapshots).toHaveBeenCalledWith({
-      snapshotIds: ['a'],
-      force: false,
-      purgeFirst: false,
     });
   });
 });

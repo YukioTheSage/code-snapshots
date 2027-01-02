@@ -8,6 +8,7 @@
  * - Advanced filtering and post-processing for optimal AI agent consumption
  */
 
+import { canInjectScript, designPatternsIn } from './codeClaims';
 import { log, logVerbose } from '../logger';
 import {
   EnhancedSemanticSearchResult,
@@ -227,6 +228,24 @@ export class ResultManager {
     );
 
     return { results: finalResults, stats };
+  }
+
+  /**
+   * The same without another order: the search has put the best first.
+   */
+  async describeResults(
+    results: SemanticSearchResult[],
+    processedQuery: ProcessedQuery,
+    options: EnhancedSemanticSearchOptions,
+  ): Promise<EnhancedSemanticSearchResult[]> {
+    const enhanced = await this.convertToEnhancedResults(
+      results,
+      processedQuery,
+    );
+    return this.generateExplanationsAndSuggestions(
+      await this.applyInitialFiltering(enhanced, processedQuery, options),
+      processedQuery,
+    );
   }
 
   /**
@@ -488,7 +507,7 @@ export class ResultManager {
         // Create enhanced metadata
         const enhancedMetadata = {
           semanticType: this.inferSemanticType(result.content) as any,
-          designPatterns: this.detectDesignPatterns(result.content),
+          designPatterns: designPatternsIn(result.content),
           architecturalLayer: this.inferArchitecturalLayer(result.filePath),
           businessDomain: undefined,
           frameworkContext: this.detectFrameworkContext(result.content),
@@ -562,7 +581,7 @@ export class ResultManager {
     }
 
     // Apply score threshold
-    const scoreThreshold = options.scoreThreshold || 0.6;
+    const scoreThreshold = options.scoreThreshold ?? 0;
     filteredResults = filteredResults.filter(
       (result) => result.score >= scoreThreshold,
     );
@@ -1289,23 +1308,6 @@ export class ResultManager {
     return 'function';
   }
 
-  private detectDesignPatterns(content: string): string[] {
-    const patterns: string[] = [];
-
-    if (content.includes('getInstance') || content.includes('singleton'))
-      patterns.push('Singleton');
-    if (content.includes('factory') || content.includes('create'))
-      patterns.push('Factory');
-    if (content.includes('observer') || content.includes('subscribe'))
-      patterns.push('Observer');
-    if (content.includes('strategy') || content.includes('algorithm'))
-      patterns.push('Strategy');
-    if (content.includes('decorator') || content.includes('wrapper'))
-      patterns.push('Decorator');
-
-    return patterns;
-  }
-
   private inferArchitecturalLayer(filePath: string): ArchitecturalLayer {
     return classifyArchitecturalLayer(filePath);
   }
@@ -1450,7 +1452,7 @@ export class ResultManager {
     const considerations: any[] = [];
 
     // Check for potential security issues
-    if (content.includes('eval(') || content.includes('innerHTML')) {
+    if (canInjectScript(content)) {
       considerations.push({
         type: 'vulnerability',
         severity: 'high',

@@ -1,0 +1,89 @@
+name: Native packages
+
+# Builds the program for every system and makes the npm packages and those of
+# the VS Code extension. Publishes nothing: the files are attached to the run, for a person to check and publish.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: '1.97.0'
+
+jobs:
+  program:
+    strategy:
+      matrix:
+        include:
+          - system: linux-x64
+            os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - system: linux-arm64
+            os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
+          - system: darwin-arm64
+            os: macos-15
+            target: aarch64-apple-darwin
+          # The other Mac builds for these too, and can run the result.
+          - system: darwin-x64
+            os: macos-15
+            target: x86_64-apple-darwin
+          - system: win32-x64
+            os: windows-2025
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      PROGRAM: ${{ github.workspace }}/native/codelapse/target/${{ matrix.target }}/release/codelapse${{ matrix.system == 'win32-x64' && '.exe' || '' }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --target ${{ matrix.target }}
+          rustup default "$RUST_VERSION"
+      - name: Build
+        working-directory: native/codelapse
+        env:
+          # Runs on any Linux, and on a Windows without the Visual C++ files.
+          RUSTFLAGS: ${{ !startsWith(matrix.system, 'darwin') && '-C target-feature=+crt-static' || '' }}
+        run: |
+          export CODELAPSE_VERSION=$(node -p "require('../../cli/package.json').version")
+          cargo build --locked --release --target ${{ matrix.target }}
+      - name: Test
+        working-directory: native/codelapse
+        run: CODELAPSE_BIN="$PROGRAM" node --test test/*.test.mjs
+      - name: Pack
+        run: |
+          node cli/pack.mjs ${{ matrix.system }} "$PROGRAM"
+          mkdir direct
+          cp cli/out/codelapse-cli-${{ matrix.system }}/codelapse* direct/
+          tar -czf cli/out/codelapse-${{ matrix.system }}.tar.gz -C direct .
+          npm ci
+          node native/vsix/pack.mjs ${{ matrix.system }} "$PROGRAM"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.system }}
+          path: |
+            cli/out/*.tgz
+            cli/out/*.tar.gz
+            native/vsix/out/*.vsix
+
+  launcher:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: mkdir cli/out && npm pack ./cli --pack-destination cli/out
+      - uses: actions/upload-artifact@v4
+        with:
+          name: launcher
+          path: cli/out/*.tgz

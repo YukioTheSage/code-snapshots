@@ -12,8 +12,7 @@ suite("API test hooks", () => {
 
   test("testHooks exposes internals needed by the integration suite", () => {
     assert.ok(api.testHooks, "api.testHooks missing");
-    assert.ok(api.testHooks.manualTreeProvider, "manualTreeProvider missing");
-    assert.ok(api.testHooks.autoTreeProvider, "autoTreeProvider missing");
+    assert.ok(api.testHooks.list, "list missing");
     assert.ok(api.testHooks.snapshotManager, "snapshotManager missing");
     assert.ok(api.testHooks.editorDecorator, "editorDecorator missing");
     assert.ok(api.testHooks.statusBarController, "statusBarController missing");

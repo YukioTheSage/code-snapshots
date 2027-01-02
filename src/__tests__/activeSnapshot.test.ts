@@ -3,22 +3,7 @@ import {
   resolveActiveIndex,
   resolveNavigationTarget,
 } from '../snapshotSelection';
-import { SnapshotManager } from '../snapshotManager';
-import type { Snapshot } from '../snapshotManager';
-
-function snapshot(id: string, timestamp: number): Snapshot {
-  return { id, timestamp, description: id, files: {} };
-}
-
-/**
- * The constructor kicks off `loadSnapshots()` without awaiting it, and that
- * continuation replaces `snapshots` with whatever storage returned. Letting it
- * settle before installing fixtures is what makes these tests assert what they
- * claim to: otherwise the async load can overwrite the fixture afterwards.
- */
-function settle(): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, 0));
-}
+import { snapshot } from './fakeEngine';
 
 describe('resolveActiveIndex', () => {
   it('returns the index of the active snapshot', () => {
@@ -71,91 +56,5 @@ describe('resolveNavigationTarget', () => {
       ACTIVE_NONE,
     );
     expect(resolveNavigationTarget([], ACTIVE_NONE, 'next')).toBe(ACTIVE_NONE);
-  });
-});
-
-describe('SnapshotManager active-snapshot state', () => {
-  it('reports no active snapshot on a freshly loaded store', async () => {
-    const manager = new SnapshotManager(null);
-    await settle();
-    (manager as any).snapshots = [snapshot('a', 1), snapshot('b', 2)];
-    // Nothing has been restored, so no snapshot describes the workspace.
-    (manager as any).activeSnapshotId = null;
-
-    expect(manager.getCurrentSnapshotIndex()).toBe(ACTIVE_NONE);
-    expect(manager.getActiveSnapshot()).toBeUndefined();
-    expect(manager.isSnapshotActive('b')).toBe(false);
-  });
-
-  it('reports the active snapshot after a restore', async () => {
-    const manager = new SnapshotManager(null);
-    await settle();
-    (manager as any).snapshots = [snapshot('a', 1), snapshot('b', 2)];
-    (manager as any).activeSnapshotId = 'a';
-
-    expect(manager.getCurrentSnapshotIndex()).toBe(0);
-    expect(manager.getActiveSnapshot()?.id).toBe('a');
-    expect(manager.isSnapshotActive('a')).toBe(true);
-    expect(manager.isSnapshotActive('b')).toBe(false);
-  });
-
-  it('detaches after clearActiveSnapshot', async () => {
-    const manager = new SnapshotManager(null);
-    await settle();
-    (manager as any).snapshots = [snapshot('a', 1)];
-    (manager as any).activeSnapshotId = 'a';
-    (manager as any).currentSnapshotIndex = 0;
-    (manager as any).saveSnapshotIndex = jest.fn().mockResolvedValue(undefined);
-
-    await manager.clearActiveSnapshot();
-
-    expect(manager.getActiveSnapshot()).toBeUndefined();
-    expect(manager.getCurrentSnapshotIndex()).toBe(ACTIVE_NONE);
-  });
-
-  it('does not treat the newest snapshot as active just because it is newest', async () => {
-    const manager = new SnapshotManager(null);
-    await settle();
-    (manager as any).snapshots = [snapshot('a', 1), snapshot('b', 2)];
-    (manager as any).activeSnapshotId = null;
-    expect(manager.isSnapshotActive('b')).toBe(false);
-  });
-});
-
-describe('SnapshotManager legacy index migration', () => {
-  it('starts detached when the persisted index predates activeSnapshotId', async () => {
-    const manager = new SnapshotManager(null);
-    await settle();
-    // A legacy index.json: `currentIndex` meant "newest", so it is not
-    // evidence that the workspace corresponds to that snapshot.
-    (manager as any).storage = {
-      loadSnapshotIndexAndMetadata: jest.fn().mockResolvedValue({
-        snapshots: [snapshot('a', 1), snapshot('b', 2)],
-        currentIndex: 1,
-      }),
-    };
-
-    await (manager as any).loadSnapshots();
-
-    expect(manager.getSnapshots()).toHaveLength(2);
-    expect(manager.getCurrentSnapshotIndex()).toBe(ACTIVE_NONE);
-    expect(manager.getActiveSnapshot()).toBeUndefined();
-  });
-
-  it('honours a persisted activeSnapshotId', async () => {
-    const manager = new SnapshotManager(null);
-    await settle();
-    (manager as any).storage = {
-      loadSnapshotIndexAndMetadata: jest.fn().mockResolvedValue({
-        snapshots: [snapshot('a', 1), snapshot('b', 2)],
-        currentIndex: 1,
-        activeSnapshotId: 'a',
-      }),
-    };
-
-    await (manager as any).loadSnapshots();
-
-    expect(manager.getCurrentSnapshotIndex()).toBe(0);
-    expect(manager.getActiveSnapshot()?.id).toBe('a');
   });
 });

@@ -1,0 +1,122 @@
+name: Native program
+
+on:
+  pull_request:
+    paths:
+      - 'native/codelapse/**'
+      - 'src/engine.ts'
+      - 'src/snapshotManager.ts'
+      - '.github/workflows/native.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  RUST_VERSION: '1.97.0'
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15]
+        part: [all]
+        include:
+          # Windows starts programs slowly, so its tests are shared by two computers. A
+          # third one does what only Windows has.
+          - os: windows-2025
+            part: tests-1
+          - os: windows-2025
+            part: tests-2
+          - os: windows-2025
+            part: packages
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Let Windows scan less during the tests
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # Only for the speed. On some computers the scanner does not run at all.
+          Add-MpPreference -ErrorAction Continue -ExclusionPath $env:GITHUB_WORKSPACE, $env:RUNNER_TEMP
+          exit 0
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy,rustfmt
+          rustup default "$RUST_VERSION"
+      - name: Build
+        working-directory: native/codelapse
+        run: |
+          cargo build --locked --release
+      - name: Build the one that stops anywhere
+        working-directory: native/codelapse
+        env:
+          # As fast as the other one, but it also checks itself, and is built sooner.
+          CARGO_PROFILE_RELEASE_DEBUG_ASSERTIONS: 'true'
+          CARGO_PROFILE_RELEASE_OVERFLOW_CHECKS: 'true'
+          CARGO_PROFILE_RELEASE_LTO: 'off'
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: '16'
+        run: cargo build --locked --release --features crash-test --target-dir target/crash
+      - name: Check the code
+        if: matrix.part == 'all' || matrix.part == 'packages'
+        working-directory: native/codelapse
+        run: |
+          cargo fmt --check
+          cargo clippy --locked --all-targets -- -D warnings
+          cargo test --locked
+      - name: Test
+        if: matrix.part != 'packages'
+        working-directory: native/codelapse
+        env:
+          CODELAPSE_TEST_BIN: target/crash/release/codelapse${{ runner.os == 'Windows' && '.exe' || '' }}
+          SHARD: ${{ matrix.part == 'tests-1' && '1/2' || matrix.part == 'tests-2' && '2/2' || '1/1' }}
+        # One that never ends is named then, and the others still run.
+        run: node --test --test-shard="$SHARD" --test-timeout=1200000 test/*.test.mjs
+      - name: Test packages on a Dev Drive
+        if: matrix.part == 'packages'
+        working-directory: native/codelapse
+        shell: pwsh
+        env:
+          CODELAPSE_TEST_BIN: target/crash/release/codelapse.exe
+          CODELAPSE_TEST_SHARING: '1'
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # It must have 50 GB, but only takes what is used.
+          @"
+          create vdisk file="$env:RUNNER_TEMP\dev.vhdx" maximum=60000 type=expandable
+          attach vdisk
+          convert gpt
+          create partition primary
+          assign letter=V
+          "@ | diskpart
+          Format-Volume -DriveLetter V -DevDrive -Confirm:$false
+          New-Item -ItemType Directory V:\test | Out-Null
+          Add-MpPreference -ErrorAction Continue -ExclusionPath 'V:\test'
+          $env:TEMP = $env:TMP = 'V:\test'
+          node --test test/packages.test.mjs
+          exit $LASTEXITCODE
+      - name: Test the extension with it
+        if: ${{ !cancelled() && (matrix.part == 'all' || matrix.part == 'packages') }}
+        run: |
+          npm ci
+          npx jest --ci --forceExit src/__tests__/engine.test.ts
+      - name: Compare plain and compressed packages
+        if: ${{ !cancelled() && matrix.part == 'packages' }}
+        run: >
+          node native/codelapse/bench/packages.mjs --project .
+          --dir "$RUNNER_TEMP/packages" --run typescript/bin/tsc
+      - name: Test compressed packages by chance
+        if: ${{ !cancelled() && matrix.part == 'packages' }}
+        working-directory: native/codelapse
+        env:
+          CODELAPSE_COMPRESS_PACKAGES: '1'
+          CODELAPSE_ROUNDS: '100'
+        run: node --test --test-name-pattern "whatever is installed" test/packages.test.mjs

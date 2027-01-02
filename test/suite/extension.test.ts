@@ -69,21 +69,23 @@ suite("CodeLapse Integration", function () {
     assert.ok(outcome.snapshot, "outcome has no snapshot object");
     assert.ok(outcome.snapshot.id, "snapshot has no id");
 
-    const snapshotsOnDisk = fs.existsSync(SNAP_DIR)
-      ? fs.readdirSync(SNAP_DIR).filter((d) => d.startsWith("snapshot-"))
-      : [];
-    assert.ok(
-      snapshotsOnDisk.length > 0,
-      `no snapshot-* directory under ${SNAP_DIR} (exists: ${fs.existsSync(SNAP_DIR)})`,
+    const saved = path.join(
+      SNAP_DIR,
+      "store",
+      "snapshots",
+      `${outcome.snapshot.id}.json`,
     );
+    assert.ok(fs.existsSync(saved), `${saved} was not written`);
   });
 
   test("getSnapshots lists the created snapshot", async () => {
     const snapshots: any[] = await api.getSnapshots();
     const found = snapshots.find((s) => s.description === "IT-snapshot-1");
     assert.ok(found, "snapshot 'IT-snapshot-1' not in list");
-    const count = found.filesCount ?? Object.keys(found.files ?? {}).length ?? 0;
-    assert.ok(count > 0, "listed snapshot has no files recorded");
+    const files = await api.testHooks.snapshotManager.getSnapshotFiles(
+      found.id,
+    );
+    assert.ok(files["src/app.ts"], "listed snapshot has no files recorded");
   });
 
   test("duplicate takeSnapshot creates unique ids", async () => {
@@ -190,18 +192,17 @@ suite("CodeLapse Integration", function () {
     assert.ok(rejected, "delete of unknown id silently reported success");
   });
 
-  test("viewSnapshots returns without an interactive picker", async function () {
+  test("a command that asks for a snapshot returns without an interactive picker", async function () {
     this.timeout(30000);
     const outcome = await Promise.race([
-      vscode.commands.executeCommand("vscode-snapshots.viewSnapshots").then(() => "returned"),
+      vscode.commands.executeCommand("vscode-snapshots.jumpToSnapshot").then(() => "returned"),
       new Promise((r) => setTimeout(() => r("hung"), 15000)),
     ]);
-    assert.equal(outcome, "returned", "viewSnapshots never returned (headless picker hang)");
+    assert.equal(outcome, "returned", "the command never returned (headless picker hang)");
   });
 
-  test("tree views and diagnostics execute without throwing", async function () {
+  test("diagnostics executes without throwing", async function () {
     this.timeout(120000);
-    await vscode.commands.executeCommand("vscode-snapshots.viewSnapshots");
     await vscode.commands.executeCommand("vscode-snapshots.diagnostics");
   });
 

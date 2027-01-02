@@ -55,7 +55,7 @@ function gitDirAtOrAbove(start: string): string | undefined {
 }
 
 function payloadPath(snapshotId: string): string {
-  return path.join(STORE_DIR, snapshotId, "snapshot.json");
+  return path.join(STORE_DIR, "store", "snapshots", `${snapshotId}.json`);
 }
 
 suite("git metadata", function () {
@@ -160,11 +160,10 @@ suite("git metadata", function () {
       )}`,
     );
     // The snapshot itself is otherwise intact: the absence above is not the
-    // side effect of a snapshot that never recorded anything. Keys are recorded
-    // with the platform separator, so compare in POSIX form.
+    // side effect of a snapshot that never recorded anything.
     assert.strictEqual(snap.description, "git-info-enabled");
-    const recordedKeys = Object.keys(snap.files).map((key) =>
-      key.replace(/\\/g, "/"),
+    const recordedKeys = Object.keys(
+      await api.testHooks.snapshotManager.getSnapshotFiles(id),
     );
     for (const expectedKey of ["src/app.ts", ".vscode/settings.json"]) {
       assert.ok(

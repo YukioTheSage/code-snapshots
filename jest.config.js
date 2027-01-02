@@ -8,7 +8,9 @@ module.exports = {
   ],
   transform: {
     '^.+\\.ts$': ['ts-jest', {
-      tsconfig: 'tsconfig.test.json'
+      tsconfig: 'tsconfig.test.json',
+      // A page has other types than Node. `npm run check-types` checks it.
+      diagnostics: { exclude: ['**/src/panel/**'] }
     }],
   },
   collectCoverageFrom: [

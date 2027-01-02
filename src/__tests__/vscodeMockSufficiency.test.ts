@@ -4,7 +4,7 @@
  * The mock stands in for the real API in every suite via moduleNameMapper, so
  * a gap in it looks like a bug in the code under test: "Class extends value
  * undefined" or "X is not a function" at construction time. Before this test
- * existed, no suite imported SnapshotManager or SnapshotStorage at all, so the
+ * existed, no suite imported SnapshotManager at all, so the
  * gaps went unnoticed and every suite's tests failed before their first
  * assertion.
  *
@@ -14,15 +14,10 @@
 
 import * as vscode from 'vscode';
 import { SnapshotManager } from '../snapshotManager';
-import { SnapshotStorage } from '../snapshotStorage';
 import { CodeChunker } from '../services/codeChunker';
 import { EditorDecorator } from '../editorDecorator';
 
 describe('vscode mock sufficiency', () => {
-  it('can construct SnapshotStorage', () => {
-    expect(() => new SnapshotStorage()).not.toThrow();
-  });
-
   it('can construct SnapshotManager', () => {
     expect(() => new SnapshotManager(null)).not.toThrow();
   });
@@ -114,7 +109,7 @@ describe('vscode mock surface', () => {
     expect(() => item.dispose()).not.toThrow();
   });
 
-  it('provides the TreeItem subclass surface treeView.ts relies on', () => {
+  it('provides the TreeItem subclass surface the rows rely on', () => {
     const item = new vscode.TreeItem(
       'label',
       vscode.TreeItemCollapsibleState.None,
