@@ -297,7 +297,7 @@ describe('a large file', () => {
   it('is split without holding up everything else', async () => {
     const part = (i: number) =>
       `export function fn${i}(value: number) {\n  return helper${i}(value);\n}\n\n`;
-    const text = Array.from({ length: 800 }, (_, i) => part(i)).join('');
+    const text = Array.from({ length: 8000 }, (_, i) => part(i)).join('');
     let turns = 0;
     let going = true;
     const count = () => {
@@ -311,7 +311,7 @@ describe('a large file', () => {
       'one',
     );
     going = false;
-    expect(chunks.length).toBe(800);
+    expect(chunks.length).toBe(8000);
     expect(turns).toBeGreaterThan(1);
   });
 });

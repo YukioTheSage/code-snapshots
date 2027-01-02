@@ -1,4 +1,11 @@
 import {
+  branchesIn,
+  canInjectScript,
+  designPatternsIn,
+  holdsSecret,
+  joinsSql,
+} from './codeClaims';
+import {
   ChunkingStrategy,
   EnhancedCodeChunk,
   EnhancedChunkMetadata,
@@ -873,9 +880,7 @@ export class SemanticChunkingStrategy implements ChunkingStrategy {
   }
 
   private calculateNodeComplexity(content: string): number {
-    const complexityPatterns = /\b(if|for|while|switch|case|catch|&&|\|\|)\b/g;
-    const matches = content.match(complexityPatterns);
-    return matches ? matches.length + 1 : 1;
+    return 1 + branchesIn(content);
   }
 
   private calculateMaintainability(content: string): number {
@@ -2014,7 +2019,7 @@ export class ContextAwareChunkingStrategy implements ChunkingStrategy {
         dependencies: node.dependencies,
         dependents: this.findDependents(node, dependencyGraph),
         businessDomain: node.businessDomain,
-        designPatterns: this.detectDesignPatterns(chunkContent, language),
+        designPatterns: designPatternsIn(chunkContent),
         codeSmells: this.detectCodeSmells(chunkContent, language),
         securityConcerns: this.detectSecurityConcerns(chunkContent, language),
         linesOfCode: this.calculateLinesOfCode(chunkContent),
@@ -2131,49 +2136,6 @@ export class ContextAwareChunkingStrategy implements ChunkingStrategy {
       .map((edge) => edge.from);
   }
 
-  private detectDesignPatterns(content: string, language: string): string[] {
-    const patterns: string[] = [];
-    const lowerContent = content.toLowerCase();
-
-    // Singleton pattern
-    if (
-      lowerContent.includes('singleton') ||
-      (lowerContent.includes('instance') && lowerContent.includes('static'))
-    ) {
-      patterns.push('Singleton');
-    }
-
-    // Factory pattern
-    if (lowerContent.includes('factory') || lowerContent.includes('create')) {
-      patterns.push('Factory');
-    }
-
-    // Observer pattern
-    if (
-      lowerContent.includes('observer') ||
-      lowerContent.includes('subscribe') ||
-      lowerContent.includes('notify') ||
-      lowerContent.includes('listener')
-    ) {
-      patterns.push('Observer');
-    }
-
-    // Strategy pattern
-    if (
-      lowerContent.includes('strategy') ||
-      (lowerContent.includes('interface') && lowerContent.includes('implement'))
-    ) {
-      patterns.push('Strategy');
-    }
-
-    // Decorator pattern
-    if (lowerContent.includes('decorator') || lowerContent.includes('@')) {
-      patterns.push('Decorator');
-    }
-
-    return patterns;
-  }
-
   private detectCodeSmells(content: string, language: string): string[] {
     const smells: string[] = [];
     const lines = content.split('\n');
@@ -2236,22 +2198,13 @@ export class ContextAwareChunkingStrategy implements ChunkingStrategy {
     const concerns: string[] = [];
     const lowerContent = content.toLowerCase();
 
-    // SQL injection risks
-    if (lowerContent.includes('query') && lowerContent.includes('+')) {
+    if (joinsSql(content)) {
       concerns.push('Potential SQL Injection');
     }
-
-    // XSS risks
-    if (lowerContent.includes('innerhtml') || lowerContent.includes('eval')) {
+    if (canInjectScript(content)) {
       concerns.push('Potential XSS Vulnerability');
     }
-
-    // Hardcoded credentials - look for password assignments with string literals
-    if (
-      lowerContent.includes('password') &&
-      lowerContent.includes('=') &&
-      (lowerContent.includes("'") || lowerContent.includes('"'))
-    ) {
+    if (holdsSecret(content)) {
       concerns.push('Hardcoded Credentials');
     }
 
@@ -2538,9 +2491,7 @@ export class ContextAwareChunkingStrategy implements ChunkingStrategy {
   }
 
   private calculateNodeComplexity(content: string): number {
-    const complexityPatterns = /\b(if|for|while|switch|case|catch|&&|\|\|)\b/g;
-    const matches = content.match(complexityPatterns);
-    return matches ? matches.length + 1 : 1;
+    return 1 + branchesIn(content);
   }
 
   private calculateMaintainability(content: string): number {
@@ -3284,10 +3235,7 @@ export class HierarchicalChunkingStrategy implements ChunkingStrategy {
 
     // Base complexity from content
     if (node.content) {
-      const complexityPatterns =
-        /\b(if|for|while|switch|case|catch|&&|\|\|)\b/g;
-      const matches = node.content.match(complexityPatterns);
-      complexity += matches ? matches.length : 0;
+      complexity += branchesIn(node.content);
     }
 
     // Add complexity for nesting level

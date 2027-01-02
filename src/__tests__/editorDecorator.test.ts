@@ -5,7 +5,11 @@ const nextStep = () => new Promise((resolve) => setImmediate(resolve));
 
 async function marks(
   changed: { added: [number, number][]; goneAfter: number[] },
-  { active = 'at', isWanted = true } = {},
+  {
+    active = 'at',
+    isWanted = true,
+    selected = undefined as string[] | undefined,
+  } = {},
 ) {
   const styles: string[] = [];
   Object.assign(vscode.window, {
@@ -32,7 +36,10 @@ async function marks(
   const getChangedLines = jest.fn().mockResolvedValue(changed);
   const decorator = new EditorDecorator({
     getWorkspaceRoot: () => '/ws',
-    getSnapshots: () => [{ id: 'at' }, { id: 'last' }],
+    getSnapshots: () => [
+      { id: 'at' },
+      { id: 'last', isSelective: !!selected, selectedFiles: selected },
+    ],
     getActiveSnapshot: () => (active ? { id: active } : undefined),
     onDidChangeSnapshots: () => ({ dispose: jest.fn() }),
     getChangedLines,
@@ -63,6 +70,14 @@ describe('the marks in the editor', () => {
     const none = { added: [], goneAfter: [] };
     expect((await marks(none)).asked).toEqual([['at', 'a.ts', 'text']]);
     expect((await marks(none, { active: '' })).asked[0][0]).toBe('last');
+  });
+
+  it('passes over a snapshot of other files only', async () => {
+    const none = { added: [], goneAfter: [] };
+    const asked = async (selected: string[]) =>
+      (await marks(none, { active: 'last', selected })).asked[0][0];
+    expect(await asked(['b.ts'])).toBe('at');
+    expect(await asked(['b.ts', 'a.ts'])).toBe('last');
   });
 
   it('marks nothing when that is turned off', async () => {

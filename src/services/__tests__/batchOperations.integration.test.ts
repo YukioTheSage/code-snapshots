@@ -39,6 +39,10 @@ const mockGetConfiguration = jest.fn().mockReturnValue({
 
 (vscode as any).workspace = {
   getConfiguration: mockGetConfiguration,
+  createFileSystemWatcher: () => ({
+    onDidDelete: () => ({ dispose: jest.fn() }),
+    dispose: jest.fn(),
+  }),
   workspaceFolders: [
     {
       uri: { fsPath: '/test/workspace' },
@@ -90,6 +94,10 @@ describe('Batch Operations Integration Tests', () => {
     } as any;
 
     (vscode.workspace as any) = {
+      createFileSystemWatcher: () => ({
+        onDidDelete: () => ({ dispose: jest.fn() }),
+        dispose: jest.fn(),
+      }),
       workspaceFolders: [
         {
           uri: { fsPath: '/test/workspace' },

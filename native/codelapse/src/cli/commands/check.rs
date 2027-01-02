@@ -12,7 +12,7 @@ use serde_json::json;
 use std::io::{Read, Write};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 pub fn run(call: &Call) -> Result<Reply> {
     let folder = &call.session.folder;
@@ -142,13 +142,16 @@ fn listen(child: &mut Child, is_shown: bool) -> Result<(ExitStatus, Vec<u8>, Vec
     /// The result of the tests is at the end, so of a very long output the start goes.
     const MOST: usize = 4 << 20;
     /// A server that the tests started can hold on to their output for as long as it runs.
+    /// What the tests said is there at once, so the wait ends when nothing more comes.
     const PATIENCE: Duration = Duration::from_secs(2);
+    const QUIET: Duration = Duration::from_millis(250);
     fn take(
         mut from: impl Read + Send + 'static,
         mut to: Option<impl Write + Send + 'static>,
         is_done: mpsc::Sender<()>,
-    ) -> Arc<Mutex<Vec<u8>>> {
-        let all = Arc::new(Mutex::new(Vec::new()));
+    ) -> Arc<Mutex<(Vec<u8>, usize)>> {
+        // The end of the output, and how much there was in all.
+        let all = Arc::new(Mutex::new((Vec::new(), 0)));
         let taken = Arc::clone(&all);
         std::thread::spawn(move || {
             let mut part = vec![0; 16 * 1024];
@@ -159,7 +162,8 @@ fn listen(child: &mut Child, is_shown: bool) -> Result<(ExitStatus, Vec<u8>, Vec
                     // Whoever listens may have gone. The tests go on.
                     let _ = out.write_all(&part[..len]).and_then(|()| out.flush());
                 }
-                let mut all = taken.lock().expect("nobody panics with it");
+                let (all, count) = &mut *taken.lock().expect("nobody panics with it");
+                *count += len;
                 all.extend_from_slice(&part[..len]);
                 if all.len() > 2 * MOST {
                     let old = all.len() - MOST;
@@ -176,11 +180,22 @@ fn listen(child: &mut Child, is_shown: bool) -> Result<(ExitStatus, Vec<u8>, Vec
     let out = take(out, is_shown.then(std::io::stdout), sender.clone());
     let err = take(err, is_shown.then(std::io::stderr), sender);
     let status = child.wait().context("The tests did not end")?;
-    for _ in 0..2 {
-        let _ = receiver.recv_timeout(PATIENCE);
+    let count = || [&out, &err].map(|all| all.lock().expect("nobody panics with it").1);
+    let (since, mut before, mut open) = (Instant::now(), count(), 2);
+    while open > 0 && since.elapsed() < PATIENCE {
+        if receiver.recv_timeout(QUIET).is_ok() {
+            open -= 1;
+            continue;
+        }
+        let now = count();
+        if now == before {
+            break;
+        }
+        before = now;
     }
-    let get =
-        |all: Arc<Mutex<Vec<u8>>>| std::mem::take(&mut *all.lock().expect("nobody panics with it"));
+    let get = |all: Arc<Mutex<(Vec<u8>, usize)>>| {
+        std::mem::take(&mut all.lock().expect("nobody panics with it").0)
+    };
     Ok((status, get(out), get(err)))
 }
 

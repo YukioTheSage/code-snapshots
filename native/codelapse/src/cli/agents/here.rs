@@ -20,7 +20,7 @@ use crate::engine::save::{self, Details};
 use crate::engine::{Access, Config, Snapshot, Store, steps};
 use crate::fs;
 use crate::git::{STATUS_ARGS, Status, git, prefix};
-use crate::path::{inside, is_under, join};
+use crate::path::{inside, join};
 use crate::util::now_ms;
 use anyhow::Result;
 use serde_json::{Value, json};
@@ -252,13 +252,7 @@ impl<'a> Folder<'a> {
     fn reached(&self, sweep: &Sweep) -> Option<String> {
         const MOST_NAMED: usize = 8;
         let workspace = self.listener.workspace;
-        let is_reached = |path: &str| match &sweep.places {
-            None => true,
-            Some(places) => {
-                let full = join(workspace, path);
-                places.iter().any(|place| is_under(&full, place))
-            }
-        };
+        let is_reached = |path: &str| sweep.reaches(&join(workspace, path));
         let others = self.here.at_work().into_iter();
         let mut others: Vec<(Who, Vec<String>)> = others
             .map(|(who, files)| {
