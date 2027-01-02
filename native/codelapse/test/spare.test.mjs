@@ -38,7 +38,11 @@ const check = (name, body, options = {}) =>
 const prepare = (w, ...more) => w.ok('copy', 'prepare', ...more).spares;
 const around = (w) => path.join(w.dir, '../app-copies');
 const beside = (w) => (fs.existsSync(around(w)) ? fs.readdirSync(around(w)) : []);
-const hidden = (w) => beside(w).filter((name) => name.startsWith('.'));
+/** The spares, also unfinished ones. Copies that were removed are kept next to them. */
+const hidden = (w) =>
+  beside(w).filter(
+    (name) => name.startsWith('.') && name !== '.codelapse-removed',
+  );
 const stores = (w) => path.join(w.dir, '.snapshots/store');
 
 /** Makes a copy and tells if it came from a spare. */
