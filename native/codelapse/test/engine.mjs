@@ -82,13 +82,18 @@ export function workspace(t, engine = program) {
     if (!windows) {
       spawnSync('chmod', ['-R', 'u+rwX', dir]);
     }
-    // One in the background may take a moment to end by itself.
-    fs.rmSync(dir, {
-      recursive: true,
-      force: true,
-      maxRetries: windows ? 20 : 0,
-      retryDelay: 50,
-    });
+    // One in the background may take a moment to end by itself. Node tries again only for
+    // some errors, and not if a folder inside is still the current one of a program.
+    const end = Date.now() + (windows ? 10_000 : 0);
+    for (;;) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+        return;
+      } catch (error) {
+        if (Date.now() > end) throw error;
+        await new Promise((resolve) => setTimeout(resolve, 100));
+      }
+    }
   });
   fs.writeFileSync(path.join(dir, 'package.json'), '{}\n');
   return w;
