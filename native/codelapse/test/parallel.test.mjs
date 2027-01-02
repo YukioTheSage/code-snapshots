@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { test } from 'node:test';
-import { workspace } from './engine.mjs';
+import { windows, workspace } from './engine.mjs';
 
 test('saving, reading, deleting and cleaning up at once', async (t) => {
   const w = workspace(t);
@@ -43,8 +43,12 @@ test('saving, reading, deleting and cleaning up at once', async (t) => {
 
 test('restores at once end in one of the two states', async (t) => {
   const w = workspace(t);
+  // With 300, the last of four restores took up to 16 s on the drive of Windows at GitHub, and
+  // once one took more than the 60 s it may take, probably because of that drive. One that
+  // hangs still fails.
+  const count = windows ? 100 : 300;
   const fill = (text) => {
-    for (let i = 0; i < 300; i++) {
+    for (let i = 0; i < count; i++) {
       w.write(`d${i % 7}/f${i}.txt`, `${text} ${i}\n`.repeat(20));
     }
   };

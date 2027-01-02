@@ -241,6 +241,7 @@ export const window = {
   setStatusBarMessage: jest.fn(),
   visibleTextEditors: [] as unknown[],
   activeTextEditor: undefined as unknown,
+  onDidChangeWindowState: jest.fn(() => ({ dispose: jest.fn() })),
   onDidChangeActiveTextEditor: jest.fn(() => ({ dispose: jest.fn() })),
   onDidChangeVisibleTextEditors: jest.fn(() => ({ dispose: jest.fn() })),
 };

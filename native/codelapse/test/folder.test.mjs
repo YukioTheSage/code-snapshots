@@ -482,6 +482,10 @@ check('git commands that take the work of others with them are held once', (w, a
     ['git add -A && git commit -m x', /it would also commit what others have not finished:\n- a\.txt/],
     ['git commit -am x', /git add <file>/],
     ['git checkout -b mine', /the folder has one branch for everybody/],
+    ['(cd src && ls); rm a.txt', /`rm` was not run yet/],
+    ['truncate -s 0 a.txt', /`truncate` was not run yet/],
+    ['cp -t . ../elsewhere/a.txt', /`cp` was not run yet/],
+    ["find . -name '*.txt' -delete", /`find` was not run yet/],
     ['rm a.txt', /it would delete or replace what others are working on/],
     ['cat > a.txt <<E\nx\nE\n', /`cat > a\.txt` was not run yet/],
   ]) {
@@ -491,6 +495,7 @@ check('git commands that take the work of others with them are held once', (w, a
     assert.match(held, /run the same command again and it goes through/);
     assert.equal(a.run(command).held, undefined, command);
   }
+  assert.equal(agent('pyc').run("find . -name '*.pyc' -delete").held, undefined);
   // In a file that both changed, it can take back its own edits alone.
   const d = agent('d');
   d.read('a.txt');
@@ -515,6 +520,24 @@ check('git commands that take the work of others with them are held once', (w, a
   b.stop();
   agent('a').stop();
   assert.equal(c.run('git switch -c mine').held, undefined);
+});
+
+check('an agent in a folder of the project gets a command that works there', (w, agent) => {
+  repository(w);
+  agent('b').asked('Say five').edit('a.txt', 'line 5\n', 'five\n');
+  const d = agent('d');
+  d.read('a.txt');
+  d.edit('a.txt', 'line 20\n', 'twenty\n');
+  const fields = {
+    cwd: w.path('src'),
+    tool_name: 'Bash',
+    tool_use_id: 'held',
+    tool_input: { command: 'git checkout -- ../a.txt' },
+  };
+  const said = JSON.stringify(d.tell('PreToolUse', fields));
+  const [, file] = /--session d --file (\S+?)`/.exec(said);
+  const { steps } = w.within('src').ok('agent', 'steps', '--session', 'd', '--file', file);
+  assert.equal(steps.length, 1);
 });
 
 check('a commit that would take what another agent has staged is held', (w, agent) => {

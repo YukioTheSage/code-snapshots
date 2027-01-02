@@ -116,7 +116,7 @@ describe('ContextAwareChunkingStrategy', () => {
         'test-snapshot',
       );
 
-      expect(chunks).toHaveLength(3); // hashPassword, validateUser, UserService (combined class)
+      expect(chunks).toHaveLength(4); // the imports, hashPassword, validateUser, UserService
 
       // Check that chunks have enhanced metadata
       chunks.forEach((chunk) => {

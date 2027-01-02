@@ -121,7 +121,8 @@ without a question. These too save your work in a snapshot first, and can be
 undone.
 
 **One file:** choose **Restore File...** on the file in the list,
-or under **CodeLapse** in the right-click menu of its tab.
+or under **CodeLapse** in the right-click menu of its tab. **CodeLapse: Undo Last
+Restore** then takes back only that file.
 
 ## Finding a snapshot
 

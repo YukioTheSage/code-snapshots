@@ -112,6 +112,7 @@ fn follow(call: &Call, agent: &'static Agent) -> Result<Option<Value>> {
         event: named_event,
         session,
         worker,
+        folder: &folder,
         workspace: &workspace,
         config: &config,
         config_of: &config_of,

@@ -73,7 +73,10 @@ struct Extension {
 
 impl Extension {
     fn connect(session: &Session) -> Result<Extension> {
-        let Some(file) = find_connection_file(&session.folder) else {
+        // VS Code can have a folder inside the project open.
+        let file = find_connection_file(&session.folder)
+            .or_else(|| find_connection_file(&session.workspace));
+        let Some(file) = file else {
             return not_there("it has left no connection file");
         };
         let address = json::text(&file, "socketPath");

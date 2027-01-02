@@ -40,7 +40,8 @@ Use `codelapse` in the project folder to make your changes easy to undo.
 ### Rules
 
 1. **Run it inside the project you are editing.** `workspace` in the answer of
-   `codelapse status` is the folder it uses. Check it once before you start.
+   `codelapse status` is the folder it uses. Check it once before you start. File
+   names you type count from the folder you are in; those in answers from `workspace`.
 2. **Take a snapshot before you change files**, and do not start if it failed.
 3. **Take ids from an answer.** Never make one up.
 4. **Look before you restore.** A restore of a whole snapshot replaces changed

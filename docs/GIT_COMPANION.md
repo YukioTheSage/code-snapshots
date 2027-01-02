@@ -101,4 +101,5 @@ own, faster than Git does. [Worktrees](WORKTREES.md) explains it.
 - **`.vscode/codelapse.json`:** the settings of the project. Commit it if your team should
   share them.
 - **`.vscode/codelapse-connection.json`:** never commit this. It has a key to your running
-  VS Code. Add it to your `.gitignore`.
+  VS Code. CodeLapse adds it to `.git/info/exclude`, so Git does not offer it. That list is
+  only on your computer.

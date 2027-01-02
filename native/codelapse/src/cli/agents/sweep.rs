@@ -4,9 +4,10 @@
 //! what is plain in the line counts. For whatever is missed, the hook after the command
 //! still tells what it took out.
 
+use crate::engine::ignore::matches;
 use crate::engine::repair::command::{Ran, commands_in};
 use crate::fs;
-use crate::path::{from_system, is_full, join, parent};
+use crate::path::{base_name, from_system, is_full, is_under, join, parent};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Kind {
@@ -29,11 +30,28 @@ pub struct Sweep {
     pub kind: Kind,
     /// Full paths of files and folders. Nothing if it is about all of them.
     pub places: Option<Vec<String>>,
+    /// Patterns such as "*.pyc", if it only reaches files with such a name.
+    pub only: Vec<String>,
+}
+
+impl Sweep {
+    /// Whether it does something to this file, given with its full path.
+    pub fn reaches(&self, full: &str) -> bool {
+        let is_named = self.only.is_empty()
+            || self
+                .only
+                .iter()
+                .any(|pattern| matches(pattern, base_name(full), true));
+        let mut places = self.places.iter().flatten();
+        is_named && (self.places.is_none() || places.any(|place| is_under(full, place)))
+    }
 }
 
 pub fn sweeps_in(command: &str, folder: &str) -> Vec<Sweep> {
     // Most commands are none of these.
-    const NAMES: [&str; 7] = ["git", "rm", "mv", "cp", "tee", "unlink", ">"];
+    const NAMES: [&str; 9] = [
+        "git", "rm", "mv", "cp", "tee", "unlink", "truncate", "find", ">",
+    ];
     if !NAMES.iter().any(|name| command.contains(name)) {
         return Vec::new();
     }
@@ -44,10 +62,12 @@ pub fn sweeps_in(command: &str, folder: &str) -> Vec<Sweep> {
                 name: format!("{} > {}", ran.words[0], ran.into[0]),
                 kind: Kind::Replaces,
                 places: Some(places(&ran.into, &ran.folder)),
+                only: Vec::new(),
             });
         }
         found.extend(match &ran.words[0][..] {
             "git" => of_git(&ran),
+            "find" => of_find(&ran),
             _ => of_files(&ran),
         });
     }
@@ -94,6 +114,59 @@ fn has_short(words: &[String], letter: char) -> bool {
     short.any(|word| word.contains(letter))
 }
 
+/// The folder after "-t", as in `mv -t old a b`, and the other words.
+fn into_folder(words: &[String]) -> Option<(String, Vec<String>)> {
+    let mut rest = Vec::new();
+    let mut folder = None;
+    let mut words = words.iter();
+    while let Some(word) = words.next() {
+        match word.strip_prefix("--target-directory") {
+            Some(named) => folder = named.strip_prefix('=').map(str::to_owned),
+            // "-at old" and "-told"
+            None if is_option(word) && !word.starts_with("--") && word.contains('t') => {
+                let (_, named) = word.split_once('t')?;
+                folder = match named {
+                    "" => words.next().cloned(),
+                    named => Some(named.to_owned()),
+                };
+            }
+            None => rest.push(word.clone()),
+        }
+    }
+    folder.map(|folder| (folder, rest))
+}
+
+/// `find` with "-delete" or "-exec rm".
+fn of_find(ran: &Ran) -> Option<Sweep> {
+    let words = &ran.words[1..];
+    let is_test = |word: &String| is_option(word) || word == "(" || word == "!";
+    let at = words.iter().position(is_test)?;
+    let (from, tests) = words.split_at(at);
+    let after = |name: &str| {
+        let pairs = tests.windows(2).filter(|pair| pair[0] == name);
+        pairs.map(|pair| pair[1].clone()).collect::<Vec<_>>()
+    };
+    let has = |name: &str| tests.iter().any(|word| word == name);
+    let runs_rm = ["-exec", "-execdir", "-ok"].iter().any(|exec| {
+        after(exec)
+            .iter()
+            .any(|program| program == "rm" || program == "unlink")
+    });
+    let is_about_files = !has("-empty") && !after("-type").iter().any(|kind| kind == "d");
+    let here = [".".to_owned()];
+    let only = if has("!") || has("-not") || has("-o") && has("-path") {
+        Vec::new()
+    } else {
+        [after("-name"), after("-iname")].concat()
+    };
+    ((has("-delete") || runs_rm) && is_about_files).then(|| Sweep {
+        name: "find".into(),
+        kind: Kind::Replaces,
+        places: Some(places(if at == 0 { &here } else { from }, &ran.folder)),
+        only,
+    })
+}
+
 fn of_files(ran: &Ran) -> Option<Sweep> {
     let name = &ran.words[0];
     let words: Vec<String> = {
@@ -106,6 +179,16 @@ fn of_files(ran: &Ran) -> Option<Sweep> {
     };
     let named = match &name[..] {
         "rm" | "unlink" => words,
+        "mv" | "cp" if into_folder(&ran.words[1..]).is_some() => {
+            let (folder, from) = into_folder(&ran.words[1..])?;
+            let from = from.into_iter().filter(|word| !is_option(word));
+            let from: Vec<String> = from.collect();
+            let names = from.iter().filter_map(|from| from.rsplit('/').next());
+            let new: Vec<String> = names.map(|name| join(&folder, name)).collect();
+            // What is moved is gone from where it was.
+            let gone = if name == "mv" { from } else { Vec::new() };
+            gone.into_iter().chain(new).collect()
+        }
         // What was there is gone, and so is what the new name held.
         "mv" => words,
         "cp" => {
@@ -121,12 +204,25 @@ fn of_files(ran: &Ran) -> Option<Sweep> {
             }
         }
         "tee" if !has_short(&ran.words, 'a') && !ran.words.contains(&"--append".into()) => words,
+        "truncate" => {
+            let mut words = ran.words[1..].iter();
+            let mut files = Vec::new();
+            while let Some(word) = words.next() {
+                match &word[..] {
+                    "-s" | "-r" | "--size" | "--reference" => _ = words.next(),
+                    word if is_option(word) => {}
+                    word => files.push(word.to_owned()),
+                }
+            }
+            files
+        }
         _ => return None,
     };
     (!named.is_empty()).then(|| Sweep {
         name: name.clone(),
         kind: Kind::Replaces,
         places: Some(places(&named, &ran.folder)),
+        only: Vec::new(),
     })
 }
 
@@ -161,6 +257,7 @@ fn of_git(ran: &Ran) -> Option<Sweep> {
             name: format!("git {what}"),
             kind,
             places: places.filter(|places| !places.iter().any(is_all)),
+            only: Vec::new(),
         })
     };
     let exists = |word: &&String| {
@@ -451,6 +548,24 @@ mod tests {
             ("mv a b", some("mv", Replaces, &["/a", "/b"])),
             ("cp x a/b", some("cp", Replaces, &["/a/b"])),
             ("cp x y a/", some("cp", Replaces, &["/a/x", "/a/y"])),
+            ("cp -t a x b/y", some("cp", Replaces, &["/a/x", "/a/y"])),
+            ("mv -t a x", some("mv", Replaces, &["/x", "/a/x"])),
+            ("cp --target-directory=a x", some("cp", Replaces, &["/a/x"])),
+            (
+                "truncate -s 0 a b",
+                some("truncate", Replaces, &["/a", "/b"]),
+            ),
+            ("find src -delete", some("find", Replaces, &["/src"])),
+            ("find -name x -exec rm {} +", some("find", Replaces, &[""])),
+            ("(cd src && ls); rm a", some("rm", Replaces, &["/a"])),
+            (
+                "(cd src && (cd b; ls) && rm a); rm b",
+                [
+                    some("rm", Replaces, &["/src/a"]),
+                    some("rm", Replaces, &["/b"]),
+                ]
+                .concat(),
+            ),
             ("echo x | tee a", some("tee", Replaces, &["/a"])),
             (
                 "cat > a.js <<'E'\ngit stash\nE\n",
@@ -459,6 +574,15 @@ mod tests {
         ] {
             assert_eq!(found(line), wanted, "{line}");
         }
+    }
+
+    #[test]
+    fn find_reaches_only_the_names_it_looks_for() {
+        let reaches = |line, path| sweeps_in(line, "/p")[0].reaches(path);
+        let line = "find . -name '*.pyc' -o -name x.js -delete";
+        assert!(reaches(line, "/p/a/b.pyc") && reaches(line, "/p/x.js"));
+        assert!(!reaches(line, "/p/a/b.py") && !reaches(line, "/q/x.js"));
+        assert!(reaches("find . ! -name '*.pyc' -delete", "/p/a/b.py"));
     }
 
     #[test]
@@ -488,6 +612,8 @@ mod tests {
             "tee -a a",
             "sed -i s/a/b/ a",
             "npm run rm",
+            "find . -name a",
+            "find . -type d -empty -delete",
         ] {
             let found = found(line);
             let is_none = found.iter().all(|(.., places)| {

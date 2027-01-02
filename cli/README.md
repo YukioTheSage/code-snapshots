@@ -47,6 +47,9 @@ stopped is undone by the next command.
 
 With `--files`, only these files are written, and nothing is removed.
 
+File names count from the folder you are in, as for other programs: in `src`, type
+`login.ts` or `../package.json`. Answers name files from the top of the project.
+
 [HELP.md](HELP.md) lists every command and option, as `codelapse <command> --help`
 does.
 

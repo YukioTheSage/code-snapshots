@@ -20,7 +20,10 @@ use std::ops::Range;
 pub const NAMED: usize = 20;
 
 pub fn run_why(call: &Call) -> Result<Reply> {
-    let (file, asked) = split_place(call.workspace(), call.arg(0));
+    let (file, asked) = split_place(call.arg(0), |file| {
+        let path = call.inside(file);
+        path.is_ok_and(|path| fs::exists(&join(call.workspace(), &path)))
+    });
     let file = call.inside(file)?;
     let text = read_text(call.workspace(), &file)?;
     let count = text.lines().count();
@@ -76,9 +79,9 @@ pub fn run_why(call: &Call) -> Result<Reply> {
 
 /// Takes "src/a.rs:12" and "src/a.rs:12-20" apart, and also "src/a.rs:12:5", as many
 /// programs write a line and a column.
-fn split_place<'a>(workspace: &str, typed: &'a str) -> (&'a str, Option<Range<usize>>) {
+fn split_place(typed: &str, exists: impl Fn(&str) -> bool) -> (&str, Option<Range<usize>>) {
     let (mut file, mut lines) = (typed, None);
-    while !fs::exists(&join(workspace, file))
+    while !exists(file)
         && let Some((name, place)) = file.rsplit_once(':')
         && let Some(place) = parse_lines(place)
     {
@@ -293,7 +296,7 @@ mod tests {
 
     #[test]
     fn a_place_is_a_file_with_or_without_lines() {
-        let split = |typed| split_place("/no/such/folder", typed);
+        let split = |typed| split_place(typed, |_| false);
         assert_eq!(split("a.rs"), ("a.rs", None));
         assert_eq!(split("a.rs:3"), ("a.rs", Some(2..3)));
         assert_eq!(split("a.rs:3-5"), ("a.rs", Some(2..5)));

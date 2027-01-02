@@ -487,15 +487,15 @@ export class TerminalApiService implements TerminalApiInterface {
       }
 
       // Guard the unsaved work this restore would overwrite. This scans every
-      // visible editor rather than only the active one, and only counts files
-      // the restore actually touches: a dirty buffer elsewhere is not at risk,
-      // and warning about it would train callers to ignore the refusal.
+      // open file, also in tabs behind others, and only counts files the
+      // restore actually touches: a dirty buffer elsewhere is not at risk, and
+      // warning about it would train callers to ignore the refusal.
       //
       // Runs before the optional backup below: a backup exists to protect the
       // restore, so a restore that is refused must not leave one behind.
       const workspaceRoot = this.snapshotManager.getWorkspaceRoot();
-      const unsaved = vscode.window.visibleTextEditors.filter(
-        (editor) => editor.document.isDirty,
+      const unsaved = vscode.workspace.textDocuments.filter(
+        ({ isDirty, uri }) => isDirty && uri.scheme === 'file',
       );
       const conflicts: string[] = [];
       if (workspaceRoot && unsaved.length > 0) {
@@ -507,14 +507,11 @@ export class TerminalApiService implements TerminalApiInterface {
           ...changes.modified,
           ...changes.deleted,
         ]);
-        for (const editor of unsaved) {
+        for (const { uri } of unsaved) {
           // Same workspace-relative derivation as the command's guard: the
           // snapshot keys and `selectedFiles` are relative to the workspace
           // root, so an absolute path would never match.
-          const relativePath = toSnapshotPath(
-            workspaceRoot,
-            editor.document.uri.fsPath,
-          );
+          const relativePath = toSnapshotPath(workspaceRoot, uri.fsPath);
           if (affectedPaths.has(relativePath)) {
             conflicts.push(relativePath);
           }

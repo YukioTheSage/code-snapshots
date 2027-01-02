@@ -46,6 +46,37 @@ struct Part {
     then: Then,
     /// Files that it writes from the start, with ">".
     into: Vec<String>,
+    /// The brackets that it is in, each with a number of its own.
+    brackets: Vec<usize>,
+}
+
+/// Where the commands of a line are run. What is in brackets has a folder of its own, so
+/// that a "cd" in there ends with them.
+struct Place {
+    folder: String,
+    /// The brackets around, and the folder that was left for each.
+    left: Vec<(usize, String)>,
+}
+
+impl Place {
+    fn new(folder: &str) -> Place {
+        Place {
+            folder: folder.trim_end_matches('/').to_owned(),
+            left: Vec::new(),
+        }
+    }
+
+    /// Goes to where this command is run.
+    fn enter(&mut self, brackets: &[usize]) {
+        let both = self.left.iter().zip(brackets);
+        let same = both.take_while(|((left, _), now)| left == *now).count();
+        if let Some((_, folder)) = self.left.drain(same..).next() {
+            self.folder = folder;
+        }
+        for number in &brackets[same..] {
+            self.left.push((*number, self.folder.clone()));
+        }
+    }
 }
 
 /// One command of a line, for others than tests.
@@ -67,9 +98,10 @@ pub fn commands_in(line: &str, folder: &str) -> Vec<Ran> {
 
 fn commands(line: &str, folder: &str, depth: usize) -> Vec<Ran> {
     const DEEPEST: usize = 4;
-    let mut place = folder.trim_end_matches('/').to_owned();
+    let mut place = Place::new(folder);
     let mut found = Vec::new();
     for part in split(line).unwrap_or_default() {
+        place.enter(&part.brackets);
         let mut words = &part.words[..];
         // "if", "sudo", "env A=1" and such stand in front of what is run.
         while let Some(first) = words.first() {
@@ -90,11 +122,11 @@ fn commands(line: &str, folder: &str, depth: usize) -> Vec<Ran> {
         if let [cd, to] = words
             && matches!(&cd[..], "cd" | "pushd" | "Set-Location")
         {
-            place = go(&place, to);
+            place.folder = go(&place.folder, to);
             continue;
         }
         if let Some(line) = shell_line(words).filter(|_| depth < DEEPEST) {
-            found.extend(commands(&line, &place, depth + 1));
+            found.extend(commands(&line, &place.folder, depth + 1));
         }
         let mut words = words.to_vec();
         if let Some(first) = words.first_mut() {
@@ -102,7 +134,7 @@ fn commands(line: &str, folder: &str, depth: usize) -> Vec<Ran> {
         }
         found.push(Ran {
             words,
-            folder: place.clone(),
+            folder: place.folder.clone(),
             into: part.into,
         });
     }
@@ -182,15 +214,16 @@ fn picks_some(words: &[String]) -> bool {
 
 fn read(line: &str, folder: &str, is_test: bool) -> Option<Tests> {
     let parts = split(line)?;
-    let mut place = folder.trim_end_matches('/').to_owned();
+    let mut place = Place::new(folder);
     let mut runs: Vec<(usize, Vec<String>)> = Vec::new();
     let mut inner = None;
     let mut first_folder = None;
     let mut has_pipefail = false;
     for (i, part) in parts.iter().enumerate() {
+        place.enter(&part.brackets);
         match &part.words[..] {
             [cd, to] if matches!(&cd[..], "cd" | "pushd" | "Set-Location") => {
-                place = go(&place, to);
+                place.folder = go(&place.folder, to);
                 continue;
             }
             [set, rest @ ..] if set == "set" => {
@@ -203,7 +236,7 @@ fn read(line: &str, folder: &str, is_test: bool) -> Option<Tests> {
             return None;
         }
         if let Some(line) = shell_line(&part.words) {
-            if let Some(found) = read(&line, &place, false) {
+            if let Some(found) = read(&line, &place.folder, false) {
                 // One in another one: only as good as both.
                 if parts.len() == 1 {
                     return Some(found);
@@ -216,13 +249,13 @@ fn read(line: &str, folder: &str, is_test: bool) -> Option<Tests> {
         } else {
             continue;
         }
-        first_folder.get_or_insert_with(|| place.clone());
+        first_folder.get_or_insert_with(|| place.folder.clone());
     }
     if runs.is_empty() && is_test {
         let of_user = |part: &&Part| !is_harmless(&part.words);
         let first = parts.iter().position(|part| of_user(&part))?;
         runs.push((first, parts[first].words.clone()));
-        first_folder = Some(place);
+        first_folder = Some(place.folder);
     }
     let last = runs.last()?.0;
     let (mut zero, mut other) = (true, true);
@@ -652,6 +685,11 @@ struct Parts {
     next: Next,
     into: Vec<String>,
     text_ends: Vec<String>,
+    /// Those that are open, and how many there were.
+    brackets: Vec<usize>,
+    count: usize,
+    /// Those around the command that is read now.
+    around: Vec<usize>,
 }
 
 impl Parts {
@@ -662,7 +700,12 @@ impl Parts {
     fn end_word(&mut self) {
         if let Some(word) = self.word.take() {
             match std::mem::take(&mut self.next) {
-                Next::Word => self.words.push(word),
+                Next::Word => {
+                    if self.words.is_empty() {
+                        self.around.clone_from(&self.brackets);
+                    }
+                    self.words.push(word);
+                }
                 Next::File => {}
                 Next::Into => self.into.push(word),
                 Next::TextEnd => self.text_ends.push(word),
@@ -675,7 +718,13 @@ impl Parts {
         let into = std::mem::take(&mut self.into);
         if !self.words.is_empty() {
             let words = std::mem::take(&mut self.words);
-            self.done.push(Part { words, then, into });
+            let brackets = std::mem::take(&mut self.around);
+            self.done.push(Part {
+                words,
+                then,
+                into,
+                brackets,
+            });
         }
     }
 }
@@ -763,8 +812,14 @@ fn split(line: &str) -> Option<Vec<Part>> {
             ';' => {
                 parts.end_part(Then::Next);
             }
-            '(' | ')' => {
+            '(' => {
                 parts.end_word();
+                parts.count += 1;
+                parts.brackets.push(parts.count);
+            }
+            ')' => {
+                parts.end_word();
+                parts.brackets.pop();
             }
             '|' => {
                 let then = if chars.next_if_eq(&'|').is_some() {
