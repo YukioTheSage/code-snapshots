@@ -8,7 +8,7 @@ new files and edits that Git does not have yet.
   file with your agent's instructions, such as `AGENTS.md` or `CLAUDE.md`.
 - **You want every step saved without asking the agent:** run
   [`codelapse agent setup`](README.md#save-every-step-of-an-agent). It works with Claude
-  Code, Codex, GitHub Copilot CLI and Cursor.
+  Code, Codex, GitHub Copilot CLI and Grok Build, which was called Cursor.
 - **You are the agent:** follow [the guide](#the-guide). It holds everything the
   short prompt says, and more.
 
@@ -56,7 +56,8 @@ Use `codelapse` in the project folder to make your changes easy to undo.
 
 ### Reading the answers
 
-- Standard output has one JSON object. You do not need `--json`; it is the default.
+- Standard output has one JSON object. You do not need `--json`; it is the default. Only `why` and
+  `check` answer people at a terminal in words, so give them `--json` if yours is one.
   Do not use `--silent`, which prints nothing.
 - The exit code is 0 when `success` is `true`, and 1 when it is `false`. Then
   `error` says why.

@@ -23,9 +23,10 @@ pub static COMMANDS: &[Command] = &[
     Command::new(
         "why",
         "<file:line>",
-        "Say which agent wrote a line, and what the user asked for",
+        "Say which agent wrote a line, and what the user asked for. In a terminal it answers in words, and with --json or in a script as JSON",
         run_why,
-    ),
+    )
+    .with_words(),
     Command::new(
         "check",
         "<command>",

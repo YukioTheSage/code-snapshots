@@ -684,7 +684,7 @@ impl<'a> Folder<'a> {
             ", which is not at work any more".into()
         };
         let sure = if who.overlaps {
-            " Commands of several agents ran at that moment, so some of it may be from another one."
+            " Several agents were at work at that moment, so some of it may be from another one."
         } else {
             ""
         };

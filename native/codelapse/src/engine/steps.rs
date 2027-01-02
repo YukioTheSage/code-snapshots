@@ -66,6 +66,20 @@ struct Started {
     /// be others that are newer than the one before.
     since: i64,
     at: i64,
+    /// A command that has ended left out what it changed, as an edit of the same file went
+    /// on. That can be in the files of this step now.
+    #[serde(skip_serializing_if = "is_false")]
+    is_shared: bool,
+}
+
+/// What an edit makes of a file with this text, or of no file. Nothing if that is not known.
+pub type Makes<'a> = &'a dyn Fn(&str, Option<&str>) -> Option<String>;
+
+impl Started {
+    /// Nobody tells which files it changes.
+    fn is_command(&self) -> bool {
+        self.work.files.is_none()
+    }
 }
 
 #[derive(Serialize, Deserialize, Clone, Default)]
@@ -361,6 +375,7 @@ pub fn begin(store: &mut Store, config: &Config, work: Work) -> Result<()> {
         before,
         since: store.next_sequence(),
         at: now_ms(),
+        is_shared: false,
     });
     running.save(store)
 }
@@ -374,7 +389,12 @@ pub fn began_with(store: &Store, work: &Work) -> Option<String> {
 
 /// After a step: saves the workspace with what the step changed. Nothing if it
 /// changed no files.
-pub fn end(store: &mut Store, config: &Config, work: &Work) -> Result<Option<Snapshot>> {
+pub fn end(
+    store: &mut Store,
+    config: &Config,
+    work: &Work,
+    makes: Makes,
+) -> Result<Option<Snapshot>> {
     let mut running = Running::load(store);
     // Without a beginning there is no telling what the step did.
     let Some(at) = running.place_of(work) else {
@@ -382,7 +402,7 @@ pub fn end(store: &mut Store, config: &Config, work: &Work) -> Result<Option<Sna
     };
     let started = running.steps.remove(at);
     running.sees(&work.session);
-    let saved = finish(store, config, started, &running)?;
+    let saved = finish(store, config, started, &mut running, makes)?;
     running.save(store)?;
     Ok(saved)
 }
@@ -400,7 +420,7 @@ pub fn end_all(
     let is_its = |step: &Started| step.work.session == session && step.work.worker == worker;
     while let Some(at) = running.steps.iter().position(is_its) {
         let started = running.steps.remove(at);
-        ended.extend(finish(store, config, started, &running)?);
+        ended.extend(finish(store, config, started, &mut running, &|_, _| None)?);
         running.save(store)?;
     }
     let mut turns = running.turns.iter_mut();
@@ -445,28 +465,34 @@ fn finish(
     store: &mut Store,
     config: &Config,
     started: Started,
-    others: &Running,
+    others: &mut Running,
+    makes: Makes,
 ) -> Result<Option<Snapshot>> {
-    let Started {
-        work,
-        before,
-        since,
-        ..
-    } = started;
-    let turn = others.turn_of(&work);
-    let title = work.title.clone();
+    let turn = others.turn_of(&started.work);
+    let title = started.work.title.clone();
     let used = in_use(store).len();
     release(store, used, others);
+    let others_run = started.is_shared || others.steps.iter().any(Started::is_command);
+    let mut shared = Vec::new();
     let saved = save::create_for_step(store, config, details(title), |store, now| {
         // It can only be gone if somebody deleted it.
-        let Some(before) = store.snapshot(&before) else {
-            return Ok(None);
+        let Some(before) = store.snapshot(&started.before) else {
+            return Ok((None, others_run || started.is_command()));
         };
-        let (old, new, overlaps) = changed_by(store, (before, since), now, &work, others)?;
+        let Changed {
+            old,
+            new,
+            overlaps,
+            left,
+        } = changed_by(store, before, now, &started, others, makes)?;
+        shared = left;
+        // What is left out of the step can still be from it.
+        let during_command = others_run || !shared.is_empty();
         if old.is_empty() && new.is_empty() {
-            return Ok(None);
+            return Ok((None, during_command));
         }
-        Ok(Some(Step {
+        let work = started.work;
+        let step = Step {
             before: store.put_files(&old),
             after: store.put_files(&new),
             agent: work.agent,
@@ -475,10 +501,17 @@ fn finish(
             tool: work.tool,
             overlaps,
             undoes: Vec::new(),
-        }))
+        };
+        Ok((Some(step), during_command))
     })?;
     if saved.is_none() {
         tidy(store, config)?;
+    }
+    for other in &mut others.steps {
+        other.is_shared |= match &other.work.files {
+            Some(files) => shared.iter().any(|path| is_named(store, files, path)),
+            None => !shared.is_empty(),
+        };
     }
     let saved = saved.filter(|snapshot| snapshot.step.is_some());
     if let Some(id) = saved.as_ref().and_then(|saved| id_of(saved.step.as_ref()?)) {
@@ -493,15 +526,108 @@ fn finish(
     Ok(saved)
 }
 
-/// The files a step changed, as they were and as they are, and whether another
-/// one could have changed them.
+/// A file as it was when a step began, with only the change that another step made to it
+/// since. What else had changed by then stays out, as it is from the step itself. Nothing
+/// if the two cannot be told apart.
+fn with_change_of(
+    store: &Store,
+    old: Option<&TreeEntry>,
+    first: Option<&TreeEntry>,
+    after: Option<&TreeEntry>,
+) -> Result<Option<Option<TreeEntry>>> {
+    if is_same(old, first) || is_same(first, after) {
+        let result = if is_same(old, first) { after } else { old };
+        return Ok(Some(result.cloned()));
+    }
+    let (Some(old), Some(first), Some(after)) = (old, first, after) else {
+        return Ok(None);
+    };
+    if [old, first, after].iter().any(|one| !one.kind.is_regular()) {
+        return Ok(None);
+    }
+    let read = |one: &TreeEntry| store.objects.get(&one.hash);
+    let (old, first, then) = (read(old)?, read(first)?, read(after)?);
+    let texts = (as_text(&first), as_text(&old), as_text(&then));
+    let (Some(first), Some(old), Some(then)) = texts else {
+        return Ok(None);
+    };
+    Ok(merge(first, old, then).map(|text| {
+        Some(TreeEntry {
+            hash: store.objects.put(text.as_bytes()),
+            size: text.len() as i64,
+            ..after.clone()
+        })
+    }))
+}
+
+fn is_named(store: &Store, files: &[String], path: &str) -> bool {
+    files.iter().any(|file| {
+        is_under(path, file)
+            || store.case_insensitive && is_under(&path.to_lowercase(), &file.to_lowercase())
+    })
+}
+
+/// A file as it would be without an edit, if it holds more than the edit makes of it. That
+/// is then from somebody else. Nothing if the two cannot be told apart.
+fn without_edit(
+    store: &Store,
+    old: Option<&TreeEntry>,
+    new: Option<&TreeEntry>,
+    makes: &dyn Fn(Option<&str>) -> Option<String>,
+) -> Result<Option<Option<TreeEntry>>> {
+    let Some(new) = new.filter(|new| new.kind.is_regular()) else {
+        return Ok(None);
+    };
+    let new = store.objects.get(&new.hash)?;
+    let data = match old {
+        Some(old) if old.kind.is_regular() => Some(store.objects.get(&old.hash)?),
+        Some(_) => return Ok(None),
+        None => None,
+    };
+    let text = match &data {
+        Some(data) => match as_text(data) {
+            Some(text) => Some(text),
+            None => return Ok(None),
+        },
+        None => None,
+    };
+    let (Some(new), Some(made)) = (as_text(&new), makes(text)) else {
+        return Ok(None);
+    };
+    if made == new {
+        return Ok(Some(old.cloned()));
+    }
+    let (Some(old), Some(text)) = (old, text) else {
+        return Ok(None);
+    };
+    Ok(merge(&made, new, text).map(|text| {
+        Some(TreeEntry {
+            hash: store.objects.put(text.as_bytes()),
+            size: text.len() as i64,
+            ..old.clone()
+        })
+    }))
+}
+
+struct Changed {
+    /// The files as they were, and as they are.
+    old: FileMap,
+    new: FileMap,
+    /// Another step could have changed them, too.
+    overlaps: bool,
+    /// Files that changed as well, but that somebody else edits at this moment.
+    left: Vec<String>,
+}
+
+/// The files a step changed.
 fn changed_by(
     store: &Store,
-    (before, since): (&Snapshot, i64),
+    before: &Snapshot,
     now: &Snapshot,
-    work: &Work,
+    started: &Started,
     others: &Running,
-) -> Result<(FileMap, FileMap, bool)> {
+    makes: Makes,
+) -> Result<Changed> {
     let mut changed: BTreeMap<String, (Option<TreeEntry>, Option<TreeEntry>)> =
         differing(store, before.root, now.root)?
             .into_iter()
@@ -509,38 +635,60 @@ fn changed_by(
             .collect();
 
     // What other steps did in the meantime is theirs. This one starts from there.
-    let mut overlaps = false;
-    let since = since.max(before.sequence + 1);
+    let mut overlaps = started.is_shared;
+    let since = started.since.max(before.sequence + 1);
     let others_since = store.snapshots().iter();
     for other in others_since.filter(|other| other.sequence >= since) {
         let Some(step) = &other.step else { continue };
-        let after = store.flatten(&step.after)?;
-        let mut paths: BTreeSet<_> = after.keys().cloned().collect();
-        paths.extend(store.flatten(&step.before)?.into_keys());
+        let (first, after) = (store.flatten(&step.before)?, store.flatten(&step.after)?);
+        let paths: BTreeSet<&String> = after.keys().chain(first.keys()).collect();
         for path in paths {
-            if let Some((old, _)) = changed.get_mut(&path) {
-                *old = after.get(&path).cloned();
+            if let Some((old, _)) = changed.get_mut(path) {
+                let (first, after) = (first.get(path), after.get(path));
+                // This one can have changed the file before the other one did.
+                let both = with_change_of(store, old.as_ref(), first, after)?;
+                overlaps |= both.is_none();
+                *old = both.unwrap_or_else(|| after.cloned());
             }
         }
         overlaps |= step.overlaps;
     }
     changed.retain(|_, (old, new)| !is_same(old.as_ref(), new.as_ref()));
 
-    let is_named = |files: &[String], path: &str| {
-        files.iter().any(|file| {
-            is_under(path, file)
-                || store.case_insensitive && is_under(&path.to_lowercase(), &file.to_lowercase())
-        })
-    };
-    if let Some(files) = &work.files {
-        changed.retain(|path, _| is_named(files, path));
+    let mut left = Vec::new();
+    if let Some(files) = &started.work.files {
         overlaps = false;
-    } else {
-        for other in &others.steps {
-            match &other.work.files {
-                Some(files) => changed.retain(|path, _| !is_named(files, path)),
+        changed.retain(|path, _| is_named(store, files, path));
+        for (path, (old, new)) in &mut changed {
+            // Whatever a command or another edit wrote to the file is there, too.
+            let is_alone = !started.is_shared
+                && others.steps.iter().all(|other| {
+                    let files = other.work.files.as_deref();
+                    files.is_some_and(|files| !is_named(store, files, path))
+                });
+            if is_alone {
+                continue;
+            }
+            let makes = |text: Option<&str>| makes(path, text);
+            match without_edit(store, old.as_ref(), new.as_ref(), &makes)? {
+                Some(rest) => *old = rest,
                 None => overlaps = true,
             }
+        }
+        changed.retain(|_, (old, new)| !is_same(old.as_ref(), new.as_ref()));
+    } else {
+        for other in &others.steps {
+            let Some(files) = &other.work.files else {
+                overlaps = true;
+                continue;
+            };
+            changed.retain(|path, _| {
+                let is_other = is_named(store, files, path);
+                if is_other {
+                    left.push(path.clone());
+                }
+                !is_other
+            });
         }
     }
 
@@ -564,7 +712,12 @@ fn changed_by(
             new_files.insert(path, new);
         }
     }
-    Ok((old_files, new_files, overlaps))
+    Ok(Changed {
+        old: old_files,
+        new: new_files,
+        overlaps,
+        left,
+    })
 }
 
 // ---- Looking back ----
@@ -694,6 +847,22 @@ pub fn last_task(store_dir: &str) -> Option<Task> {
         request: last.request,
         is_at_work: !last.is_over,
     })
+}
+
+/// Whether an agent runs a command that can change any file.
+pub fn is_command_under_way(store: &Store) -> bool {
+    Running::load(store).steps.iter().any(Started::is_command)
+}
+
+/// Whether an agent is about to write this file, or just did. Says which snapshots were
+/// saved since the first of them began: those from this number on.
+pub fn edited_since(store: &Store, path: &str) -> Option<i64> {
+    let steps = Running::load(store).steps.into_iter();
+    let edits = steps.filter(|step| {
+        let files = step.work.files.as_deref().unwrap_or_default();
+        is_named(store, files, path)
+    });
+    edits.map(|step| step.since).min()
 }
 
 /// What agents are doing at this moment, for people.

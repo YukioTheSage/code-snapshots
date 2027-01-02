@@ -29,6 +29,8 @@ pub struct Agent {
     tools: &'static str,
     /// More of them after which it is told what others changed.
     reads: &'static str,
+    /// It gives a note to the model, and the reason if an edit is held.
+    pub hears: bool,
     /// What the user has to know or do after the setup.
     pub note: &'static str,
 }
@@ -60,6 +62,7 @@ pub static AGENTS: &[Agent] = &[
         ],
         tools: "Bash|PowerShell|Monitor|Edit|MultiEdit|Write|NotebookEdit|mcp__.*",
         reads: "Read",
+        hears: true,
         note: "Start Claude Code again in this project. The file is for you alone; do not commit it.",
     },
     Agent {
@@ -77,6 +80,7 @@ pub static AGENTS: &[Agent] = &[
         ],
         tools: "",
         reads: "",
+        hears: true,
         note: "Codex runs these hooks only once you trust them: start it in this project and type /hooks.",
     },
     Agent {
@@ -93,34 +97,50 @@ pub static AGENTS: &[Agent] = &[
         ],
         tools: "",
         reads: "",
+        hears: true,
         note: "Start Copilot again in this project, and trust the folder when it asks. If you commit the file, it also counts for others; without CodeLapse it does nothing.",
     },
-    Agent {
-        name: "cursor",
-        title: "Cursor",
-        file: ".cursor/hooks.json",
-        layout: Layout::Plain,
-        events: &[
-            "preToolUse",
-            "postToolUse",
-            "postToolUseFailure",
-            "beforeSubmitPrompt",
-            "stop",
-        ],
-        tools: "",
-        reads: "",
-        note: "Cursor runs these hooks only in a project that you trust.",
-    },
+    GROK,
 ];
 
+const GROK: Agent = Agent {
+    name: "cursor",
+    title: "Grok Build",
+    file: ".cursor/hooks.json",
+    layout: Layout::Plain,
+    events: &[
+        "preToolUse",
+        "postToolUse",
+        "postToolUseFailure",
+        "beforeSubmitPrompt",
+        "stop",
+    ],
+    tools: "",
+    reads: "",
+    hears: false,
+    note: "Grok Build, which was called Cursor, runs these hooks only in a project that you trust. In its terminal app, type /hooks-trust.",
+};
+
+/// The terminal app of Grok Build runs the hooks of Claude Code, and hears what they say.
+pub static GROK_IN_TERMINAL: Agent = Agent {
+    hears: true,
+    ..GROK
+};
+
+/// Cursor is called Grok Build since the end of 2026. What is saved, and the hooks that are
+/// there, go on with the old name.
 pub fn find(name: &str) -> Option<&'static Agent> {
+    let name = if name == "grok" { "cursor" } else { name };
     AGENTS.iter().find(|agent| agent.name == name)
 }
 
 /// For messages: "claude, codex".
 pub fn names() -> String {
-    let names: Vec<_> = AGENTS.iter().map(|agent| agent.name).collect();
-    names.join(", ")
+    let names = AGENTS.iter().map(|agent| match agent.name {
+        "cursor" => "grok",
+        name => name,
+    });
+    names.collect::<Vec<_>>().join(", ")
 }
 
 /// The nearest folder where agents were set up. An agent can go into a folder of

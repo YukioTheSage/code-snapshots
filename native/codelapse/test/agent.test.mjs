@@ -458,6 +458,42 @@ check('Copilot gives no ID and no turn', (a) => {
   assert.ok(w.exists('a.txt') && !w.exists('b.txt') && !w.exists('c.txt'));
 });
 
+check('the terminal app of Grok Build is known in the hooks of Claude Code', (a) => {
+  const { w } = a;
+  w.write('a.txt', 'one\ntwo\n');
+  a.tell('UserPromptSubmit', { prompt: 'Make it TWO' });
+  const input = { file_path: w.path('a.txt'), old_string: 'two', new_string: 'TWO' };
+  const said = (event) => ({
+    hookEventName: event,
+    sessionId: a.session,
+    workspaceRoot: w.dir,
+    timestamp: '2027-01-02T09:00:00Z',
+    tool_name: 'search_replace',
+    tool_input: input,
+    tool_use_id: 't1',
+  });
+  a.tell('PreToolUse', said('pre_tool_use'));
+  w.write('a.txt', 'one\nTWO\n');
+  a.tell('PostToolUse', said('post_tool_use'));
+  assert.equal(a.last().agent, 'cursor');
+  assert.equal(a.last().description, 'Grok Build: search_replace a.txt');
+
+  // It passes on what the hooks say, as its guide tells, so its edits can be held.
+  const other = a.other('s2');
+  const read = { tool_name: 'Read', tool_input: { file_path: w.path('a.txt') }, tool_use_id: 'r' };
+  other.tell('PostToolUse', read);
+  input.old_string = 'TWO';
+  input.new_string = '2';
+  a.tell('PreToolUse', { ...said('pre_tool_use'), tool_use_id: 't2' });
+  w.write('a.txt', 'one\n2\n');
+  a.tell('PostToolUse', { ...said('post_tool_use'), tool_use_id: 't2' });
+  const late = { ...said('pre_tool_use'), tool_use_id: 't3', sessionId: 's2' };
+  late.tool_input = { file_path: w.path('a.txt'), old_string: '2', new_string: 'two' };
+  const { hookSpecificOutput } = JSON.parse(other.tell('PreToolUse', late));
+  assert.equal(hookSpecificOutput.permissionDecision, 'deny');
+  assert.match(hookSpecificOutput.permissionDecisionReason, /another agent/);
+});
+
 check('a program that also runs the hooks of another is heard once', (a) => {
   const { w } = a;
   const own = new Agent(w, 'copilot');
@@ -485,7 +521,7 @@ check('a program that also runs the hooks of another is heard once', (a) => {
   assert.equal(a.last().overlaps, undefined);
 });
 
-check('Cursor has names of its own for the same things', (a) => {
+check('Grok Build, once Cursor, has names of its own for the same things', (a) => {
   const { w } = a;
   a.name = 'cursor';
   const said = {
@@ -503,7 +539,7 @@ check('Cursor has names of its own for the same things', (a) => {
   a.tell('preToolUse', said);
   w.write('a.txt', 'a\n');
   a.tell('postToolUse', said);
-  assert.equal(a.last().description, 'Cursor: Run npm');
+  assert.equal(a.last().description, 'Grok Build: Run npm');
   assert.equal(a.last().session, 'c1');
   assert.equal(a.last().turn, 'g1');
 });
@@ -624,6 +660,21 @@ function onPath(w, t) {
   const key = Object.keys(process.env).find((k) => /^path$/i.test(k)) ?? 'PATH';
   w.env = { [key]: `${bin}${path.delimiter}${process.env[key]}` };
 }
+
+bare('Grok Build can be set up by its new name and by its old one', (a, t) => {
+  const { w } = a;
+  onPath(w, t);
+  for (const name of ['grok', 'cursor', 'grok,cursor']) {
+    const { results } = w.ok('agent', 'setup', name);
+    assert.equal(results[0].file, '.cursor/hooks.json');
+    assert.match(results[0].note, /Grok Build/);
+    const hooks = w.read('.cursor/hooks.json');
+    assert.equal(hooks.match(/codelapse agent hook cursor/g).length, 5);
+    assert.ok(!hooks.includes('grok'));
+  }
+  w.ok('agent', 'remove', 'grok');
+  assert.ok(!w.exists('.cursor/hooks.json') || !w.read('.cursor/hooks.json').includes('codelapse'));
+});
 
 bare('setup adds hooks, once, and keeps everything else', (a, t) => {
   const { w } = a;

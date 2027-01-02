@@ -55,7 +55,8 @@ does.
 
 ## In scripts
 
-- The answer is one JSON object on standard output, with or without `--json`.
+- The answer is one JSON object on standard output, with or without `--json`. In a terminal, `why`
+  answers in words unless you give it `--json`. `check` always does.
   `--silent` prints nothing. `watch` and `diagnostics logs --follow` print one a line.
 - The exit code is 0 when `success` in it is `true`, and 1 when it is `false`.
 - An unknown command or option also exits with 1, but prints plain text on standard
@@ -82,7 +83,7 @@ into your `AGENTS.md` or `CLAUDE.md`, and a full guide for the agent.
 ### Save every step of an agent
 
 ```sh
-codelapse agent setup claude,codex,copilot,cursor # or only those you use
+codelapse agent setup claude,codex,copilot,grok   # or only those you use
 ```
 
 Run it in the folder where you start the agent, then start the agent again. From then on
@@ -107,7 +108,7 @@ others. An undo is a step too, so `codelapse agent undo <its id>` brings the wor
 | Claude Code | `.claude/settings.local.json` | Start it again |
 | Codex | `.codex/hooks.json` | Trust the hooks with `/hooks` |
 | GitHub Copilot CLI | `.github/hooks/codelapse.json` | Trust the folder when it asks |
-| Cursor | `.cursor/hooks.json` | Trust the project |
+| Grok Build, once Cursor | `.cursor/hooks.json` | Trust the project. In its terminal app, type `/hooks-trust` |
 
 Good to know:
 
@@ -158,8 +159,8 @@ Good to know:
   closed. What it did is remembered for two days.
 - Helpers of Claude Code are told apart. Codex does not say which of its helpers runs a tool, so
   they count as one agent.
-- It works in Claude Code, Codex and GitHub Copilot CLI. An agent in Cursor hears nothing, but
-  others hear of its work.
+- It works in Claude Code, Codex and GitHub Copilot CLI. An agent in the desktop
+  app of Grok Build hears nothing, but others hear of its work.
 - Names are found by reading lines. Some uses are missed, and now and then an edit is held for
   nothing. A search does not count as reading a file.
 - The first 300 characters of your message are kept for this, without passwords and keys as far as they are found.
@@ -225,13 +226,28 @@ codelapse agent undo <request-id>      # take back everything that was done for 
 codelapse agent forget <request-id>    # delete the text of one, or of "all"
 ```
 
-`why` answers with parts of the file. `by` says who wrote each part:
+In a terminal, `why` says it in words:
+
+```text
+src/cart.js
+
+Line 12: Claude Code wrote this at 14:02, 3 minutes ago, for request 1
+    12 |   return total + gift;
+
+Request 1, to Claude Code at 14:01, 4 minutes ago:
+  Add gift cards
+  It answered: Gift cards count towards the total now.
+  To take back all that was done for it: codelapse agent undo request-6a98a455c238
+```
+
+With `--json`, and for scripts and agents, it answers with parts of the file. `by` says who wrote
+each part:
 
 | `by` | Who wrote it |
 | --- | --- |
-| `agent` | An agent. `requestId` leads to your message in `requests` |
+| `agent` | An agent. `requestId` leads to your message in `requests`, and `session` tells two agents of the same program apart. If `isCertain` is `false`, several agents were at work at that moment, and it could have been another one |
 | `copy` | It came with a merge from a copy, and no agent there is known to have written it |
-| `other` | You or another program. If `isCertain` is `false`, older snapshots were deleted, and it could have been an agent |
+| `other` | You or another program. If `isCertain` is `false`, older snapshots were deleted or an agent was at work at that moment, and it could have been an agent |
 | `older` | It is in the oldest snapshot there is |
 | `unsaved` | It is in no snapshot yet |
 
@@ -239,6 +255,9 @@ Good to know:
 
 - A line keeps its request when you undo, restore or rename, and when the snapshot of the step
   is deleted by the limit.
+- Agents can work in one folder at the same time. An edit keeps its agent, whatever others write
+  meanwhile. Of two commands that ran at once, nobody can tell which one wrote a line. Then the answer
+  is "probably", or `isCertain` is `false`.
 - It also keeps it when a copy is merged, and when that copy is deleted. `stepInCopy` is the step
   there. Such a request cannot be undone alone in the project. `agent undo` names the merge that
   brought it, which can. To delete the text of a request, do it in the copies as well, or the next
@@ -252,7 +271,7 @@ Good to know:
 - Of a long message, the first 4,000 characters are kept. The rest of the chat is not saved.
 - The setting is in `.vscode/codelapse.json`. If you commit that file, it counts for everyone
   in the project who ran `agent setup`.
-- Codex and Claude Code give the final answer. GitHub Copilot CLI and Cursor do not, so for
+- Codex and Claude Code give the final answer. GitHub Copilot CLI and Grok Build do not, so for
   them only your request is saved. This was not tried with those two.
 
 On Linux with 4 cores and 10,000 files, saving requests made no step measurably slower. `why`
@@ -353,8 +372,8 @@ Good to know:
 - An agent hears of a change when the step that made it has ended, and of each change once.
 - An agent in the project itself hears of the copies too, but nothing is taken from a copy for
   it. That is what `merge` is for, and you decide on it.
-- It works in Claude Code, Codex and GitHub Copilot CLI. Cursor does not pass on such notes, so an
-  agent there hears nothing, but others hear of its work.
+- It works in Claude Code, Codex and GitHub Copilot CLI. The desktop app of Grok Build
+  does not pass on such notes, so an agent there hears nothing, but others hear of its work.
 - Names are found by reading the lines, not by understanding the language. Some uses are missed,
   and now and then an edit is held for nothing. Run your tests after a merge.
 - At most the first 300 characters of your message to an agent are kept in `.snapshots` for these notes. They stay on
@@ -453,7 +472,7 @@ Good to know:
   project itself. Merge the copy to send its work.
 - While agents work, a small program runs in the background. It ends when nothing happened for
   two hours. `codelapse link run` keeps the link up to date without an agent.
-- The notes work in Claude Code, Codex and GitHub Copilot CLI, not in Cursor.
+- The notes work in Claude Code, Codex and GitHub Copilot CLI, not in the desktop app of Grok Build.
 
 In a trial with three separate networks on one Linux computer, and 40 ms each way to the server, an
 agent heard of a step 0.5 s after it ended (median of 10). With 10,000 small files, reads and

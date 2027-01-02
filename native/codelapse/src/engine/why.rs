@@ -4,6 +4,10 @@
 //! the one before. After an undo or a restore, the one before is not where the files
 //! came from, so the line is looked for there instead. Where steps were deleted by a
 //! limit, what their requests noted about them has to do.
+//!
+//! Steps of several agents can overlap. Then a snapshot after the step of one holds what
+//! another has already written, whose own step ends later. So what a step says it wrote
+//! counts more than in which snapshot it was first.
 
 use super::compare::differing;
 use super::requests::{self, line_hash};
@@ -25,7 +29,7 @@ pub enum Origin {
     /// request and of the step.
     Gone(String, String),
     /// Somebody or something else wrote it, and this snapshot is the first with it. If
-    /// others before it were deleted, that is not certain.
+    /// others before it were deleted, or an agent ran a command then, that is not certain.
     Other { snapshot: String, is_certain: bool },
     /// It is in the oldest snapshot there is.
     Oldest(String),
@@ -53,6 +57,7 @@ pub fn explain(store: &Store, path: &str, text: &str, asked: Range<usize>) -> Re
     };
     trace.run(path, text, asked.clone())?;
     trace.settle_plain_lines(text, asked.clone());
+    trace.doubt_edits_under_way(path);
 
     let mut parts: Vec<Part> = Vec::new();
     for (at, origin) in asked.zip(trace.found) {
@@ -128,30 +133,32 @@ impl<'a> Trace<'a> {
         let hash = self.hash_in(at, path);
         let place = self.place_before(snapshot.sequence, at, path);
         let before = place.map(|(before, _)| before);
-        if let Some(before) = before
-            && self.hash_in(before, path) == hash
-        {
-            let waiting = self.waiting.entry((before, path.to_owned()));
-            waiting.or_default().extend(lines);
-            return Ok(());
-        }
+        let is_unchanged = before.is_some_and(|before| self.hash_in(before, path) == hash);
         let step = snapshot.step.as_ref();
         let is_of_agent = step.is_some_and(|step| step.undoes.is_empty());
+        // How the step that made this snapshot found the file.
+        let own = match step.filter(|_| is_of_agent) {
+            Some(step) => self.before_step(step, path, &hash)?,
+            None => None,
+        };
+        let mut rest = lines;
+        if let Some((_, old)) = &own {
+            let text = self.text_of(&hash)?.unwrap_or_default();
+            rest = self.take_own(snapshot, path, old, &text, rest);
+        }
+        if let Some(before) = before.filter(|_| is_unchanged) {
+            let waiting = self.waiting.entry((before, path.to_owned()));
+            waiting.or_default().extend(rest);
+            return Ok(());
+        }
         if !is_of_agent && let Some(same) = self.last_with(hash, at, path) {
             // It went back to what it was, in whatever way.
             let waiting = self.waiting.entry((same, path.to_owned()));
-            waiting.or_default().extend(lines);
+            waiting.or_default().extend(rest);
             return Ok(());
         }
         let text = self.text_of(&hash)?.unwrap_or_default();
-        // How the step that made this snapshot found the file.
-        let step = step.filter(|step| step.undoes.is_empty());
-        let own = match step {
-            Some(step) => self.before_step(step, path, &hash, &text)?,
-            None => None,
-        };
         let old_path = own.as_ref().map_or(path, |(path, _)| path).to_owned();
-        let mut rest = lines;
         let since = before.map_or(0, |before| self.line[before].sequence);
         let until = snapshot.sequence;
         if let Some(before) = before {
@@ -168,36 +175,13 @@ impl<'a> Trace<'a> {
                 }
             }
         }
-        if let Some(undo) = snapshot.step.as_ref().filter(|_| !is_of_agent) {
+        if let Some(undo) = step.filter(|_| !is_of_agent) {
             rest = self.look_before_undone(at, undo, path, &text, rest)?;
         }
-        if let Some((_, old)) = own {
-            // Others can have changed it between the snapshot before and the step.
-            let is_new: Vec<bool> = {
-                let origins = LineDiff::new(&old, &text, false).origins();
-                origins.iter().map(Option::is_none).collect()
-            };
-            let mut own_lines = Vec::new();
-            rest.retain(|(line, asked)| {
-                let is_own = is_new.get(*line).copied().unwrap_or_default();
-                if is_own {
-                    own_lines.push((*line, *asked));
-                }
-                !is_own
-            });
-            let all: Vec<&str> = text.lines().collect();
-            let is_merge = step.is_some_and(is_of_copy);
-            for (line, asked) in own_lines {
-                let text = all.get(line).copied().unwrap_or_default();
-                let brought = is_merge.then(|| self.brought_by(snapshot, text, path));
-                let origin = brought.flatten();
-                self.found[asked] = origin.unwrap_or_else(|| Origin::Step(snapshot.id.clone()));
-            }
-        }
         let origin = match place {
-            Some((_, is_certain)) => Origin::Other {
+            Some((_, is_exact)) => Origin::Other {
                 snapshot: snapshot.id.clone(),
-                is_certain,
+                is_certain: is_exact && !snapshot.during_command,
             },
             None => Origin::Oldest(snapshot.id.clone()),
         };
@@ -205,9 +189,94 @@ impl<'a> Trace<'a> {
         for (line, asked) in rest {
             let text = all.get(line).copied().unwrap_or_default();
             let noted = self.noted_step(text, &old_path, since, until);
-            self.found[asked] = noted.unwrap_or_else(|| origin.clone());
+            self.found[asked] = match noted {
+                Some(noted) => noted,
+                None => self
+                    .command_then(at, path, text)?
+                    .unwrap_or_else(|| origin.clone()),
+            };
         }
         Ok(())
+    }
+
+    /// The command that was at work when this snapshot was made, if its step, which ended
+    /// later, says that it wrote this line.
+    fn command_then(&mut self, at: usize, path: &str, line: &str) -> Result<Option<Origin>> {
+        if !self.line[at].during_command {
+            return Ok(None);
+        }
+        let mut later = self.line[at + 1..].iter();
+        let end = later.position(|one| !one.during_command);
+        let end = end.map_or(self.line.len(), |end| at + end + 2);
+        for place in at + 1..end {
+            let snapshot = self.line[place];
+            let step = snapshot.step.as_ref();
+            let Some(step) = step.filter(|step| step.undoes.is_empty() && !is_of_copy(step)) else {
+                continue;
+            };
+            let Some(new) = self.store.find_file(&step.after, path) else {
+                continue;
+            };
+            let Some((_, old)) = self.before_step(step, path, &new.hash)? else {
+                continue;
+            };
+            let new = self.text_of(&new.hash)?.unwrap_or_default();
+            let origins = LineDiff::new(&old, &new, false).origins();
+            let mut lines = new.lines().zip(origins);
+            if lines.any(|(one, origin)| origin.is_none() && one == line) {
+                return Ok(Some(Origin::Step(snapshot.id.clone())));
+            }
+        }
+        // That step can have been deleted.
+        let since = self.line[at].sequence;
+        let until = self.line.get(end - 1).map(|one| one.sequence + 1);
+        let until = until.unwrap_or(i64::MAX).max(since + 2);
+        Ok(self.noted_step(line, path, since, until))
+    }
+
+    /// An edit that has not ended can have written what a snapshot has since it began.
+    fn doubt_edits_under_way(&mut self, path: &str) {
+        let Some(since) = steps::edited_since(self.store, path) else {
+            return;
+        };
+        for origin in &mut self.found {
+            if let Origin::Other {
+                snapshot,
+                is_certain,
+            } = origin
+            {
+                let snapshot = self.store.snapshot(snapshot);
+                *is_certain &= snapshot.is_some_and(|one| one.sequence < since);
+            }
+        }
+    }
+
+    /// The lines that the step of this snapshot wrote are from there. Returns the others,
+    /// which were in the file when it began, or which somebody else wrote meanwhile.
+    fn take_own(
+        &mut self,
+        snapshot: &Snapshot,
+        path: &str,
+        old: &str,
+        text: &str,
+        lines: Followed,
+    ) -> Followed {
+        let (rest, own) = {
+            let origins = LineDiff::new(old, text, false).origins();
+            let is_old = |line: usize| !matches!(origins.get(line), Some(None));
+            lines
+                .into_iter()
+                .partition::<Followed, _>(|(line, _)| is_old(*line))
+        };
+        let all: Vec<&str> = text.lines().collect();
+        let is_merge = snapshot.step.as_ref().is_some_and(is_of_copy);
+        for (line, asked) in own {
+            let text = all.get(line).copied().unwrap_or_default();
+            let brought = is_merge.then(|| self.brought_by(snapshot, text, path));
+            let origin = brought.flatten();
+            self.found[asked] = origin.unwrap_or_else(|| Origin::Step(snapshot.id.clone()));
+        }
+        rest
     }
 
     /// The name and the text that a file had when a step began which changed it. The
@@ -217,11 +286,11 @@ impl<'a> Trace<'a> {
         step: &Step,
         path: &str,
         hash: &Hash,
-        text: &str,
     ) -> Result<Option<(String, String)>> {
         if self.store.find_file(&step.after, path).is_none() {
             return Ok(None);
         }
+        let text = &self.text_of(hash)?.unwrap_or_default();
         let old = self.store.find_file(&step.before, path);
         let gone = Gone::between(self.store, step.before, step.after)?;
         if let Some((name, old)) = gone.old_name(self.store, path, hash, text, old.is_none())? {
@@ -279,6 +348,7 @@ impl<'a> Trace<'a> {
             let Some(old) = self.store.find_file(&step.before, path) else {
                 continue;
             };
+            let made_at = place;
             let Some((place, is_certain)) = self.place_before(one.sequence, place, path) else {
                 continue;
             };
@@ -300,10 +370,13 @@ impl<'a> Trace<'a> {
                     }
                     None => {
                         let text = old_lines.get(line).copied().unwrap_or_default();
-                        let noted = self.noted_step(text, path, since, one.sequence);
+                        let noted = match self.noted_step(text, path, since, one.sequence) {
+                            None => self.command_then(made_at, path, text)?,
+                            noted => noted,
+                        };
                         self.found[asked] = noted.unwrap_or_else(|| Origin::Other {
                             snapshot: one.id.clone(),
-                            is_certain,
+                            is_certain: is_certain && !one.during_command,
                         });
                     }
                 }

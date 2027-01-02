@@ -1,5 +1,6 @@
 //! What the user asked agents for, and which request a line is there for.
 
+use super::who::in_words;
 use crate::cli::call::{Call, Reply};
 use crate::engine::copies::has_link_above;
 use crate::engine::requests::{self, Request};
@@ -26,6 +27,7 @@ pub fn run_why(call: &Call) -> Result<Reply> {
     let file = call.inside(file)?;
     let text = read_text(call.workspace(), &file)?;
     let count = text.lines().count();
+    let asked_for_some = asked.is_some();
     let asked = asked.unwrap_or(0..count);
     if asked.end > count {
         let lines = if count == 1 { "line" } else { "lines" };
@@ -66,6 +68,11 @@ pub fn run_why(call: &Call) -> Result<Reply> {
                 "What the user asked for was not saved. To save it from now on: codelapse config set {SAVE_REQUESTS} true"
             ),
         );
+    }
+    if !call.has("json") {
+        let asked = text.lines().skip(asked.start).take(asked.len());
+        let asked: Vec<&str> = asked.filter(|_| asked_for_some).collect();
+        reply.words = Some(in_words(&reply.fields, &asked));
     }
     Ok(reply)
 }
@@ -126,6 +133,10 @@ fn describe(store: &Store, origin: &Origin, shown: &mut Object) -> Option<String
                 }
             }
             add("timestamp", gone.timestamp.into());
+            add("session", request.session.as_str().into());
+            if gone.overlaps {
+                add("isCertain", false.into());
+            }
             return Some(request.id);
         }
         Origin::Step(id) => ("agent", id),
@@ -146,6 +157,12 @@ fn describe(store: &Store, origin: &Origin, shown: &mut Object) -> Option<String
     add("snapshot", id.as_str().into());
     add("description", snapshot.description.as_str().into());
     add("timestamp", snapshot.timestamp.into());
+    if let Some(step) = step.filter(|_| !is_copy) {
+        add("session", step.session.as_str().into());
+        if step.overlaps {
+            add("isCertain", false.into());
+        }
+    }
     if let Origin::Other { is_certain, .. } = origin {
         add("isCertain", (*is_certain).into());
     }

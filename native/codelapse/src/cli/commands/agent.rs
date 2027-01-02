@@ -18,7 +18,7 @@ pub static COMMANDS: &[Command] = &[
     Command::new(
         "agent setup",
         "<agents>",
-        "Save every step of claude, codex, copilot or cursor in this project",
+        "Save every step of claude, codex, copilot or grok in this project",
         run_setup,
     ),
     Command::new(

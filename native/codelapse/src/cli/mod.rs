@@ -22,7 +22,7 @@ use args::{Parsed, Request, parse};
 use call::{Advice, Call, Reply, Session};
 use serde_json::{Value, json};
 use std::fmt::Display;
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::time::Instant;
 
 /// Builds that are given to people name their version.
@@ -56,7 +56,14 @@ pub fn run(args: Vec<String>) -> i32 {
     match result {
         Ok(reply) if reply.printed => reply.code.unwrap_or(code(!reply.failed)),
         Ok(reply) => {
-            let is_told = silent || print_out(Value::Object(reply.fields));
+            let words = reply
+                .words
+                .filter(|_| !silent && std::io::stdout().is_terminal());
+            let is_told = silent
+                || match words {
+                    Some(words) => print_out(words),
+                    None => print_out(Value::Object(reply.fields)),
+                };
             code(is_told && !reply.failed)
         }
         Err(err) => {

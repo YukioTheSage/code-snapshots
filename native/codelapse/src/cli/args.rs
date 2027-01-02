@@ -12,7 +12,7 @@ use std::time::Duration;
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 pub static GLOBAL_OPTIONS: &[Opt] = &[
-    Opt::flag("json", "Print JSON (this is also the default)"),
+    Opt::flag("json", "Print JSON (most commands always do)"),
     Opt::flag(
         "silent",
         "Print nothing; only the exit code tells the result",
@@ -254,9 +254,9 @@ fn into_request(command: &'static Command, mut options: Found) -> Result<Parsed>
             command.name
         );
     }
-    // `check --json` needs to know that JSON was asked for. Other commands
+    // `check` and `why` need to know that JSON was asked for. Other commands
     // already print JSON, so the flag changes nothing for them.
-    if !command.rest {
+    if !command.rest && !command.has_words {
         options.remove("json");
     }
     Ok(Parsed::Run(Request {

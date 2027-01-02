@@ -250,7 +250,7 @@ snapshot you can look at all it did, and take it back.
   file with its instructions, such as `AGENTS.md` or `CLAUDE.md`. It then takes the
   snapshots itself.
 - **Every step, by itself:** run `codelapse agent setup claude` in a terminal, or `codex`,
-  `copilot` or `cursor`. Then you can
+  `copilot` or `grok`. Then you can
   [take back a single step](../cli/README.md#save-every-step-of-an-agent) and keep
   everything that came after it.
 - **Why is this line here?** After `codelapse config set saveAgentRequests true`, CodeLapse also

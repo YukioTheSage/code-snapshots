@@ -56,6 +56,8 @@ pub struct Command {
     pub suggestions: &'static [&'static str],
     /// More words after the named ones, such as the test command of `check`.
     pub rest: bool,
+    /// At a terminal it answers in words. Everywhere else, and with --json, as JSON.
+    pub has_words: bool,
 }
 
 impl Command {
@@ -75,6 +77,14 @@ impl Command {
             ask: None,
             suggestions: &[],
             rest: false,
+            has_words: false,
+        }
+    }
+
+    pub const fn with_words(self) -> Command {
+        Command {
+            has_words: true,
+            ..self
         }
     }
 
